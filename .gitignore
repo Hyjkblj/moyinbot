@@ -34,6 +34,11 @@ dist/
 /backend/storage/backups/*
 !/backend/storage/backups/.gitkeep
 /outputs/
+/data/
+/deploy/astrbot-data/
+/deploy/caddy-data/
+/deploy/caddy-config/
+/deploy/wecom-verify/*/WW_verify_*.txt
 /assets/*.docx
 
 # System

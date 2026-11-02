@@ -1,0 +1,533 @@
+"""Small, allow-listed API surface for AstrBot/WeCom integrations."""
+
+from __future__ import annotations
+
+import html
+from typing import Annotated, Literal
+from urllib.parse import quote, urlsplit
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.api.routes.auth import set_session_cookie, set_teacher_session_cookie
+from app.core.config import settings
+from app.core.database import get_connection
+from app.domain.answer_sheet import AnswerSheetSubmissionError
+from app.domain.form_fields import FormAnswerValidationError
+from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job
+from app.repositories.bot_outbox import (
+    OutboxConflictError,
+    ack_event,
+    claim_events,
+    fail_event,
+)
+from app.repositories.flow_instances import (
+    RuntimeConflictError,
+    RuntimeDeadlineError,
+    enter_flow,
+    get_instance,
+    list_student_flows,
+    list_student_instances,
+    save_node_draft,
+    submit_node,
+)
+from app.repositories.flow_roster import RosterAccessError
+from app.services.bot_integration import (
+    BotBindingError,
+    BotSsoError,
+    consume_bind_code,
+    consume_sso_token,
+    create_bind_code,
+    create_sso_token,
+    resolve_binding,
+    revoke_bindings,
+    write_bot_audit,
+)
+from app.services.bot_request_auth import verify_bot_request
+from app.services.security import (
+    create_session,
+    create_teacher_session,
+    get_current_super_admin,
+    get_current_teacher,
+)
+
+BOT_RESPONSE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+class BotRoute(APIRoute):
+    def get_route_handler(self):
+        original_handler = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                response = await original_handler(request)
+            except StarletteHTTPException as exc:
+                response = JSONResponse(
+                    {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+                )
+            except RequestValidationError:
+                # Validation responses must not echo a binding code or SSO token.
+                response = JSONResponse({"detail": "请求参数格式无效"}, status_code=422)
+            response.headers.update(BOT_RESPONSE_HEADERS)
+            return response
+
+        return handler
+
+
+router = APIRouter(route_class=BotRoute)
+
+
+class BindCodeRequest(BaseModel):
+    role: Literal["student", "teacher"]
+    account: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=64)
+
+
+class BindConsumeRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=32)
+
+
+class DraftRequest(BaseModel):
+    payload: dict[str, object]
+
+
+class SubmitRequest(BaseModel):
+    payload: dict[str, object]
+    idempotencyKey: str = Field(min_length=1, max_length=100)
+
+
+class NotificationFailureRequest(BaseModel):
+    error: str = Field(min_length=1, max_length=1000)
+    retryable: bool = True
+
+
+class SsoRequest(BaseModel):
+    redirectPath: str = Field(default="/student", min_length=1, max_length=512)
+
+
+async def _service_identity(request: Request) -> dict[str, str]:
+    return await verify_bot_request(request)
+
+
+def _bot_identity(
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    try:
+        identity = resolve_binding(
+            corp_id=service["corpId"],
+            platform=service["platform"],
+            wecom_user_id=service["userId"],
+        )
+    except BotBindingError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not _active_account(str(identity["role"]), int(identity["accountId"])):
+        raise HTTPException(status_code=403, detail="Moyin 账号已停用")
+    return identity
+
+
+def _student_id(identity: dict[str, object]) -> int:
+    if identity.get("role") != "student":
+        raise HTTPException(status_code=403, detail="当前绑定账号不是学生")
+    if identity.get("mustChangePassword"):
+        raise HTTPException(status_code=403, detail="请先在 Moyin 网页修改初始密码")
+    if not identity.get("phoneBound"):
+        raise HTTPException(status_code=403, detail="请先在 Moyin 网页绑定手机号")
+    return int(identity["accountId"])
+
+
+def _active_account(role: str, account_id: int) -> bool:
+    table = "student_accounts" if role == "student" else "teacher_accounts"
+    account_kind_clause = " AND account_kind = 'normal'" if role == "student" else ""
+    with get_connection() as connection:
+        row = connection.execute(
+            f"SELECT 1 FROM {table} WHERE id = ? AND status = 'active'{account_kind_clause}",
+            (account_id,),
+        ).fetchone()
+    return row is not None
+
+
+@router.post("/bind-codes")
+def issue_bind_code(
+    payload: BindCodeRequest,
+    teacher: Annotated[dict[str, object], Depends(get_current_teacher)],
+) -> dict[str, object]:
+    """Issue a one-time code from the Moyin teacher console."""
+    account = payload.account.strip()
+    name = payload.name.strip()
+    if payload.role == "student" and teacher.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="仅超级管理员可以为学生生成绑定码")
+    with get_connection() as connection:
+        if payload.role == "student":
+            row = connection.execute(
+                """
+                SELECT id, student_no, name
+                FROM student_accounts
+                WHERE student_no = ? AND name = ? AND status = 'active'
+                  AND account_kind = 'normal'
+                """,
+                (account, name),
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT id, employee_no, name
+                FROM teacher_accounts
+                WHERE employee_no = ? AND name = ? AND status = 'active'
+                """,
+                (account, name),
+            ).fetchone()
+            if (
+                row is not None
+                and teacher.get("role") != "super_admin"
+                and int(row["id"]) != int(teacher["id"])
+            ):
+                raise HTTPException(status_code=403, detail="教师只能为自己生成绑定码")
+    if row is None:
+        raise HTTPException(status_code=404, detail="未找到匹配的 Moyin 账号")
+    code, expires_at = create_bind_code(
+        account_role=payload.role,
+        account_id=int(row["id"]),
+        created_by_teacher_id=int(teacher["id"]),
+    )
+    return {
+        "code": code,
+        "expiresAt": expires_at,
+        "role": payload.role,
+        "account": account,
+        "name": name,
+    }
+
+
+@router.post("/bind/consume")
+def consume_binding(
+    payload: BindConsumeRequest,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    try:
+        return consume_bind_code(
+            code=payload.code,
+            corp_id=service["corpId"],
+            platform=service["platform"],
+            wecom_user_id=service["userId"],
+        )
+    except BotBindingError as exc:
+        write_bot_audit(
+            "bot.binding.denied",
+            actor_id="bot-service",
+            entity_id="binding",
+            details={"reason": str(exc)},
+        )
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/unbind")
+def unbind_self(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> dict[str, bool]:
+    revoke_bindings(
+        account_role=str(identity["role"]),
+        account_id=int(identity["accountId"]),
+        binding_id=str(identity["bindingId"]),
+        actor_id=f"binding:{identity['bindingId']}",
+    )
+    return {"revoked": True}
+
+
+@router.post("/accounts/{account_role}/{account_id}/revoke")
+def revoke_account_bindings(
+    account_role: Literal["student", "teacher"],
+    account_id: int,
+    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+) -> dict[str, bool]:
+    revoke_bindings(
+        account_role=account_role, account_id=account_id, actor_id=f"teacher:{teacher['id']}"
+    )
+    return {"revoked": True}
+
+
+@router.get("/me")
+def bot_me(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> dict[str, object]:
+    return identity
+
+
+@router.get("/student/flows")
+def bot_student_flows(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> list[dict[str, object]]:
+    return list_student_flows(_student_id(identity))
+
+
+@router.get("/student/instances")
+def bot_student_instances(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> list[dict[str, object]]:
+    return list_student_instances(_student_id(identity))
+
+
+@router.post("/student/flows/{flow_id}/enter")
+def bot_enter_flow(
+    flow_id: str, identity: Annotated[dict[str, object], Depends(_bot_identity)]
+) -> dict[str, object]:
+    try:
+        return enter_flow(flow_id, _student_id(identity))
+    except RosterAccessError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="流程不存在或尚未发布") from exc
+
+
+@router.get("/student/instances/{instance_id}")
+def bot_get_instance(
+    instance_id: str, identity: Annotated[dict[str, object], Depends(_bot_identity)]
+) -> dict[str, object]:
+    try:
+        return get_instance(instance_id, _student_id(identity))
+    except (KeyError, RosterAccessError) as exc:
+        raise HTTPException(status_code=404, detail="流程实例不存在或无权访问") from exc
+
+
+@router.put("/student/nodes/{node_instance_id}/draft")
+def bot_save_draft(
+    node_instance_id: str,
+    payload: DraftRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return save_node_draft(node_instance_id, _student_id(identity), payload.payload)
+    except (KeyError, RosterAccessError, RuntimeConflictError, AnswerSheetSubmissionError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/student/nodes/{node_instance_id}/submit")
+def bot_submit(
+    node_instance_id: str,
+    payload: SubmitRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return submit_node(
+            node_instance_id,
+            _student_id(identity),
+            payload.payload,
+            payload.idempotencyKey,
+        )
+    except (
+        KeyError,
+        RosterAccessError,
+        RuntimeConflictError,
+        RuntimeDeadlineError,
+        AnswerSheetSubmissionError,
+        FormAnswerValidationError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/student/nodes/{node_instance_id}/audit/retry")
+def bot_retry_audit(
+    node_instance_id: str,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        student_id = _student_id(identity)
+        instance_id = retry_audit_job(node_instance_id, student_id)
+        return get_instance(instance_id, student_id)
+    except (KeyError, RosterAccessError, AuditJobConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _worker_identity(service: dict[str, str]) -> tuple[str, str]:
+    """Return the signed channel and worker identity for notification calls."""
+    channel_id = str(service.get("channelId") or service.get("corpId") or "").strip()
+    worker_id = str(service.get("userId") or "").strip()
+    if not channel_id or not worker_id or not worker_id.startswith("worker:"):
+        raise HTTPException(status_code=403, detail="通知 Worker 身份无效")
+    return channel_id, worker_id
+
+
+def _notification_response(item: dict[str, object]) -> dict[str, object]:
+    return {
+        "id": item.get("id"),
+        "eventType": item.get("event_type"),
+        "businessKey": item.get("business_key"),
+        "accountRole": item.get("account_role"),
+        "accountId": item.get("account_id"),
+        "payload": item.get("payload", {}),
+        "status": item.get("status"),
+        "attempts": item.get("attempts", 0),
+        "maxAttempts": item.get("max_attempts"),
+        "leaseUntil": item.get("lease_until"),
+        "bindingId": item.get("bindingId"),
+        "channelId": item.get("channelId"),
+        "platform": item.get("platform"),
+        "userId": item.get("userId"),
+        "lastError": item.get("last_error"),
+        "createdAt": item.get("created_at"),
+    }
+
+
+@router.post("/notifications/claim")
+def claim_notifications(
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+    payload: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Lease pending notifications for the signed AstrBot worker."""
+    channel_id, worker_id = _worker_identity(service)
+    raw_limit = (payload or {}).get("limit", 20)
+    raw_lease = (payload or {}).get("leaseSeconds", 120)
+    try:
+        limit = int(raw_limit)
+        lease_seconds = int(raw_lease)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="通知领取参数无效") from exc
+    events = claim_events(
+        channel_id=channel_id,
+        worker_id=worker_id,
+        limit=limit,
+        lease_seconds=lease_seconds,
+    )
+    return {"events": [_notification_response(item) for item in events]}
+
+
+@router.post("/notifications/{event_id}/ack")
+def acknowledge_notification(
+    event_id: str,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    _, worker_id = _worker_identity(service)
+    try:
+        result = ack_event(event_id, worker_id)
+    except OutboxConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"event": _notification_response(result)}
+
+
+@router.post("/notifications/{event_id}/fail")
+def fail_notification(
+    event_id: str,
+    payload: NotificationFailureRequest,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    _, worker_id = _worker_identity(service)
+    try:
+        result = fail_event(
+            event_id,
+            worker_id,
+            payload.error,
+            retryable=payload.retryable,
+        )
+    except OutboxConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"event": _notification_response(result)}
+
+
+def _public_origin() -> str:
+    base = settings.bot_public_base_url.strip().rstrip("/")
+    try:
+        parsed = urlsplit(base)
+        valid_base = (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+            and not any(character.isspace() for character in base)
+            and "\\" not in base
+        )
+        port = parsed.port
+        host = parsed.hostname or ""
+        host = f"[{host}]" if ":" in host else host.encode("idna").decode("ascii")
+    except (ValueError, UnicodeError):
+        valid_base = False
+    if not valid_base or (settings.app_env == "production" and parsed.scheme != "https"):
+        raise HTTPException(
+            status_code=503, detail="请配置固定且有效的 BOT_PUBLIC_BASE_URL（生产环境必须 HTTPS）"
+        )
+    # Browser Origin omits default ports and uses a canonical hostname.
+    port_suffix = (
+        f":{port}"
+        if port is not None and (parsed.scheme, port) not in {("http", 80), ("https", 443)}
+        else ""
+    )
+    return f"{parsed.scheme}://{host}{port_suffix}"
+
+
+@router.post("/sso-url")
+def bot_sso_url(
+    payload: SsoRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> JSONResponse:
+    if not _active_account(str(identity["role"]), int(identity["accountId"])):
+        raise HTTPException(status_code=403, detail="Moyin 账号已停用")
+    base = _public_origin()
+    try:
+        redirect_path = payload.redirectPath
+        if identity["role"] == "teacher" and redirect_path == "/student":
+            redirect_path = "/academic-flow"
+        token, expires_at = create_sso_token(
+            account_role=str(identity["role"]),
+            account_id=int(identity["accountId"]),
+            binding_id=str(identity["bindingId"]),
+            redirect_path=redirect_path,
+        )
+    except BotSsoError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    url = f"{base}/api/bot/sso/consume?token={quote(token, safe='')}"
+    return JSONResponse(
+        {"url": url, "expiresAt": expires_at},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/sso/consume")
+def confirm_sso(
+    token: str = Query(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
+) -> HTMLResponse:
+    # Link previews must never consume credentials or create a browser session.
+    escaped_token = html.escape(token, quote=True)
+    return HTMLResponse(
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>登录 Moyin</title></head><body><main><h1>登录 Moyin</h1>"
+        "<p>请确认要使用此链接登录 Moyin。链接只能使用一次，请勿转发。</p>"
+        '<form method="post" action="/api/bot/sso/consume" autocomplete="off">'
+        f'<input type="hidden" name="token" value="{escaped_token}">'
+        '<button type="submit">确认登录</button></form></main></body></html>',
+        headers={
+            "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "X-Frame-Options": "DENY",
+        },
+    )
+
+
+@router.post("/sso/consume")
+def consume_sso(
+    request: Request,
+    token: str = Form(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
+) -> RedirectResponse:
+    if request.headers.get("Origin") != _public_origin():
+        write_bot_audit(
+            "bot.sso.denied",
+            actor_id="browser",
+            entity_id="sso",
+            details={"reason": "cross-origin-or-missing-origin"},
+        )
+        raise HTTPException(status_code=403, detail="请从 Moyin 登录确认页提交登录请求")
+    try:
+        identity = consume_sso_token(token)
+    except BotSsoError as exc:
+        write_bot_audit(
+            "bot.sso.denied", actor_id="browser", entity_id="sso", details={"reason": str(exc)}
+        )
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if not _active_account(str(identity["role"]), int(identity["accountId"])):
+        raise HTTPException(status_code=401, detail="Moyin 账号已停用")
+    redirect = RedirectResponse(identity["redirectPath"], status_code=303)
+    if identity["role"] == "student":
+        set_session_cookie(redirect, create_session(int(identity["accountId"])))
+    else:
+        set_teacher_session_cookie(redirect, create_teacher_session(int(identity["accountId"])))
+    return redirect

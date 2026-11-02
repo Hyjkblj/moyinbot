@@ -11,6 +11,7 @@ from app.repositories.workflows import canonical_json
 from app.services.audit_script_executor import AuditMaterial
 from app.services.audit_script_catalog import AuditScriptCatalogError
 from app.services.audit_script_parameters import AuditScriptParameterError
+from app.services.notification_events import enqueue_review_event
 from app.services.security import utc_now_iso
 
 
@@ -226,6 +227,12 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
                WHERE id = ? AND status IN ('reviewing', 'audit_error')""",
             (next_status, now if passed else None, job["node_instance_id"]),
         ).rowcount
+        if updated == 1:
+            enqueue_review_event(
+                connection,
+                submission_id=str(job["submission_id"]),
+                status=next_status,
+            )
         if passed and updated == 1:
             config = version_config(connection, job["flow_version_id"])
             advance_downstream(connection, job["flow_instance_id"], job["flow_version_id"], config)
@@ -315,6 +322,11 @@ def manual_approve_audit_job(
             WHERE id = ?
             """,
             (now, node_instance_id),
+        )
+        enqueue_review_event(
+            connection,
+            submission_id=str(submission_id),
+            status="approved",
         )
         config = version_config(connection, str(row["flow_version_id"]))
         advance_downstream(

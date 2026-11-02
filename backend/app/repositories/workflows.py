@@ -55,6 +55,7 @@ from app.services.audit_script_parameters import (
 from app.services.node_models import apply_published_node_models, validate_flow_models
 from app.services.security import utc_now_iso
 from app.services.object_storage import get_object_storage, object_key, timestamped_object_name
+from app.services.notification_events import enqueue_published_events
 
 
 logger = logging.getLogger(__name__)
@@ -1505,6 +1506,15 @@ def publish_flow(
             WHERE id = ? AND owner_id = ? AND kind = 'normal'
             """,
             (stored_draft(connection, flow_id, config), now, flow_id, str(teacher_id)),
+        )
+        # Publish facts and the corresponding notification events are committed
+        # atomically.  The delivery worker later resolves the active Bot
+        # binding; this transaction never sends a message.
+        enqueue_published_events(
+            connection,
+            flow_id=flow_id,
+            flow_version_id=version_id,
+            flow_name=str(flow["name"]),
         )
     return {
         "flowId": flow_id,

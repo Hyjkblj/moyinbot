@@ -112,6 +112,79 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bot_bind_codes (
+    id TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL UNIQUE,
+    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
+    account_id INTEGER NOT NULL,
+    created_by_teacher_id INTEGER NOT NULL REFERENCES teacher_accounts(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_bind_codes_active
+    ON bot_bind_codes(code_hash, expires_at, used_at);
+
+CREATE TABLE IF NOT EXISTS wecom_identity_bindings (
+    id TEXT PRIMARY KEY,
+    corp_id TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'wecom',
+    wecom_user_id TEXT NOT NULL,
+    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
+    account_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+    bound_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    UNIQUE(corp_id, platform, wecom_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_wecom_bindings_account
+    ON wecom_identity_bindings(account_role, account_id, status);
+
+CREATE TABLE IF NOT EXISTS bot_sso_tokens (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
+    account_id INTEGER NOT NULL,
+    binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE,
+    redirect_path TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_sso_tokens_active
+    ON bot_sso_tokens(token_hash, expires_at, used_at);
+
+CREATE TABLE IF NOT EXISTS bot_request_nonces (
+    nonce_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_request_nonces_expires ON bot_request_nonces(expires_at);
+
+CREATE TABLE IF NOT EXISTS bot_outbox (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    business_key TEXT NOT NULL,
+    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
+    account_id INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'leased', 'sent', 'dead_letter', 'cancelled')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (max_attempts BETWEEN 1 AND 100),
+    next_attempt_at TEXT NOT NULL,
+    lease_owner TEXT,
+    lease_until TEXT,
+    sent_at TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (event_type, business_key, account_role, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_outbox_claim
+    ON bot_outbox(status, next_attempt_at, lease_until, created_at);
+CREATE INDEX IF NOT EXISTS idx_bot_outbox_account
+    ON bot_outbox(account_role, account_id, status, created_at);
+
 CREATE TABLE IF NOT EXISTS teacher_invitations (
     id TEXT PRIMARY KEY,
     employee_no TEXT NOT NULL
@@ -439,6 +512,11 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
+        if 'binding_id' not in bot_sso_columns:
+            connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
+            connection.execute('DELETE FROM bot_sso_tokens')
+            connection.commit()
         _apply_registration_allowlist_migration(connection)
         from app.services.sms_recovery import initialize_sms_schema
         initialize_sms_schema(connection)

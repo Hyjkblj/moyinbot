@@ -1,0 +1,478 @@
+import json
+import secrets
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import SuperAdminConfig, settings
+from app.core.database import get_connection, initialize_database
+from app.main import app
+from app.services.bot_integration import (
+    BotBindingError,
+    BotSsoError,
+    consume_bind_code,
+    consume_sso_token,
+)
+from app.services.bot_request_auth import create_bot_signature
+from app.services.security import hash_password
+
+TEST_BOT_KEY = "moyin-test-key-with-at-least-32-bytes"
+
+
+@pytest.fixture
+def bot_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "bot.db"))
+    monkeypatch.setattr(settings, "bot_api_key", TEST_BOT_KEY)
+    monkeypatch.setattr(settings, "bot_public_base_url", "https://moyin.test")
+    monkeypatch.setattr(
+        settings,
+        "super_admins",
+        [SuperAdminConfig(name="管理员", account="00001", password="Pass1234")],
+    )
+    initialize_database()
+    with get_connection() as connection:
+        now = "2026-01-01T00:00:00+00:00"
+        for employee_no, name, role in [("00002", "普通教师", "teacher")]:
+            connection.execute(
+                """INSERT INTO teacher_accounts
+                   (employee_no, name, password_hash, role, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (employee_no, name, hash_password("Pass1234"), role, now, now),
+            )
+        connection.execute(
+            """INSERT INTO student_accounts
+               (student_no, name, password_hash, must_change_password, phone, created_at, updated_at)
+               VALUES (?, ?, ?, 0, ?, ?, ?)""",
+            ("20260001", "学生", hash_password("Pass1234"), "13800138000", now, now),
+        )
+    with TestClient(app) as client:
+        yield client
+
+
+def _request(
+    client: TestClient,
+    method: str,
+    path: str,
+    *,
+    payload: object = None,
+    user_id: str = "wecom-user-1",
+    timestamp: str | None = None,
+    nonce: str | None = None,
+    signature: str | None = None,
+):
+    body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    timestamp = timestamp or str(int(time.time()))
+    nonce = nonce or secrets.token_urlsafe(24)
+    headers = {
+        "X-WeCom-Corp-Id": "corp-test",
+        "X-WeCom-User-Id": user_id,
+        "X-WeCom-Platform": "wecom",
+        "X-Moyin-Bot-Timestamp": timestamp,
+        "X-Moyin-Bot-Nonce": nonce,
+        "X-Moyin-Bot-Signature": signature
+        or create_bot_signature(
+            method, path, body, "corp-test", user_id, "wecom", timestamp, nonce, TEST_BOT_KEY
+        ),
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    return client.request(method, path, content=body, headers=headers)
+
+
+def _login(client: TestClient, *, ordinary: bool = False) -> None:
+    response = client.post(
+        "/api/auth/teacher/login",
+        json={
+            "employeeNo": "00002" if ordinary else "00001",
+            "name": "普通教师" if ordinary else "管理员",
+            "password": "Pass1234",
+        },
+    )
+    assert response.status_code == 200
+
+
+def _issue(
+    client: TestClient, *, role: str = "student", account: str = "20260001", name: str = "学生"
+) -> str:
+    response = client.post(
+        "/api/bot/bind-codes", json={"role": role, "account": account, "name": name}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["code"]
+
+
+def _bind(client: TestClient) -> str:
+    _login(client)
+    code = _issue(client)
+    response = _request(client, "POST", "/api/bot/bind/consume", payload={"code": code})
+    assert response.status_code == 200, response.text
+    return code
+
+
+def _sso_url(client: TestClient, path: str = "/student") -> str:
+    response = _request(client, "POST", "/api/bot/sso-url", payload={"redirectPath": path})
+    assert response.status_code == 200, response.text
+    return response.json()["url"].replace("https://moyin.test", "")
+
+
+def _private_response(response) -> None:
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def _consume_sso(client: TestClient, url: str):
+    return client.post(
+        "/api/bot/sso/consume",
+        data={"token": url.split("token=")[1]},
+        headers={"Origin": "https://moyin.test"},
+        follow_redirects=False,
+    )
+
+
+def test_bind_and_sso_credentials_are_single_use_and_not_persisted_in_audit(
+    bot_client: TestClient,
+) -> None:
+    code = _bind(bot_client)
+    identity = _request(bot_client, "GET", "/api/bot/me")
+    assert identity.status_code == 200
+    assert identity.json()["accountId"] == 1
+    url = _sso_url(bot_client)
+    # Repeated GET previews display only a confirmation page and set no cookie.
+    for _ in range(2):
+        preview = bot_client.get(url, follow_redirects=False)
+        assert preview.status_code == 200
+        assert "确认登录" in preview.text
+        assert "set-cookie" not in preview.headers
+        assert "default-src 'none'" in preview.headers["content-security-policy"]
+        _private_response(preview)
+    response = _consume_sso(bot_client, url)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/student"
+    assert "oa_session=" in response.headers["set-cookie"]
+    _private_response(response)
+    replay = _consume_sso(bot_client, url)
+    assert replay.status_code == 401
+    _private_response(replay)
+    assert (
+        _request(
+            bot_client,
+            "POST",
+            "/api/bot/bind/consume",
+            payload={"code": code},
+            user_id="another-user",
+        ).status_code
+        == 409
+    )
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT action, after_data FROM audit_logs WHERE entity_type = 'bot_integration'"
+        ).fetchall()
+    assert {row["action"] for row in rows} >= {
+        "bot.bind_code.created",
+        "bot.binding.consumed",
+        "bot.sso.issued",
+        "bot.sso.consumed",
+    }
+    serialized = str([dict(row) for row in rows])
+    assert code not in serialized
+    assert url.split("token=")[1] not in serialized
+
+
+@pytest.mark.parametrize("state", ["disabled", "password", "phone"])
+def test_student_bot_respects_browser_security_requirements(
+    bot_client: TestClient, state: str
+) -> None:
+    _bind(bot_client)
+    with get_connection() as connection:
+        if state == "disabled":
+            connection.execute("UPDATE student_accounts SET status = 'disabled' WHERE id = 1")
+        elif state == "password":
+            connection.execute("UPDATE student_accounts SET must_change_password = 1 WHERE id = 1")
+        else:
+            connection.execute("UPDATE student_accounts SET phone = NULL WHERE id = 1")
+    assert _request(bot_client, "GET", "/api/bot/student/flows").status_code == 403
+    if state == "disabled":
+        assert _request(bot_client, "GET", "/api/bot/me").status_code == 403
+        assert (
+            _request(
+                bot_client, "POST", "/api/bot/sso-url", payload={"redirectPath": "/student"}
+            ).status_code
+            == 403
+        )
+    else:
+        response = _consume_sso(bot_client, _sso_url(bot_client))
+        assert response.status_code == 303
+        assert response.headers["location"] == (
+            "/student/change-password" if state == "password" else "/student"
+        )
+        assert bot_client.get("/api/auth/student/me").status_code == 200
+        assert bot_client.get("/api/student/flows").status_code == 403
+
+
+def test_binding_consumption_rechecks_disabled_account(bot_client: TestClient) -> None:
+    _login(bot_client)
+    code = _issue(bot_client)
+    with get_connection() as connection:
+        connection.execute("UPDATE student_accounts SET status = 'disabled' WHERE id = 1")
+    response = _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code})
+    assert response.status_code == 409
+    with get_connection() as connection:
+        assert (
+            connection.execute("SELECT used_at FROM bot_bind_codes").fetchone()["used_at"] is None
+        )
+        assert connection.execute("SELECT COUNT(*) FROM wecom_identity_bindings").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/admin/database",
+        "/profile",
+        "/student-extra",
+        "/student/../admin/database",
+        "/student/%2e%2e/admin",
+        "/student/flows/%2fadmin",
+        "//evil.test/student",
+        "/student\\admin",
+        "/student?next=/admin",
+        "/student#admin",
+        "/student/flows/a/extra",
+    ],
+)
+def test_sso_rejects_cross_role_and_normalization_bypasses(
+    bot_client: TestClient, path: str
+) -> None:
+    _bind(bot_client)
+    response = _request(bot_client, "POST", "/api/bot/sso-url", payload={"redirectPath": path})
+    assert response.status_code == 422
+    _private_response(response)
+
+
+def test_teacher_only_issues_own_binding_code(bot_client: TestClient) -> None:
+    _login(bot_client, ordinary=True)
+    assert (
+        bot_client.post(
+            "/api/bot/bind-codes", json={"role": "student", "account": "20260001", "name": "学生"}
+        ).status_code
+        == 403
+    )
+    assert (
+        bot_client.post(
+            "/api/bot/bind-codes", json={"role": "teacher", "account": "00001", "name": "管理员"}
+        ).status_code
+        == 403
+    )
+    assert _issue(bot_client, role="teacher", account="00002", name="普通教师")
+    assert bot_client.post("/api/bot/accounts/student/1/revoke").status_code == 403
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_revocation_invalidates_outstanding_tokens_and_codes(
+    bot_client: TestClient, admin: bool
+) -> None:
+    _bind(bot_client)
+    url = _sso_url(bot_client)
+    unused_code = _issue(bot_client)
+    if admin:
+        response = bot_client.post("/api/bot/accounts/student/1/revoke")
+    else:
+        response = _request(bot_client, "POST", "/api/bot/unbind")
+    assert response.status_code == 200
+    assert _request(bot_client, "GET", "/api/bot/me").status_code == 403
+    response = _consume_sso(bot_client, url)
+    assert response.status_code == 401
+    _private_response(response)
+    assert (
+        _request(
+            bot_client, "POST", "/api/bot/bind/consume", payload={"code": unused_code}
+        ).status_code
+        == 409
+    )
+    # A newly authorized bind must not revive a link issued before revocation.
+    fresh = _issue(bot_client)
+    assert (
+        _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": fresh}).status_code
+        == 200
+    )
+    assert _consume_sso(bot_client, url).status_code == 401
+
+
+def test_hmac_rejects_unsigned_tampered_expired_and_replayed_requests(
+    bot_client: TestClient,
+) -> None:
+    assert (
+        bot_client.get("/api/bot/me", headers={"X-Moyin-Bot-Key": TEST_BOT_KEY}).status_code == 401
+    )
+    assert _request(bot_client, "GET", "/api/bot/me", signature="0" * 64).status_code == 401
+    assert (
+        _request(
+            bot_client, "GET", "/api/bot/me", timestamp=str(int(time.time()) - 600)
+        ).status_code
+        == 401
+    )
+    _bind(bot_client)
+    nonce = secrets.token_urlsafe(24)
+    assert _request(bot_client, "GET", "/api/bot/me", nonce=nonce).status_code == 200
+    response = _request(bot_client, "GET", "/api/bot/me", nonce=nonce)
+    assert response.status_code == 409
+    _private_response(response)
+
+
+def test_sso_invalid_or_missing_token_never_caches_or_echoes_secret(bot_client: TestClient) -> None:
+    secret = "unknown-secret-token-with-valid-shape-12345"
+    response = bot_client.post(
+        "/api/bot/sso/consume",
+        data={"token": secret},
+        headers={"Origin": "https://moyin.test"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 401
+    assert secret not in response.text
+    _private_response(response)
+    missing = bot_client.get("/api/bot/sso/consume", follow_redirects=False)
+    assert missing.status_code == 422
+    _private_response(missing)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "null",
+        "https://attacker.test",
+        "https://moyin.test.attacker.test",
+        "http://moyin.test",
+    ],
+)
+def test_sso_cross_origin_posts_cannot_consume_token(
+    bot_client: TestClient, origin: str | None
+) -> None:
+    _bind(bot_client)
+    url = _sso_url(bot_client)
+    headers = {} if origin is None else {"Origin": origin}
+    response = bot_client.post(
+        "/api/bot/sso/consume",
+        data={"token": url.split("token=")[1]},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+    _private_response(response)
+    assert _consume_sso(bot_client, url).status_code == 303
+
+
+def test_concurrent_sso_consumption_has_exactly_one_winner(bot_client: TestClient) -> None:
+    _bind(bot_client)
+    token = _sso_url(bot_client).split("token=")[1]
+
+    def consume() -> bool:
+        try:
+            consume_sso_token(token)
+            return True
+        except BotSsoError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: consume(), range(2))) == [False, True]
+
+
+def test_concurrent_binding_consumption_has_exactly_one_winner(bot_client: TestClient) -> None:
+    _login(bot_client)
+    code = _issue(bot_client)
+
+    def consume(user_id: str) -> bool:
+        try:
+            consume_bind_code(
+                code=code, corp_id="corp-test", platform="wecom", wecom_user_id=user_id
+            )
+            return True
+        except BotBindingError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(consume, ["student-1", "student-2"])) == [False, True]
+    with get_connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM wecom_identity_bindings").fetchone()[0] == 1
+
+
+def test_expired_credentials_are_rejected_without_consumption(bot_client: TestClient) -> None:
+    _login(bot_client)
+    code = _issue(bot_client)
+    with get_connection() as connection:
+        connection.execute("UPDATE bot_bind_codes SET expires_at = '2000-01-01T00:00:00+00:00'")
+    assert (
+        _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code
+        == 409
+    )
+    fresh = _issue(bot_client)
+    assert (
+        _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": fresh}).status_code
+        == 200
+    )
+    url = _sso_url(bot_client)
+    with get_connection() as connection:
+        connection.execute("UPDATE bot_sso_tokens SET expires_at = '2000-01-01T00:00:00+00:00'")
+    assert _consume_sso(bot_client, url).status_code == 401
+    with get_connection() as connection:
+        assert (
+            connection.execute("SELECT used_at FROM bot_sso_tokens").fetchone()["used_at"] is None
+        )
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "",
+        "http://moyin.test",
+        "https://user:pass@moyin.test",
+        "https://moyin.test/path",
+        "https://moyin.test?token=value",
+        "https://moyin.test#fragment",
+    ],
+)
+def test_production_sso_requires_fixed_https_origin(
+    bot_client: TestClient, monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    _bind(bot_client)
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "bot_public_base_url", base)
+    response = _request(
+        bot_client, "POST", "/api/bot/sso-url", payload={"redirectPath": "/student"}
+    )
+    assert response.status_code == 503
+    _private_response(response)
+
+
+def test_teacher_sso_preserves_password_reset_gate_and_admin_role(bot_client: TestClient) -> None:
+    _login(bot_client, ordinary=True)
+    code = _issue(bot_client, role="teacher", account="00002", name="普通教师")
+    assert (
+        _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code
+        == 200
+    )
+    assert (
+        _request(
+            bot_client, "POST", "/api/bot/sso-url", payload={"redirectPath": "/admin/database"}
+        ).status_code
+        == 422
+    )
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE teacher_accounts SET must_change_password = 1 WHERE employee_no = '00002'"
+        )
+    response = _consume_sso(bot_client, _sso_url(bot_client))
+    assert response.status_code == 303
+    assert response.headers["location"] == "/academic-flow"
+    assert bot_client.get("/api/auth/teacher/me").json()["mustChangePassword"] is True
+    assert _request(bot_client, "GET", "/api/bot/student/flows").status_code == 403
+    assert (
+        bot_client.post(
+            "/api/bot/bind-codes", json={"role": "teacher", "account": "00002", "name": "普通教师"}
+        ).status_code
+        == 403
+    )

@@ -1,0 +1,15 @@
+.env
+.env.*
+**/.env
+**/.env.*
+node_modules/
+**/node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/__pycache__/
+.git/
+**/.npmrc

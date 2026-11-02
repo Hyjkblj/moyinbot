@@ -1,0 +1,211 @@
+"""HTTP transport with signed channel identities and a reusable connection pool."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+
+@dataclass(frozen=True)
+class SenderContext:
+    user_id: str
+    channel_id: str
+
+
+class MoyinApiError(RuntimeError):
+    pass
+
+
+class MoyinClient:
+    def __init__(self, config: Mapping[str, Any]) -> None:
+        self.base_url = str(config.get("moyin_base_url", "")).rstrip("/")
+        self.api_key = str(config.get("bot_api_key", "")).strip()
+        self.channel_id = str(config.get("channel_id", "")).strip()
+        self.adapter_id = str(config.get("adapter_id", "")).strip()
+        self.notification_worker_id = str(
+            config.get("notification_worker_id", "worker-1")
+        ).strip() or "worker-1"
+        url = httpx.URL(self.base_url)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.host
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
+            or url.path not in {"", "/"}
+        ):
+            raise ValueError("moyin_base_url 必须为不带路径和凭据的 HTTP(S) 地址")
+        if len(self.api_key.encode("utf-8")) < 32:
+            raise ValueError("bot_api_key 至少需要 32 字节")
+        if not self.channel_id:
+            raise ValueError("请配置 channel_id")
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=float(config.get("timeout_seconds", 15)),
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        sender: SenderContext,
+        **kwargs: Any,
+    ) -> Any:
+        request = self._client.build_request(method, path, **kwargs)
+        timestamp = str(int(time.time()))
+        nonce = secrets.token_urlsafe(24)
+        # HTTPX raw_path already includes the query string.
+        target = request.url.raw_path.decode("ascii")
+        canonical = json.dumps(
+            [
+                "moyin-bot-v2",
+                request.method,
+                target,
+                hashlib.sha256(request.content).hexdigest(),
+                sender.channel_id,
+                sender.user_id,
+                timestamp,
+                nonce,
+            ],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("ascii")
+        signature = hmac.new(
+            self.api_key.encode("utf-8"), canonical, hashlib.sha256
+        ).hexdigest()
+        request.headers.update(
+            {
+                "X-Moyin-Bot-Channel": sender.channel_id,
+                "X-Moyin-Bot-User": sender.user_id,
+                "X-Moyin-Bot-Timestamp": timestamp,
+                "X-Moyin-Bot-Nonce": nonce,
+                "X-Moyin-Bot-Signature": signature,
+            }
+        )
+        try:
+            response = await self._client.send(request)
+        except httpx.RequestError as exc:
+            # Network exception strings may contain request URLs or other credentials.
+            raise MoyinApiError(
+                "暂时无法连接 Moyin，请稍后查询；操作结果以 Moyin 页面为准。"
+            ) from exc
+        if response.status_code >= 500:
+            raise MoyinApiError("Moyin 服务暂时不可用，请稍后重试。")
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", "请求被拒绝")
+            except (ValueError, AttributeError):
+                detail = "请求被拒绝"
+            if not isinstance(detail, str):
+                detail = "请求参数不正确"
+            raise MoyinApiError(
+                f"Moyin 请求失败 ({response.status_code})：{detail[:300]}"
+            )
+        if response.is_redirect:
+            raise MoyinApiError("Moyin 地址发生重定向，请联系管理员检查插件配置。")
+        try:
+            return response.json() if response.content else None
+        except ValueError as exc:
+            raise MoyinApiError("Moyin 返回了无法识别的数据，请联系管理员。") from exc
+
+    async def bind(self, sender: SenderContext, code: str) -> Any:
+        return await self._request(
+            "POST", "/api/bot/bind/consume", sender, json={"code": code}
+        )
+
+    async def unbind(self, sender: SenderContext) -> Any:
+        return await self._request("POST", "/api/bot/unbind", sender)
+
+    async def me(self, sender: SenderContext) -> Any:
+        return await self._request("GET", "/api/bot/me", sender)
+
+    async def business_snapshot(self, sender: SenderContext) -> dict[str, Any]:
+        """Return the student's current Moyin flows and instances together."""
+        flows, instances = await asyncio.gather(
+            self.flows(sender), self.instances(sender)
+        )
+        return {
+            "flows": flows if isinstance(flows, list) else [],
+            "instances": instances if isinstance(instances, list) else [],
+        }
+
+    async def flows(self, sender: SenderContext) -> Any:
+        return await self._request("GET", "/api/bot/student/flows", sender)
+
+    async def instances(self, sender: SenderContext) -> Any:
+        return await self._request("GET", "/api/bot/student/instances", sender)
+
+    async def enter_flow(self, sender: SenderContext, flow_id: str) -> Any:
+        return await self._request(
+            "POST", f"/api/bot/student/flows/{flow_id}/enter", sender
+        )
+
+    async def sso_url(self, sender: SenderContext, redirect_path: str) -> str:
+        payload = await self._request(
+            "POST",
+            "/api/bot/sso-url",
+            sender,
+            json={"redirectPath": redirect_path},
+        )
+        return str(payload["url"])
+
+    def notification_sender(self) -> SenderContext:
+        """Return the restricted service identity used by the notification worker."""
+        return SenderContext(
+            user_id=f"worker:{self.notification_worker_id}",
+            channel_id=self.channel_id,
+        )
+
+    async def claim_notifications(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Claim a batch of pending notifications for this Bot channel."""
+        bounded = max(1, min(int(limit), 100))
+        payload = await self._request(
+            "POST",
+            "/api/bot/notifications/claim",
+            self.notification_sender(),
+            # The backend validates and clamps this value from the JSON body.
+            # Keeping it in the signed body also avoids depending on query
+            # parameter ordering when computing the v2 request signature.
+            json={"limit": bounded},
+        )
+        if not isinstance(payload, dict):
+            return []
+        events = payload.get("events", [])
+        return [item for item in events if isinstance(item, dict)]
+
+    async def ack_notification(self, event_id: str) -> Any:
+        return await self._request(
+            "POST",
+            f"/api/bot/notifications/{event_id}/ack",
+            self.notification_sender(),
+            json={},
+        )
+
+    async def fail_notification(
+        self,
+        event_id: str,
+        error: str,
+        *,
+        retryable: bool = True,
+    ) -> Any:
+        return await self._request(
+            "POST",
+            f"/api/bot/notifications/{event_id}/fail",
+            self.notification_sender(),
+            json={"error": error[:500], "retryable": retryable},
+        )

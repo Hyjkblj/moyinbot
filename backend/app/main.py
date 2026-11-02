@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.database import initialize_database
 from app.services.audit_job_worker import start_audit_worker_pool, stop_audit_worker_pool
 from app.services.export_job_worker import run_export_worker
+from app.services.notification_events import run_notification_scheduler
 
 
 @asynccontextmanager
@@ -20,11 +21,15 @@ async def lifespan(_: FastAPI):
     cleanup_task = asyncio.create_task(run_cleanup(cleanup_stop))
     export_stop = asyncio.Event()
     export_task = asyncio.create_task(run_export_worker(export_stop))
+    notification_stop = asyncio.Event()
+    notification_task = asyncio.create_task(run_notification_scheduler(notification_stop))
     try:
         yield
     finally:
+        notification_stop.set()
         cleanup_stop.set()
         export_stop.set()
+        await notification_task
         await export_task
         await cleanup_task
         await stop_audit_worker_pool(worker_pool)

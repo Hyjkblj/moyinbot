@@ -1,0 +1,52 @@
+{$MOYIN_DOMAIN} {
+	encode gzip
+
+	@bot path /api/bot/*
+	request_body @bot {
+		max_size 64KB
+	}
+
+	@verify path_regexp moyin_verify ^/WW_verify_[A-Za-z0-9_-]+\.txt$
+	@bot_service path /api/bot/bind/consume /api/bot/bind/consume/ /api/bot/me /api/bot/me/ /api/bot/student /api/bot/student/* /api/bot/unbind /api/bot/unbind/ /api/bot/sso-url /api/bot/sso-url/
+	@api path /api/*
+
+	route {
+		handle @verify {
+			root * /srv/wecom-verify/moyin
+			file_server
+		}
+
+		handle @bot_service {
+			respond 404
+		}
+
+		handle @api {
+			reverse_proxy backend:8000
+		}
+
+		handle {
+			reverse_proxy frontend:80
+		}
+	}
+}
+
+# Only expose the official WeCom callback. The AstrBot dashboard stays on the
+# server loopback port and is accessed through an SSH tunnel.
+{$ASTRBOT_DOMAIN} {
+	@verify path_regexp astrbot_verify ^/WW_verify_[A-Za-z0-9_-]+\.txt$
+	@wecom path /callback/command
+
+	route {
+		handle @verify {
+			root * /srv/wecom-verify/astrbot
+			file_server
+		}
+
+		handle @wecom {
+			reverse_proxy astrbot:6195
+		}
+		handle {
+			respond 404
+		}
+	}
+}

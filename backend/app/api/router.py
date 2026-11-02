@@ -18,6 +18,7 @@ from app.api.routes import (
     workflow_groups,
     workflows,
     workflow_blueprints,
+    bot,
 )
 
 from app.api.routes import export_jobs
@@ -54,3 +55,4 @@ api_router.include_router(workflow_blueprints.router, prefix="/workflow-template
 api_router.include_router(model_connections.router, prefix="/workflow-admin/model-connections", tags=["model-connections"])
 
 api_router.include_router(manual_reviews.router, prefix="/workflow-admin", tags=["manual-reviews"])
+api_router.include_router(bot.router, prefix="/bot", tags=["bot-integration"])

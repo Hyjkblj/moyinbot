@@ -1,0 +1,54 @@
+{
+  "moyin_base_url": {
+    "description": "Moyin 后端对外地址",
+    "type": "string",
+    "default": "http://127.0.0.1:8000"
+  },
+  "bot_api_key": {
+    "description": "Moyin BOT_API_KEY",
+    "type": "string",
+    "secret": true,
+    "default": ""
+  },
+  "channel_id": {
+    "description": "管理员为该个人微信 Bot 设置的唯一渠道 ID，例如 weixin-main-01",
+    "type": "string",
+    "default": ""
+  },
+  "adapter_id": {
+    "description": "可选：多个个人微信 Bot 时填写 AstrBot 适配器 ID",
+    "type": "string",
+    "default": ""
+  },
+  "max_memories": {
+    "description": "每个已绑定学生最多保留的明确记忆条数",
+    "type": "integer",
+    "default": 24,
+    "minimum": 1,
+    "maximum": 100
+  },
+  "notification_worker_enabled": {
+    "description": "启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API",
+    "type": "boolean",
+    "default": false
+  },
+  "notification_worker_id": {
+    "description": "通知 Worker 的稳定实例 ID，多副本时每个实例使用不同值",
+    "type": "string",
+    "default": "worker-1"
+  },
+  "notification_poll_seconds": {
+    "description": "通知 Outbox 轮询间隔（秒）",
+    "type": "number",
+    "default": 15,
+    "minimum": 1,
+    "maximum": 300
+  },
+  "notification_claim_limit": {
+    "description": "每次领取的通知数量",
+    "type": "integer",
+    "default": 20,
+    "minimum": 1,
+    "maximum": 100
+  }
+}

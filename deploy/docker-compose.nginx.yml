@@ -1,0 +1,19 @@
+services:
+  backend:
+    ports:
+      - "127.0.0.1:18000:8000"
+
+  frontend:
+    ports:
+      - "127.0.0.1:18080:80"
+
+  astrbot:
+    ports:
+      - "127.0.0.1:16185:6185"
+      - "127.0.0.1:16195:6195"
+
+  # The host Nginx terminates TLS. Do not start the Caddy service from the
+  # integration compose file when using this override.
+  caddy:
+    profiles:
+      - caddy

@@ -8,6 +8,7 @@ from app.domain.node_assets import asset_entries
 from app.domain.workflow_runtime import node_by_key
 from app.domain.file_review_steps import step_kind, structured_steps
 from app.services.security import utc_now_iso
+from app.services.notification_events import enqueue_review_event
 
 
 def has_manual_review(node):
@@ -44,6 +45,8 @@ def finish_step(connection, submission_id, kind, passed, now):
     connection.execute('UPDATE node_submissions SET status = ? WHERE id = ?', (status, submission_id))
     connection.execute('UPDATE node_instances SET status = ?, approved_at = ? WHERE id = ?',
                        (status, now if completed else None, row['id']))
+    if status in {'approved', 'rejected'}:
+        enqueue_review_event(connection, submission_id=str(submission_id), status=status)
     if not passed:
         connection.execute('''UPDATE audit_jobs SET status = 'cancelled', cancellation_reason = 'manual_rejected', finished_at = ?, updated_at = ? WHERE submission_id = ? AND status = 'pending' ''', (now, now, submission_id))
     if completed or not passed:

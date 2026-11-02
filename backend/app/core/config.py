@@ -50,6 +50,14 @@ class Settings(BaseSettings):
     deepseek_model: str = ""
     vision_api_base_url: str = ""
     vision_api_key: str = ""
+    # Service-to-service credentials used by AstrBot's Moyin integration.
+    # Keep these values in backend/.env; they are never exposed to browsers.
+    bot_api_key: str = ""
+    bot_public_base_url: str = ""
+    bot_sso_ttl_seconds: int = 300
+    bot_bind_code_ttl_seconds: int = 900
+    bot_request_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
+    bot_request_clock_skew_seconds: int = Field(default=300, ge=30, le=600)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True)
 
