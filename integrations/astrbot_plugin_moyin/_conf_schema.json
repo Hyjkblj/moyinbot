@@ -22,14 +22,14 @@
   },
   "max_memories": {
     "description": "每个已绑定学生最多保留的明确记忆条数",
-    "type": "integer",
+    "type": "int",
     "default": 24,
     "minimum": 1,
     "maximum": 100
   },
   "notification_worker_enabled": {
     "description": "启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API",
-    "type": "boolean",
+    "type": "bool",
     "default": false
   },
   "notification_worker_id": {
@@ -39,14 +39,14 @@
   },
   "notification_poll_seconds": {
     "description": "通知 Outbox 轮询间隔（秒）",
-    "type": "number",
+    "type": "float",
     "default": 15,
     "minimum": 1,
     "maximum": 300
   },
   "notification_claim_limit": {
     "description": "每次领取的通知数量",
-    "type": "integer",
+    "type": "int",
     "default": 20,
     "minimum": 1,
     "maximum": 100
