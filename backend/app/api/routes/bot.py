@@ -503,12 +503,31 @@ def confirm_sso(
     )
 
 
+def _sso_origin_allowed(request: Request) -> bool:
+    """Validate the browser origin while supporting same-origin WebViews.
+
+    Modern browsers send ``Origin`` for a form POST. Some embedded browsers
+    omit it even when the page and form are same-origin, but expose Fetch
+    Metadata instead. Only that narrowly scoped same-origin navigation is
+    accepted as a fallback; an explicit, different Origin is always denied.
+    """
+    expected = _public_origin()
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        return origin == expected
+    return (
+        request.headers.get("Sec-Fetch-Site", "").lower() == "same-origin"
+        and request.headers.get("Sec-Fetch-Mode", "").lower() == "navigate"
+        and request.headers.get("Sec-Fetch-Dest", "").lower() == "document"
+    )
+
+
 @router.post("/sso/consume")
 def consume_sso(
     request: Request,
     token: str = Form(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
 ) -> RedirectResponse:
-    if request.headers.get("Origin") != _public_origin():
+    if not _sso_origin_allowed(request):
         write_bot_audit(
             "bot.sso.denied",
             actor_id="browser",

@@ -366,6 +366,22 @@ def test_sso_cross_origin_posts_cannot_consume_token(
     assert _consume_sso(bot_client, url).status_code == 303
 
 
+def test_sso_same_origin_fetch_metadata_allows_missing_origin(bot_client: TestClient) -> None:
+    _bind(bot_client)
+    url = _sso_url(bot_client)
+    response = bot_client.post(
+        "/api/bot/sso/consume",
+        data={"token": url.split("token=")[1]},
+        headers={
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+
 def test_concurrent_sso_consumption_has_exactly_one_winner(bot_client: TestClient) -> None:
     _bind(bot_client)
     token = _sso_url(bot_client).split("token=")[1]

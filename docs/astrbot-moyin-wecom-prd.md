@@ -230,7 +230,7 @@ flowchart LR
 - 解绑/管理员撤销会使该账号未使用的绑定码、SSO 链接失效；旧链接不会因重新绑定而复活。
 - Bot 成功和已处理错误响应设置 `no-store`、`no-referrer`；参数错误不回显绑定码或 Token。
 - 登录链接的 GET 只打开确认页，点击后 POST 才消费 Token；确认页使用严格 CSP、禁用脚本与嵌入，不展示账号或作业数据。
-- SSO POST 要求与配置公共 origin 一致的 `Origin`；跨站、`null` 或缺少来源的请求均拒绝且不消耗 Token，避免跨站强制登录。个人微信内置浏览器是否按规范携带 Origin 仍需真实验证。
+- SSO POST 要求与配置公共 origin 一致的 `Origin`；若嵌入式浏览器省略 `Origin`，仅接受同时带有 `Sec-Fetch-Site: same-origin`、`Sec-Fetch-Mode: navigate` 和 `Sec-Fetch-Dest: document` 的同源文档导航。跨站、`null` 或无法证明同源的请求均拒绝且不消耗 Token，避免跨站强制登录。
 - 插件只允许个人微信私聊；复用 HTTP 连接池，网络错误对用户脱敏。学生必须先向 Bot 发消息，AstrBot 才能保存微信上下文令牌并支持后续回复。
 - 服务器模板限制内部 Bot API 的公网访问，并对 Bot 请求体设置代理层大小限制。
 
