@@ -8,7 +8,7 @@
 
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。
-3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01` 或 `qq-main-01`）。`platform` 默认为 `weixin_oc`，QQ 选 `qq_official` 并必须填写 `adapter_id`（AstrBot 实例 ID，例如 `moyin-qq-01`）。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；不能复用微信渠道投递 QQ 通知。微信普通私聊可留空 `adapter_id`，定时任务必须填写。
+3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01` 或 `qq-main-01`）。`platform` 默认为 `weixin_oc`，QQ 选 `qq_official` 并必须填写 `adapter_id`（AstrBot 实例 ID，例如 `moyin-qq-01`）。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件；个人 QQ 身份不能替代该资质。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；不能复用微信渠道投递 QQ 通知。微信普通私聊可留空 `adapter_id`，定时任务必须填写。
 4. 若要启用自动通知，将 `notification_worker_enabled` 设为 `true`；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。关闭该项只停用投递，事件仍由 Moyin 保存在 Outbox 中，稍后可恢复。
 5. 微信选择原生 `weixin_oc` 适配器并扫码登录；QQ 选择官方 WebSocket，启用消息列表单聊并关闭频道私聊。两者均不需要新建公网 Webhook；Moyin H5 的公网 HTTPS 地址仍需正常配置。QQ 官方机器人的学生入口使用 QQ 开放平台提供的“扫码聊天”，不使用个人微信好友入口。
 6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生发码。普通教师目前只能为自己生成教师绑定码，未提供发码 UI。

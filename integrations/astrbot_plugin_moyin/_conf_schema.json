@@ -21,7 +21,7 @@
     "default": ""
   },
   "platform": {
-    "description": "接入平台：个人微信 weixin_oc 或 QQ 官方 qq_official；一次仅处理所选平台",
+    "description": "接入平台：个人微信 weixin_oc 或 QQ 官方 qq_official（QQ 加好友/消息列表单聊需企业主体资质）；一次仅处理所选平台",
     "type": "string",
     "options": ["weixin_oc", "qq_official"],
     "default": "weixin_oc"
