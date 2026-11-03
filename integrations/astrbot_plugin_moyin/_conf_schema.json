@@ -11,14 +11,20 @@
     "default": ""
   },
   "channel_id": {
-    "description": "管理员为该个人微信 Bot 设置的唯一渠道 ID，例如 weixin-main-01",
+    "description": "该 Bot 的唯一渠道 ID，例如 qq-main-01；切换平台或账号必须使用新渠道 ID",
     "type": "string",
     "default": ""
   },
   "adapter_id": {
-    "description": "可选：多个个人微信 Bot 时填写 AstrBot 适配器 ID",
+    "description": "AstrBot 机器人实例 ID；QQ 和定时任务必须填写，例如 moyin-qq-01",
     "type": "string",
     "default": ""
+  },
+  "platform": {
+    "description": "接入平台：个人微信 weixin_oc 或 QQ 官方 qq_official；一次仅处理所选平台",
+    "type": "string",
+    "options": ["weixin_oc", "qq_official"],
+    "default": "weixin_oc"
   },
   "max_memories": {
     "description": "每个已绑定学生最多保留的明确记忆条数",

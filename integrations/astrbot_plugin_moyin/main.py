@@ -8,7 +8,9 @@ from typing import Any
 
 from astrbot.api import AstrBotConfig, star
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.platform import MessageType
 from astrbot.core.agent.message import TextPart
+from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.star_tools import StarTools
 
@@ -18,7 +20,7 @@ from .student_state import StudentStateStore
 
 
 class Main(star.Star):
-    """Moyin business commands for AstrBot's personal WeChat adapter."""
+    """Moyin business commands for personal WeChat and QQ Official private chats."""
 
     def __init__(self, context: star.Context, config: AstrBotConfig):
         super().__init__(context)
@@ -32,7 +34,7 @@ class Main(star.Star):
         self._business_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.notification_worker = NotificationWorker(
             self.client,
-            adapter_id=self.client.adapter_id or "weixin_oc",
+            adapter_id=self.client.adapter_id or self.client.platform,
             poll_seconds=float(config.get("notification_poll_seconds", 15)),
             claim_limit=int(config.get("notification_claim_limit", 20)),
         )
@@ -44,25 +46,44 @@ class Main(star.Star):
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:
         platform = event.get_platform_name()
-        if platform not in {"weixin_oc", "cron"}:
-            raise ValueError("请使用已配置的个人微信入口访问 Moyin。")
-        if platform == "weixin_oc":
+        if platform not in {self.client.platform, "cron"}:
+            raise ValueError("请使用已配置的 Moyin 机器人入口访问 Moyin。")
+        if platform != "cron":
             if not event.is_private_chat():
-                raise ValueError("为保护作业和账号信息，请私聊个人微信 Bot。")
+                raise ValueError("为保护作业和账号信息，请私聊 Moyin 机器人。")
             if (
                 self.client.adapter_id
                 and event.get_platform_id() != self.client.adapter_id
             ):
-                raise ValueError("请使用已配置的个人微信 Bot 访问 Moyin。")
+                raise ValueError("请使用已配置的 Moyin 机器人实例访问 Moyin。")
+            if platform == "qq_official":
+                raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+                # QQ guild DMs are also FriendMessage, but use a different ID
+                # namespace and delivery API. The MVP accepts C2C only.
+                author = getattr(raw, "author", None)
+                if (
+                    not getattr(author, "user_openid", None)
+                    or str(author.user_openid) != event.get_sender_id()
+                ):
+                    raise ValueError("请使用 QQ 消息列表单聊机器人，暂不支持 QQ 频道私信。")
         else:
             # Cron events wrap the original private-chat session. The job payload
             # is editable data and must never be trusted as an identity source.
             origin = str(getattr(event, "unified_msg_origin", "") or "")
-            if not origin.startswith("weixin_oc:") or ":FriendMessage:" not in origin:
-                raise ValueError("定时任务没有绑定到个人微信私聊。")
+            try:
+                session = MessageSession.from_str(origin)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("定时任务没有绑定到已配置的机器人私聊。") from exc
+            if (
+                not self.client.adapter_id
+                or session.platform_id != self.client.adapter_id
+                or session.message_type != MessageType.FRIEND_MESSAGE
+                or session.session_id != event.get_sender_id()
+            ):
+                raise ValueError("定时任务没有绑定到已配置的机器人私聊。")
         user_id = event.get_sender_id()
         if not user_id or user_id == "unknown":
-            raise ValueError("无法确认个人微信身份，请联系管理员。")
+            raise ValueError("无法确认机器人私聊身份，请联系管理员。")
         return SenderContext(
             user_id=user_id,
             channel_id=self.client.channel_id,
@@ -199,10 +220,10 @@ class Main(star.Star):
     @filter.on_llm_request()
     async def decorate_moyin_context(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         """Inject bound student memory, expression mode and current Moyin facts."""
-        if event.get_platform_name() not in {"weixin_oc", "cron"}:
+        if event.get_platform_name() not in {self.client.platform, "cron"}:
             return
         message = str(getattr(event, "message_str", "") or "").strip()
-        if message.startswith("/moyin") or message.startswith("moyin "):
+        if message.startswith(("/moyin", "moyin ")):
             return
         resolved = await self._student(event)
         if resolved is None:
@@ -234,14 +255,14 @@ class Main(star.Star):
 
     @filter.command("moyin")
     async def moyin(self, event: AstrMessageEvent):
-        """通过个人微信查询 Moyin 流程，并为复杂填写生成 H5 链接。"""
+        """Query Moyin in a private chat and issue H5 links for completing work."""
         args = self._args(event)
         command = args[0].lower() if args else "help"
         try:
             sender = self._sender(event)
             if not event.is_private_chat():
                 yield event.plain_result(
-                    "请私聊个人微信 Bot 使用 /moyin 指令，以保护账号和作业信息。"
+                    "请私聊 Moyin 机器人使用 /moyin 指令，以保护账号和作业信息。"
                 )
                 return
             if command in {"help", "帮助"}:

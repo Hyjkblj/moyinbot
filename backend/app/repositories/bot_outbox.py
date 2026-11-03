@@ -134,6 +134,7 @@ def claim_events(
     *,
     channel_id: str,
     worker_id: str,
+    platform: str | None = None,
     limit: int = 20,
     lease_seconds: int = 120,
 ) -> list[dict[str, Any]]:
@@ -166,6 +167,7 @@ def claim_events(
              AND b.account_id = o.account_id
              AND b.status = 'active'
              AND b.corp_id = ?
+             AND (? IS NULL OR b.platform = ?)
             WHERE o.status = 'pending' AND o.next_attempt_at <= ?
               AND (
                     (o.account_role = 'student' AND EXISTS (
@@ -183,7 +185,7 @@ def claim_events(
             ORDER BY o.next_attempt_at, o.created_at, o.id
             LIMIT ?
             """,
-            (channel_id, now_iso, limit),
+            (channel_id, platform, platform, now_iso, limit),
         ).fetchall()
         claimed: list[dict[str, Any]] = []
         for row in rows:

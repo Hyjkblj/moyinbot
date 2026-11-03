@@ -61,6 +61,27 @@ def test_outbox_claim_ack_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     assert claim_events(channel_id="channel-1", worker_id="worker:test") == []
 
 
+def test_outbox_never_claims_another_platform_on_reused_channel(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    event = enqueue_event("published", "flow:qq:student:1", "student", 1, {})
+    assert claim_events(channel_id="channel-1", worker_id="worker:qq", platform="qq_official") == []
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM bot_outbox WHERE id = ?", (event["id"],)
+        ).fetchone()[0] == "pending"
+    # After a QQ binding exists, only the C2C identity is returned to its worker.
+    with get_connection() as connection:
+        connection.execute(
+            """INSERT INTO wecom_identity_bindings
+               (id, corp_id, platform, wecom_user_id, account_role, account_id, bound_at, last_seen_at)
+               VALUES ('binding-qq', 'channel-1', 'qq_official', 'qq-openid', 'student', 1, '2026-01-01', '2026-01-01')"""
+        )
+    claimed = claim_events(channel_id="channel-1", worker_id="worker:qq", platform="qq_official")
+    assert len(claimed) == 1
+    assert claimed[0]["platform"] == "qq_official"
+    assert claimed[0]["userId"] == "qq-openid"
+
+
 def test_outbox_failure_retries_then_dead_letters(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
     event = enqueue_event(

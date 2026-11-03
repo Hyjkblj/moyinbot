@@ -12,6 +12,7 @@ from app.core.database import initialize_database
 from app.services.bot_request_auth import (
     create_bot_signature,
     create_bot_signature_v2,
+    create_bot_signature_v3,
     verify_bot_request,
 )
 
@@ -98,6 +99,46 @@ def test_compact_v2_signature_rejects_user_tampering(signed_client):
     headers = signed_headers_v2()
     headers["X-Moyin-Bot-User"] = "someone-else"
     assert signed_client.post("/signed", headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("tamper", [None, "platform", "remove_platform", "user", "channel", "body", "query"])
+def test_v3_authenticates_platform_and_request(signed_client, tamper):
+    timestamp = str(int(time.time()))
+    nonce = "test_v3_nonce_1234567890"
+    body = b'{"limit":1}'
+    headers = {
+        "X-Moyin-Bot-Channel": "qq-main-01",
+        "X-Moyin-Bot-User": "qq-openid",
+        "X-Moyin-Bot-Platform": "qq_official",
+        "X-Moyin-Bot-Timestamp": timestamp,
+        "X-Moyin-Bot-Nonce": nonce,
+        "X-Moyin-Bot-Signature": create_bot_signature_v3(
+            "POST", "/signed", body, "qq-main-01", "qq-openid", "qq_official", timestamp, nonce, TEST_KEY,
+        ),
+    }
+    target = "/signed"
+    if tamper == "platform":
+        headers["X-Moyin-Bot-Platform"] = "weixin_oc"
+    elif tamper == "remove_platform":
+        headers.pop("X-Moyin-Bot-Platform")
+    elif tamper == "user":
+        headers["X-Moyin-Bot-User"] = "another-openid"
+    elif tamper == "channel":
+        headers["X-Moyin-Bot-Channel"] = "another-channel"
+    elif tamper == "body":
+        body = b'{"limit":2}'
+    elif tamper == "query":
+        target += "?admin=true"
+    response = signed_client.post(target, content=body, headers=headers)
+    if tamper:
+        assert response.status_code == 401
+    else:
+        assert response.status_code == 200
+        assert response.json() == {
+            "channelId": "qq-main-01", "corpId": "qq-main-01", "userId": "qq-openid",
+            "platform": "qq_official", "protocolVersion": "v3",
+        }
+        assert signed_client.post(target, content=body, headers=headers).status_code == 409
 
 
 def test_valid_body_and_query_are_signed(signed_client):

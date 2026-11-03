@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import pytest
 
 from app.core.config import SuperAdminConfig, settings
 from app.core.database import get_connection, initialize_database
@@ -15,7 +16,8 @@ from app.services.bot_integration import create_bind_code
 from app.services.security import hash_password
 
 
-def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["weixin_oc", "qq_official"])
+def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "roundtrip.db"))
     monkeypatch.setattr(settings, "bot_api_key", "roundtrip-key-with-at-least-thirty-two-bytes")
     monkeypatch.setattr(settings, "bot_public_base_url", "https://moyin.test")
@@ -45,6 +47,8 @@ def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch):
                 "moyin_base_url": "https://moyin.test",
                 "bot_api_key": settings.bot_api_key,
                 "channel_id": "roundtrip-channel",
+                "platform": platform,
+                "adapter_id": "roundtrip-adapter",
             }
         )
         await client.close()
@@ -56,6 +60,27 @@ def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch):
         try:
             assert (await client.bind(sender, code))["accountId"] == 1
             assert (await client.me(sender))["role"] == "student"
+            with get_connection() as connection:
+                assert connection.execute(
+                    "SELECT platform FROM wecom_identity_bindings"
+                ).fetchone()[0] == platform
+            other = module.MoyinClient({
+                "moyin_base_url": "https://moyin.test",
+                "bot_api_key": settings.bot_api_key,
+                "channel_id": "roundtrip-channel",
+                "adapter_id": "another-adapter",
+                "platform": "weixin_oc" if platform == "qq_official" else "qq_official",
+            })
+            await other.close()
+            other._client = httpx.AsyncClient(
+                base_url="https://moyin.test", transport=httpx.ASGITransport(app=app),
+            )
+            try:
+                # Even identical external IDs and channels cannot cross platforms.
+                with pytest.raises(module.MoyinApiError, match="403"):
+                    await other.me(sender)
+            finally:
+                await other.close()
             assert (await client._request("GET", "/api/bot/me?view=student", sender))[
                 "accountId"
             ] == 1
@@ -73,6 +98,13 @@ def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch):
             assert response.status_code == 303
             assert "oa_session=" in response.headers["set-cookie"]
             assert response.headers["location"] == "/student"
+            student = await client._client.get("/api/auth/student/me")
+            assert student.status_code == 200
+            replay = await client._client.post(
+                "/api/bot/sso/consume", data={"token": token},
+                headers={"Origin": "https://moyin.test"},
+            )
+            assert replay.status_code == 401
             await client.unbind(sender)
             with get_connection() as connection:
                 assert (

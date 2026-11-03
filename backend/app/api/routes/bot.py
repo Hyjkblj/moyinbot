@@ -384,6 +384,7 @@ def claim_notifications(
     events = claim_events(
         channel_id=channel_id,
         worker_id=worker_id,
+        platform=service["platform"],
         limit=limit,
         lease_seconds=lease_seconds,
     )

@@ -100,6 +100,36 @@ def create_bot_signature_v2(
     return hmac.new(key.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
 
 
+def create_bot_signature_v3(
+    method: str,
+    target: str,
+    body: bytes,
+    channel_id: str,
+    user_id: str,
+    platform: str,
+    timestamp: str,
+    nonce: str,
+    key: str,
+) -> str:
+    """Sign the compact channel identity including its platform namespace."""
+    canonical = json.dumps(
+        [
+            "moyin-bot-v3",
+            method.upper(),
+            target,
+            hashlib.sha256(body).hexdigest(),
+            channel_id,
+            user_id,
+            platform,
+            timestamp,
+            nonce,
+        ],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+    return hmac.new(key.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+
+
 async def verify_bot_request(request: Request) -> dict[str, str]:
     """Verify identity, freshness and body integrity before recording a nonce.
 
@@ -121,12 +151,16 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
     timestamp = request.headers.get("X-Moyin-Bot-Timestamp", "")
     nonce = request.headers.get("X-Moyin-Bot-Nonce", "")
     signature = request.headers.get("X-Moyin-Bot-Signature", "")
-    use_v2 = bool(channel_id or v2_user_id)
-    if use_v2:
+    signed_platform = request.headers.get("X-Moyin-Bot-Platform")
+    use_v3 = signed_platform is not None
+    use_compact = bool(channel_id or v2_user_id or use_v3)
+    if use_compact:
         user_id = v2_user_id
+        platform = signed_platform if use_v3 else "weixin_oc"
         if (
             not channel_id
             or not user_id
+            or platform not in {"weixin_oc", "qq_official"}
             or len(channel_id) > 256
             or len(user_id) > 256
             or any(ord(char) < 32 for char in channel_id + user_id)
@@ -166,7 +200,19 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
             target += "?" + query.decode("ascii")
     except UnicodeError as exc:
         raise HTTPException(status_code=400, detail="Bot 请求路径编码无效") from exc
-    if use_v2:
+    if use_v3:
+        expected = create_bot_signature_v3(
+            request.method,
+            target,
+            body,
+            channel_id,
+            user_id,
+            platform,
+            timestamp,
+            nonce,
+            key,
+        )
+    elif use_compact:
         expected = create_bot_signature_v2(
             request.method,
             target,
@@ -201,14 +247,14 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
             )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Bot 请求已处理，请勿重复发送") from exc
-    if use_v2:
+    if use_compact:
         # Keep the internal binding route compatible while the database migrates
         # away from enterprise-WeChat-specific column names.
         return {
             "channelId": channel_id,
             "corpId": channel_id,
             "userId": user_id,
-            "platform": "weixin_oc",
-            "protocolVersion": "v2",
+            "platform": platform,
+            "protocolVersion": "v3" if use_v3 else "v2",
         }
     return {"corpId": corp_id, "userId": user_id, "platform": platform, "protocolVersion": "v1"}

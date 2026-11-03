@@ -1,8 +1,9 @@
 name: astrbot_plugin_moyin
 display_name: Moyin 教务助手
 author: layerism
-desc: 通过个人微信和 AstrBot 查询 Moyin 流程，提供学生级记忆与动态表达，并跳转 H5 完成作业填写。
-version: 0.5.1
+desc: 通过个人微信或 QQ 官方机器人查询 Moyin 流程，提供学生级记忆与动态表达，并跳转 H5 完成作业填写。
+version: 0.6.0
 support_platforms:
   - weixin_oc
+  - qq_official
 astrbot_version: ">=4.22,<5"

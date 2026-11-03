@@ -15,6 +15,9 @@ from integrations.astrbot_plugin_moyin.notification_worker import (
 
 
 class FakeClient:
+    platform = "weixin_oc"
+    channel_id = "channel-1"
+
     def __init__(self) -> None:
         self.acks: list[str] = []
         self.failures: list[tuple[str, str, bool]] = []
@@ -89,6 +92,43 @@ async def test_worker_marks_platform_failure_retryable():
     assert client.acks == []
     assert client.failures and client.failures[0][0] == "evt-2"
     assert client.failures[0][2] is True
+
+
+@pytest.mark.asyncio
+async def test_qq_notification_targets_c2c_session_of_configured_instance(monkeypatch):
+    from astrbot.core.star.star_tools import StarTools
+
+    sessions = []
+
+    async def send(session, chain):
+        sessions.append(str(session))
+        return True
+
+    monkeypatch.setattr(StarTools, "send_message", send)
+    client = FakeClient()
+    worker = NotificationWorker(client, adapter_id="moyin-qq-01")
+    await worker.deliver({"id": "qq-event", "userId": "qq-openid", "eventType": "published"})
+    assert sessions == ["moyin-qq-01:FriendMessage:qq-openid"]
+    assert client.acks == ["qq-event"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [
+    {"platform": "weixin_oc", "channelId": "qq-main-01"},
+    {"platform": "qq_official", "channelId": "wx-main-01"},
+])
+async def test_qq_worker_never_delivers_another_platform_or_channel(identity):
+    client = FakeClient()
+    client.platform = "qq_official"
+    client.channel_id = "qq-main-01"
+
+    async def send(*_):
+        raise AssertionError("wrong-channel notification must not be sent")
+
+    worker = NotificationWorker(client, adapter_id="moyin-qq-01", send_message=send)
+    await worker.deliver({"id": "evt-wrong-channel", "userId": "other-user", **identity})
+    assert client.acks == []
+    assert client.failures == [("evt-wrong-channel", "通知平台或渠道与当前机器人不匹配", False)]
 
 
 def test_overdue_notification_uses_mild_emotional_tone_without_changing_facts():

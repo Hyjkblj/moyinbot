@@ -41,6 +41,7 @@ def plugin(monkeypatch, tmp_path):
     main = importlib.import_module("integrations.astrbot_plugin_moyin.main")
     instance = main.Main.__new__(main.Main)
     instance.client = SimpleNamespace(
+        platform="weixin_oc",
         channel_id="test-channel",
         adapter_id="test-adapter",
         bind=AsyncMock(return_value={"role": "student", "accountId": 1}),
@@ -104,7 +105,7 @@ def test_untrusted_channel_or_unknown_sender_cannot_access_moyin(plugin, identit
     assert len(replies) == 1
     assert any(
         message in replies[0]
-        for message in ("个人微信入口", "个人微信 Bot", "无法确认个人微信身份")
+        for message in ("机器人入口", "机器人实例", "无法确认机器人私聊身份")
     )
     assert "https://" not in replies[0]
     assert_no_api_calls(plugin.client)
@@ -189,3 +190,77 @@ def test_student_memory_and_expression_commands_are_account_scoped(plugin):
 
     replies = invoke(plugin, FakeEvent("/moyin emotion"))
     assert "当前表达模式" in replies[0]
+
+
+def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
+    from astrbot.api.platform import MessageType, PlatformMetadata
+    from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+        QQOfficialMessageEvent,
+    )
+    from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
+        QQOfficialPlatformAdapter,
+    )
+    from botpy.message import C2CMessage
+
+    plugin.client.platform = "qq_official"
+    plugin.client.adapter_id = "moyin-qq-01"
+
+    async def scenario():
+        replies = []
+        for command in ("help", "bind ABCD1234", "me", "flows", "open flow-A_1"):
+            raw = C2CMessage(api=None, event_id="qq-event", data={
+                "id": "qq-message",
+                "author": {"user_openid": "opaque-qq-openid"},
+                "content": f"/moyin {command}",
+            })
+            message = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+                raw, MessageType.FRIEND_MESSAGE,
+            )
+            message.session_id = message.sender.user_id
+            event = QQOfficialMessageEvent(
+                message.message_str, message,
+                PlatformMetadata(name="qq_official", description="QQ test", id="moyin-qq-01"),
+                message.session_id, bot=None,
+            )
+            replies.extend([result.get_plain_text() async for result in plugin.moyin(event)])
+        assert "Moyin 指令" in replies[0]
+        assert "绑定成功" in replies[1]
+        assert "当前已绑定" in replies[2]
+        assert "当前没有可访问" in replies[3]
+        assert "https://moyin.test/one-time-login" in replies[4]
+
+    asyncio.run(scenario())
+    sender = plugin.client.bind.await_args.args[0]
+    assert sender.user_id == "opaque-qq-openid"
+    plugin.client.sso_url.assert_awaited_once_with(sender, "/student/flows/instance-001")
+
+
+@pytest.mark.parametrize("private,author", [
+    (False, {"user_openid": "student-user"}),
+    (True, {"id": "student-user"}),
+    (True, {"user_openid": "another-user"}),
+])
+def test_qq_groups_guild_dms_and_mismatched_identity_are_rejected(plugin, private, author):
+    plugin.client.platform = "qq_official"
+    event = FakeEvent("/moyin login", platform="qq_official", private=private)
+    event.message_obj = SimpleNamespace(raw_message=SimpleNamespace(author=SimpleNamespace(**author)))
+    replies = invoke(plugin, event)
+    assert "https://" not in replies[0]
+    assert_no_api_calls(plugin.client)
+
+
+@pytest.mark.parametrize("origin,allowed", [
+    ("test-adapter:FriendMessage:student-user", True),
+    ("another-adapter:FriendMessage:student-user", False),
+    ("test-adapter:GroupMessage:student-user", False),
+    ("test-adapter:FriendMessage:another-user", False),
+    ("invalid", False),
+])
+def test_cron_uses_configured_instance_and_private_session_identity(plugin, origin, allowed):
+    event = FakeEvent("/moyin me", platform="cron")
+    event.unified_msg_origin = origin
+    invoke(plugin, event)
+    if allowed:
+        plugin.client.me.assert_awaited_once()
+    else:
+        assert_no_api_calls(plugin.client)

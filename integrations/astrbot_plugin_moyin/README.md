@@ -1,6 +1,6 @@
 # astrbot_plugin_moyin
 
-个人微信私聊入口：绑定 Moyin 账号、查询流程/进度、获取一次性 H5 登录链接，并在普通对话中提供学生级的最小记忆、短期动态表达和 Moyin 业务上下文。复杂表单、答题卡、普通文件、扫描件及其删除/排序/替换均继续在 Moyin H5 中完成。
+个人微信 / QQ 官方机器人私聊入口：绑定 Moyin 账号、查询流程/进度、获取一次性 H5 登录链接，并在普通对话中提供学生级的最小记忆、短期动态表达和 Moyin 业务上下文。复杂表单、答题卡、普通文件、扫描件及其删除/排序/替换均继续在 Moyin H5 中完成。QQ 首轮只接 WebSocket 消息列表单聊（C2C），创建、同步和验收见 [QQ 最小试验](../../docs/astrbot-qq-minimal-trial.md)。
 
 记忆只按 Moyin 返回的 `accountId` 分区保存；模型不能决定学生身份。短期情绪状态只改变表达方式（例如先安抚压力、回答更简洁），不改变权限、业务状态，也不是心理诊断。自然语言业务上下文只用于回答“我的作业/流程/进度”等问题，实际查询、登录和打开流程仍通过现有 `/moyin` 指令。正式提交必须在 Moyin H5 内完成，使用 Moyin 原生字段校验、附件校验、截止时间、幂等和审核逻辑；插件不提供微信内填写、上传或提交作业的命令。
 
@@ -8,9 +8,9 @@
 
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。
-3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和管理员设置的唯一 `channel_id`（例如 `weixin-main-01`）。单个人微信 Bot 不需要填写 `adapter_id`；部署多个个人微信 Bot 时，才填写对应 AstrBot 适配器 ID。
+3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01` 或 `qq-main-01`）。`platform` 默认为 `weixin_oc`，QQ 选 `qq_official` 并必须填写 `adapter_id`（AstrBot 实例 ID，例如 `moyin-qq-01`）。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；不能复用微信渠道投递 QQ 通知。微信普通私聊可留空 `adapter_id`，定时任务必须填写。
 4. 若要启用自动通知，将 `notification_worker_enabled` 设为 `true`；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。关闭该项只停用投递，事件仍由 Moyin 保存在 Outbox 中，稍后可恢复。
-5. 在 AstrBot 中选择原生 `weixin_oc` 适配器并扫码登录。个人微信适配器使用长轮询收发消息，不需要 Moyin 公网 Webhook；Moyin H5 的公网 HTTPS 地址仍需正常配置。
+5. 微信选择原生 `weixin_oc` 适配器并扫码登录；QQ 选择官方 WebSocket，启用消息列表单聊并关闭频道私聊。两者均不需要新建公网 Webhook；Moyin H5 的公网 HTTPS 地址仍需正常配置。QQ 官方机器人的学生入口使用 QQ 开放平台提供的“扫码聊天”，不使用个人微信好友入口。
 6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生发码。普通教师目前只能为自己生成教师绑定码，未提供发码 UI。
 7. 学生在私聊发送 `/moyin bind <绑定码>`。绑定码默认 15 分钟有效，一次使用。代码不会在群聊返回作业、身份或登录链接。
 
@@ -37,14 +37,14 @@
 
 `login` 用于免登进入网页、完成初始密码修改和手机号绑定。未完成安全设置时 Bot 业务接口会拒绝查询和操作，网页仍使用 Moyin 原有权限与安全补全逻辑。SSO 链接默认 5 分钟有效；打开链接只显示确认页，点击登录才通过 POST 消费一次性 Token 并设置会话 Cookie。POST 必须携带匹配公共地址的 Origin；对于会省略 Origin 的嵌入式浏览器，仅当 Fetch Metadata 同时声明这是同源文档导航时才允许提交，跨站或无法证明同源的请求会被拒绝。个人微信必须先向 Bot 发过消息，AstrBot 才能保存该用户的上下文令牌并支持后续回复。学生收到作业提醒后，使用 `/moyin open <流程ID>` 打开 H5，在网页中填写表单、完成答题卡、上传或管理附件并点击正式提交。
 
-`unbind confirm` 解除当前个人微信身份，撤销该账号尚未使用的绑定码和 SSO 链接；不会注销已经建立的普通浏览器会话。管理员可调用 `POST /api/bot/accounts/{student|teacher}/{id}/revoke` 撤销该账号全部 Bot 绑定。误绑后应由管理员重新发码。
+`unbind confirm` 解除当前聊天身份，撤销该账号尚未使用的绑定码和 SSO 链接；不会注销已经建立的普通浏览器会话。管理员可调用 `POST /api/bot/accounts/{student|teacher}/{id}/revoke` 撤销该账号全部 Bot 绑定。误绑后应由管理员重新发码。
 
 ## 服务请求签名
 
 个人微信插件使用精简的 `v2` 协议，不发送明文 `X-Moyin-Bot-Key`。插件发送：
 
 - `X-Moyin-Bot-Channel`：管理员为 Bot 实例设置的 `channel_id`；
-- `X-Moyin-Bot-User`：AstrBot 提供的个人微信用户 ID；
+- `X-Moyin-Bot-User`：AstrBot 提供的用户 ID（QQ 为 C2C `user_openid`，不能用昵称或普通 QQ 号替代）；
 - `X-Moyin-Bot-Timestamp`：Unix 秒；
 - `X-Moyin-Bot-Nonce`：每次请求新生成的随机值；
 - `X-Moyin-Bot-Signature`：HMAC-SHA256 十六进制签名。
@@ -56,7 +56,14 @@
  USER_ID, TIMESTAMP, NONCE]
 ```
 
-后端仍接受旧企业微信客户端使用的 `v1` 请求头；本插件 0.5.0 仅处理个人微信 `weixin_oc`，替换旧插件后不再处理企业微信命令。需要继续使用企业微信时，应保留旧版客户端并单独部署。
+QQ 使用 `v3`，额外发送 `X-Moyin-Bot-Platform: qq_official` 并将平台加入签名原文：
+
+```text
+["moyin-bot-v3", METHOD, RAW_PATH_WITH_QUERY, SHA256(BODY), CHANNEL_ID,
+ USER_ID, PLATFORM, TIMESTAMP, NONCE]
+```
+
+后端按平台头是否存在选择 v3/v2；平台头被篡改或删除会使签名失败。绑定按 `(channel_id, platform, user_id)` 区分，不迁移旧微信绑定。后端仍接受旧企业微信客户端使用的 `v1` 请求头；本插件不处理企业微信命令，需要继续使用时保留旧版客户端并单独部署。
 
 后端容忍默认 ±300 秒时钟偏差，持久化记录已用 nonce，重复请求被拒绝。服务间仍需可信内网或 HTTPS；签名保证完整性和来源，不加密正文，也不能抵御已获得服务密钥的攻击者。密钥轮换需同步双方并重启。当前未实现自动双密钥平滑轮换与业务限流。
 

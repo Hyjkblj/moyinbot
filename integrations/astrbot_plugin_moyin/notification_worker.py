@@ -138,6 +138,15 @@ class NotificationWorker:
             if event_id:
                 await self._safe_fail(event_id, "通知缺少事件 ID 或收件人", retryable=False)
             return
+        if (
+            event.get("platform") is not None
+            and event["platform"] != self.client.platform
+        ) or (
+            event.get("channelId") is not None
+            and event["channelId"] != self.client.channel_id
+        ):
+            await self._safe_fail(event_id, "通知平台或渠道与当前机器人不匹配", retryable=False)
+            return
         text = render_notification(event)
         try:
             delivered = await self._send_message(user_id, text)

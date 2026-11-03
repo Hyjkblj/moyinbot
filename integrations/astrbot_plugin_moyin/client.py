@@ -31,6 +31,11 @@ class MoyinClient:
         self.api_key = str(config.get("bot_api_key", "")).strip()
         self.channel_id = str(config.get("channel_id", "")).strip()
         self.adapter_id = str(config.get("adapter_id", "")).strip()
+        self.platform = str(config.get("platform", "weixin_oc")).strip()
+        if self.platform not in {"weixin_oc", "qq_official"}:
+            raise ValueError("platform 仅支持 weixin_oc 或 qq_official")
+        if self.platform == "qq_official" and not self.adapter_id:
+            raise ValueError("QQ 官方机器人必须配置 AstrBot 适配器 ID (adapter_id)")
         self.notification_worker_id = str(
             config.get("notification_worker_id", "worker-1")
         ).strip() or "worker-1"
@@ -71,17 +76,19 @@ class MoyinClient:
         nonce = secrets.token_urlsafe(24)
         # HTTPX raw_path already includes the query string.
         target = request.url.raw_path.decode("ascii")
+        fields = [
+            "moyin-bot-v3" if self.platform == "qq_official" else "moyin-bot-v2",
+            request.method,
+            target,
+            hashlib.sha256(request.content).hexdigest(),
+            sender.channel_id,
+            sender.user_id,
+        ]
+        if self.platform == "qq_official":
+            fields.append(self.platform)
+        fields.extend([timestamp, nonce])
         canonical = json.dumps(
-            [
-                "moyin-bot-v2",
-                request.method,
-                target,
-                hashlib.sha256(request.content).hexdigest(),
-                sender.channel_id,
-                sender.user_id,
-                timestamp,
-                nonce,
-            ],
+            fields,
             separators=(",", ":"),
             ensure_ascii=True,
         ).encode("ascii")
@@ -97,6 +104,8 @@ class MoyinClient:
                 "X-Moyin-Bot-Signature": signature,
             }
         )
+        if self.platform == "qq_official":
+            request.headers["X-Moyin-Bot-Platform"] = self.platform
         try:
             response = await self._client.send(request)
         except httpx.RequestError as exc:

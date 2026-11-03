@@ -198,7 +198,7 @@ def consume_bind_code(
                 or int(existing["account_id"]) != int(row["account_id"])
             )
         ):
-            raise BotBindingError("该企业微信账号已绑定其他 Moyin 账号")
+            raise BotBindingError("该聊天账号已绑定其他 Moyin 账号")
 
         connection.execute(
             "UPDATE bot_bind_codes SET used_at = ? WHERE id = ?",
@@ -261,7 +261,7 @@ def resolve_binding(*, corp_id: str, platform: str, wecom_user_id: str) -> dict[
             (corp_id, platform, wecom_user_id),
         ).fetchone()
         if row is None or row["status"] != "active":
-            raise BotBindingError("企业微信账号尚未绑定 Moyin 账号")
+            raise BotBindingError("聊天账号尚未绑定 Moyin 账号，请先发送 /moyin bind <绑定码>")
         account = _account(connection, str(row["account_role"]), int(row["account_id"]))
         connection.execute(
             """
@@ -307,7 +307,7 @@ def create_sso_token(
             (binding_id, account_role, account_id),
         ).fetchone()
         if binding is None:
-            raise BotSsoError("企业微信绑定已失效")
+            raise BotSsoError("机器人账号绑定已失效")
         redirect_path = _safe_redirect_path(
             redirect_path,
             account_role,
@@ -364,7 +364,7 @@ def consume_sso_token(token: str) -> dict[str, object]:
             (row["binding_id"], row["account_role"], row["account_id"]),
         ).fetchone()
         if binding is None:
-            raise BotSsoError("企业微信绑定已失效")
+            raise BotSsoError("机器人账号绑定已失效")
         try:
             account = _account(connection, str(row["account_role"]), int(row["account_id"]))
         except BotBindingError as exc:

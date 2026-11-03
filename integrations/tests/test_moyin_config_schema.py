@@ -3,6 +3,8 @@ import importlib
 import json
 from pathlib import Path
 
+import pytest
+
 
 def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
     moyin_root = Path(__file__).resolve().parents[2]
@@ -26,6 +28,7 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
     for key, value in existing.items():
         assert config[key] == value
     assert config["max_memories"] == 24
+    assert config["platform"] == "weixin_oc"
     assert config["notification_worker_enabled"] is False
     assert config["notification_worker_id"] == "worker-1"
     assert config["notification_poll_seconds"] == 15
@@ -45,3 +48,31 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
             await plugin.terminate()
 
     asyncio.run(initialize_and_close())
+
+
+def test_qq_config_requires_instance_and_initializes_notification_route(tmp_path, monkeypatch):
+    moyin_root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(moyin_root))
+    monkeypatch.syspath_prepend(str(moyin_root.parent / "AstrBot"))
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path / "astrbot"))
+    module = importlib.import_module("integrations.astrbot_plugin_moyin.main")
+    config = {
+        "moyin_base_url": "http://backend:8000",
+        "bot_api_key": "test-key-with-at-least-thirty-two-bytes",
+        "channel_id": "qq-main-01",
+        "platform": "qq_official",
+    }
+    with pytest.raises(ValueError, match="adapter_id"):
+        module.Main(context=None, config=config)
+    config["adapter_id"] = "moyin-qq-01"
+
+    async def scenario():
+        plugin = module.Main(context=None, config=config)
+        try:
+            await plugin.initialize()
+            assert plugin.notification_worker.adapter_id == "moyin-qq-01"
+            assert plugin.notification_worker._task is None
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(scenario())
