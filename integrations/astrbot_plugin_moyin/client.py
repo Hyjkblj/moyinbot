@@ -31,11 +31,14 @@ class MoyinClient:
         self.api_key = str(config.get("bot_api_key", "")).strip()
         self.channel_id = str(config.get("channel_id", "")).strip()
         self.adapter_id = str(config.get("adapter_id", "")).strip()
+        self.corp_id = str(config.get("corp_id", "")).strip()
         self.platform = str(config.get("platform", "weixin_oc")).strip()
-        if self.platform not in {"weixin_oc", "qq_official"}:
-            raise ValueError("platform 仅支持 weixin_oc 或 qq_official")
-        if self.platform == "qq_official" and not self.adapter_id:
-            raise ValueError("QQ 官方机器人必须配置 AstrBot 适配器 ID (adapter_id)")
+        if self.platform not in {"weixin_oc", "qq_official", "wecom_ai_bot"}:
+            raise ValueError("platform 仅支持 weixin_oc、qq_official 或 wecom_ai_bot")
+        if self.platform in {"qq_official", "wecom_ai_bot"} and not self.adapter_id:
+            raise ValueError(f"{self.platform} 必须配置 AstrBot 适配器 ID (adapter_id)")
+        if self.platform == "wecom_ai_bot" and not self.corp_id:
+            raise ValueError("企业微信智能机器人必须配置企业 ID (corp_id)")
         self.notification_worker_id = str(
             config.get("notification_worker_id", "worker-1")
         ).strip() or "worker-1"
@@ -76,17 +79,30 @@ class MoyinClient:
         nonce = secrets.token_urlsafe(24)
         # HTTPX raw_path already includes the query string.
         target = request.url.raw_path.decode("ascii")
-        fields = [
-            "moyin-bot-v3" if self.platform == "qq_official" else "moyin-bot-v2",
-            request.method,
-            target,
-            hashlib.sha256(request.content).hexdigest(),
-            sender.channel_id,
-            sender.user_id,
-        ]
-        if self.platform == "qq_official":
-            fields.append(self.platform)
-        fields.extend([timestamp, nonce])
+        if self.platform == "wecom_ai_bot":
+            fields = [
+                "moyin-bot-v1",
+                request.method,
+                target,
+                hashlib.sha256(request.content).hexdigest(),
+                self.corp_id,
+                sender.user_id,
+                self.platform,
+                timestamp,
+                nonce,
+            ]
+        else:
+            fields = [
+                "moyin-bot-v3" if self.platform == "qq_official" else "moyin-bot-v2",
+                request.method,
+                target,
+                hashlib.sha256(request.content).hexdigest(),
+                sender.channel_id,
+                sender.user_id,
+            ]
+            if self.platform == "qq_official":
+                fields.append(self.platform)
+            fields.extend([timestamp, nonce])
         canonical = json.dumps(
             fields,
             separators=(",", ":"),
@@ -97,13 +113,26 @@ class MoyinClient:
         ).hexdigest()
         request.headers.update(
             {
-                "X-Moyin-Bot-Channel": sender.channel_id,
-                "X-Moyin-Bot-User": sender.user_id,
                 "X-Moyin-Bot-Timestamp": timestamp,
                 "X-Moyin-Bot-Nonce": nonce,
                 "X-Moyin-Bot-Signature": signature,
             }
         )
+        if self.platform == "wecom_ai_bot":
+            request.headers.update(
+                {
+                    "X-WeCom-Corp-Id": self.corp_id,
+                    "X-WeCom-User-Id": sender.user_id,
+                    "X-WeCom-Platform": self.platform,
+                }
+            )
+        else:
+            request.headers.update(
+                {
+                    "X-Moyin-Bot-Channel": sender.channel_id,
+                    "X-Moyin-Bot-User": sender.user_id,
+                }
+            )
         if self.platform == "qq_official":
             request.headers["X-Moyin-Bot-Platform"] = self.platform
         try:
@@ -177,7 +206,7 @@ class MoyinClient:
         """Return the restricted service identity used by the notification worker."""
         return SenderContext(
             user_id=f"worker:{self.notification_worker_id}",
-            channel_id=self.channel_id,
+            channel_id=self.corp_id if self.platform == "wecom_ai_bot" else self.channel_id,
         )
 
     async def claim_notifications(self, limit: int = 20) -> list[dict[str, Any]]:

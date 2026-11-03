@@ -18,6 +18,12 @@ CONFIG = {
     "channel_id": "test-channel",
 }
 SENDER = SenderContext("test-user", "test-channel")
+WECOM_CONFIG = {
+    **CONFIG,
+    "platform": "wecom_ai_bot",
+    "adapter_id": "moyin-wecom-01",
+    "corp_id": "ww-test-corp",
+}
 
 
 def test_client_signs_actual_request_bytes_and_closes_pool():
@@ -55,6 +61,50 @@ def test_client_signs_actual_request_bytes_and_closes_pool():
         assert await client.bind(SENDER, "绑定码") == {"role": "student"}
         await client.close()
         assert client._client.is_closed
+
+    asyncio.run(scenario())
+
+
+def test_wecom_ai_client_uses_legacy_v1_identity_headers():
+    async def scenario():
+        client = MoyinClient(WECOM_CONFIG)
+        await client.close()
+
+        def handle(request):
+            assert "X-Moyin-Bot-Channel" not in request.headers
+            assert request.headers["X-WeCom-Corp-Id"] == "ww-test-corp"
+            assert request.headers["X-WeCom-User-Id"] == "test-user"
+            assert request.headers["X-WeCom-Platform"] == "wecom_ai_bot"
+            canonical = json.dumps(
+                [
+                    "moyin-bot-v1",
+                    request.method,
+                    request.url.raw_path.decode("ascii"),
+                    hashlib.sha256(request.content).hexdigest(),
+                    "ww-test-corp",
+                    "test-user",
+                    "wecom_ai_bot",
+                    request.headers["X-Moyin-Bot-Timestamp"],
+                    request.headers["X-Moyin-Bot-Nonce"],
+                ],
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode("ascii")
+            expected = hmac.new(
+                WECOM_CONFIG["bot_api_key"].encode(), canonical, hashlib.sha256
+            ).hexdigest()
+            assert hmac.compare_digest(
+                expected, request.headers["X-Moyin-Bot-Signature"]
+            )
+            return httpx.Response(200, json={"role": "student"})
+
+        client._client = httpx.AsyncClient(
+            base_url=WECOM_CONFIG["moyin_base_url"], transport=httpx.MockTransport(handle)
+        )
+        try:
+            assert await client.me(SENDER) == {"role": "student"}
+        finally:
+            await client.close()
 
     asyncio.run(scenario())
 
@@ -119,3 +169,8 @@ def test_notification_claim_sends_bounded_limit_in_signed_body():
 def test_invalid_configuration_fails_closed(field, value):
     with pytest.raises(ValueError):
         MoyinClient({**CONFIG, field: value})
+
+
+def test_wecom_ai_configuration_requires_corp_id():
+    with pytest.raises(ValueError, match="corp_id"):
+        MoyinClient({**WECOM_CONFIG, "corp_id": ""})

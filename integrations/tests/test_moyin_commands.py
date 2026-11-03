@@ -54,6 +54,7 @@ def plugin(monkeypatch, tmp_path):
     )
     instance.state = main.StudentStateStore(tmp_path / "student_state.json")
     instance._business_cache = {}
+    instance.notification_worker = SimpleNamespace(_task=None)
     return instance
 
 
@@ -233,6 +234,46 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
     sender = plugin.client.bind.await_args.args[0]
     assert sender.user_id == "opaque-qq-openid"
     plugin.client.sso_url.assert_awaited_once_with(sender, "/student/flows/instance-001")
+
+
+def test_wecom_ai_private_event_reaches_commands_with_userid_identity(plugin):
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.client.adapter_id = "moyin-wecom-01"
+    plugin.client.corp_id = "ww-test-corp"
+    replies = invoke(plugin,
+        FakeEvent(
+            "/moyin help",
+            platform="wecom_ai_bot",
+            platform_id="moyin-wecom-01",
+            user_id="wecom-user-001",
+        )
+    )
+    assert "Moyin 指令" in replies[0]
+
+
+def test_wecom_ai_group_never_queries_accounts_or_returns_login_links(plugin):
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.client.adapter_id = "moyin-wecom-01"
+    plugin.client.corp_id = "ww-test-corp"
+    replies = invoke(plugin,
+        FakeEvent(
+            "/moyin login",
+            platform="wecom_ai_bot",
+            platform_id="moyin-wecom-01",
+            private=False,
+            user_id="wecom-user-001",
+        )
+    )
+    assert "私聊" in replies[0]
+    assert "https://" not in replies[0]
+    assert_no_api_calls(plugin.client)
+
+
+def test_wecom_ai_notification_worker_fails_closed(plugin):
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.config = {"notification_worker_enabled": True}
+    asyncio.run(plugin.initialize())
+    assert plugin.notification_worker._task is None
 
 
 @pytest.mark.parametrize("private,author", [

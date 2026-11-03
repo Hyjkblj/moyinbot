@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import AstrBotConfig, star
+from astrbot.api import AstrBotConfig, logger, star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.platform import MessageType
 from astrbot.core.agent.message import TextPart
@@ -42,6 +42,11 @@ class Main(star.Star):
     async def initialize(self) -> None:
         """Start the durable notification adapter when explicitly enabled."""
         if bool(self.config.get("notification_worker_enabled", False)):
+            if self.client.platform == "wecom_ai_bot":
+                logger.warning(
+                    "企业微信智能机器人不启动 Moyin 学生级主动通知：消息推送 Webhook 是群机器人，不能定向学生"
+                )
+                return
             await self.notification_worker.start()
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:

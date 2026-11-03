@@ -1,6 +1,6 @@
 # Moyin × AstrBot 企业微信服务器部署（v1 兼容方案）
 
-> 当前推荐个人微信 `weixin_oc` 方案，使用精简的 `v2` 接入协议和长轮询，不需要本文件中的企业微信公网回调。本文保留用于已有企业微信部署的兼容维护；个人微信部署请参考 `server-moyin-online.md`。
+> 企业微信智能机器人 `wecom_ai_bot` 现已支持 Moyin 私聊命令，使用 v1 HMAC 和统一 Webhook；个人微信 `weixin_oc` 仍使用精简的 v2 协议和长轮询。本文记录企业微信部署，个人微信部署请参考 `server-moyin-online.md`。
 
 本文给出一期试点的部署模板，尚不代表已在真实服务器或企业微信环境完成验收。原有 `docker-compose.yml` 只部署 Moyin 的 HTTP 入口；这里使用独立文件，不覆盖现有部署。
 
@@ -92,14 +92,14 @@ ssh -L 6185:127.0.0.1:6185 deploy-user@your-server
 | `moyin_base_url` | `http://backend:8000`，容器内服务地址 |
 | `bot_api_key` | 与 `deploy/.env.integration` 中 `BOT_API_KEY` 一致，至少 32 字节 |
 | `corp_id` | 真实 Corpid |
-| `platform` | `wecom` |
-| `platform_id` | AstrBot 中所选企业微信适配器实例的 ID，必须完全一致 |
+| `platform` | `wecom_ai_bot`（企业微信智能机器人） |
+| `adapter_id` | AstrBot 中所选企业微信适配器实例的 ID，必须完全一致 |
 
-插件先校验消息来自配置的 `platform` 与 `platform_id`，再断言企业和用户身份；群聊只提示私聊，不返回账号、作业和 SSO 链接。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
+插件先校验消息来自配置的 `platform` 与 `adapter_id`，再使用企业微信智能机器人消息中的 `from.userid` 作为用户身份，并用固定 `corp_id` 完成企业隔离；群聊只提示私聊，不返回账号、作业和 SSO 链接。企业微信智能机器人不启用 Moyin 学生级主动通知，避免把按群推送的 Webhook 当作个人投递。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
 
 服务协议使用 HMAC-SHA256，对 HTTP 方法、原始请求路径/查询、请求体摘要、企业/用户/渠道身份、时间戳和随机 nonce 签名，通过 `X-Moyin-Bot-Signature`、`X-Moyin-Bot-Timestamp`、`X-Moyin-Bot-Nonce` 等请求头发送；**不发送原始 `BOT_API_KEY`，不再使用 `X-Moyin-Bot-Key`**。两端共用的秘密只用于本地计算签名，服务器拒绝过期和重放请求。请保持主机时间同步，密钥轮换时同步更新后端与插件；HMAC 不加密请求内容，因此服务仍仅通过容器私网调用，跨主机部署时改用受控私网 HTTPS/mTLS。
 
-在 AstrBot 新建 `wecom` 平台，填写真实企业微信凭据，将回调监听地址设为 `0.0.0.0`、端口设为 `6195`。若使用企业微信智能机器人统一 Webhook，则选择对应的 `wecom_ai_bot` 模式并使用 AstrBot 日志给出的 `/api/platform/webhook/<platform-id>` 路径。在企业微信后台填写：
+在 AstrBot 新建 `wecom_ai_bot` 平台，填写企业微信智能机器人名称、Token 和 EncodingAESKey，连接模式选择 `webhook`，回调监听地址设为 `0.0.0.0`。保持统一 Webhook 开启，并使用 AstrBot 日志给出的 `/api/platform/webhook/<platform-id>` 路径。在企业微信后台填写：
 
 ```text
 https://astrbot.example.com/callback/command
@@ -112,6 +112,18 @@ https://astrbot.example.com/api/platform/webhook/45851948ae114b4c
 ```
 
 按平台要求配置可信 IP 为实际出网 IP，并完成可信域名验证。回调域名仅公开 `/callback/command`、`/api/platform/webhook/<platform-id>` 和下文的官方校验文件，其余路径返回 404，管理后台通过 SSH 隧道访问。上述验证需要真实凭据，离线 `docker compose config` 不能替代。
+
+插件配置示例：
+
+```text
+platform = wecom_ai_bot
+adapter_id = Moyin1qx（AstrBot 企业微信智能机器人实例 ID）
+corp_id = 企业微信 Corpid
+channel_id = wecom-main-01
+notification_worker_enabled = false
+```
+
+服务器更新后，可在 AstrBot 容器内运行 `python - < deploy/check_wecom_ai_trial.py`。预期输出 `WECOM_AI_V1_AUTH_OK` 和 `PREFLIGHT_OK`。这只验证签名和配置，不代替企业微信前台私聊验收。
 
 ## 企业微信可信域名文件
 

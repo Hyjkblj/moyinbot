@@ -39,12 +39,12 @@ def signed_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield client
 
 
-def signed_headers(*, target="/signed", body=b"", timestamp=None, nonce="test_nonce_1234567890"):
+def signed_headers(*, target="/signed", body=b"", timestamp=None, nonce="test_nonce_1234567890", platform="wecom"):
     timestamp = str(int(time.time())) if timestamp is None else str(timestamp)
     return {
         "X-WeCom-Corp-Id": "test-corp",
         "X-WeCom-User-Id": "test-user",
-        "X-WeCom-Platform": "wecom",
+        "X-WeCom-Platform": platform,
         "X-Moyin-Bot-Timestamp": timestamp,
         "X-Moyin-Bot-Nonce": nonce,
         "X-Moyin-Bot-Signature": create_bot_signature(
@@ -53,7 +53,7 @@ def signed_headers(*, target="/signed", body=b"", timestamp=None, nonce="test_no
             body,
             "test-corp",
             "test-user",
-            "wecom",
+            platform,
             timestamp,
             nonce,
             TEST_KEY,
@@ -92,6 +92,18 @@ def test_compact_v2_identity_is_accepted_and_normalized(signed_client):
         "userId": "test-user",
         "platform": "weixin_oc",
         "protocolVersion": "v2",
+    }
+
+
+def test_legacy_wecom_ai_bot_identity_is_accepted(signed_client):
+    headers = signed_headers(platform="wecom_ai_bot", nonce="test_wecom_ai_nonce_123456")
+    result = signed_client.post("/signed", headers=headers)
+    assert result.status_code == 200
+    assert result.json() == {
+        "corpId": "test-corp",
+        "userId": "test-user",
+        "platform": "wecom_ai_bot",
+        "protocolVersion": "v1",
     }
 
 

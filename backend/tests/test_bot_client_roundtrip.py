@@ -16,7 +16,7 @@ from app.services.bot_integration import create_bind_code
 from app.services.security import hash_password
 
 
-@pytest.mark.parametrize("platform", ["weixin_oc", "qq_official"])
+@pytest.mark.parametrize("platform", ["weixin_oc", "qq_official", "wecom_ai_bot"])
 def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "roundtrip.db"))
     monkeypatch.setattr(settings, "bot_api_key", "roundtrip-key-with-at-least-thirty-two-bytes")
@@ -49,6 +49,7 @@ def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch, pl
                 "channel_id": "roundtrip-channel",
                 "platform": platform,
                 "adapter_id": "roundtrip-adapter",
+                "corp_id": "roundtrip-corp",
             }
         )
         await client.close()

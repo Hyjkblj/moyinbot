@@ -138,12 +138,17 @@ class NotificationWorker:
             if event_id:
                 await self._safe_fail(event_id, "通知缺少事件 ID 或收件人", retryable=False)
             return
+        expected_channel = (
+            self.client.corp_id
+            if self.client.platform == "wecom_ai_bot"
+            else self.client.channel_id
+        )
         if (
             event.get("platform") is not None
             and event["platform"] != self.client.platform
         ) or (
             event.get("channelId") is not None
-            and event["channelId"] != self.client.channel_id
+            and event["channelId"] != expected_channel
         ):
             await self._safe_fail(event_id, "通知平台或渠道与当前机器人不匹配", retryable=False)
             return

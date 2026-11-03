@@ -16,15 +16,20 @@
     "default": ""
   },
   "adapter_id": {
-    "description": "AstrBot 机器人实例 ID；QQ 和定时任务必须填写，例如 moyin-qq-01",
+    "description": "AstrBot 机器人实例 ID；QQ、企业微信智能机器人和定时任务必须填写",
     "type": "string",
     "default": ""
   },
   "platform": {
-    "description": "接入平台：个人微信 weixin_oc 或 QQ 官方 qq_official（QQ 加好友/消息列表单聊需企业主体资质）；一次仅处理所选平台",
+    "description": "接入平台：个人微信 weixin_oc、QQ 官方 qq_official 或企业微信智能机器人 wecom_ai_bot；一次仅处理所选平台",
     "type": "string",
-    "options": ["weixin_oc", "qq_official"],
+    "options": ["weixin_oc", "qq_official", "wecom_ai_bot"],
     "default": "weixin_oc"
+  },
+  "corp_id": {
+    "description": "企业微信 Corpid；wecom_ai_bot 必填，用于 Moyin 身份隔离和签名",
+    "type": "string",
+    "default": ""
   },
   "max_memories": {
     "description": "每个已绑定学生最多保留的明确记忆条数",

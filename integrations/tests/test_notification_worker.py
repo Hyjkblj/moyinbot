@@ -17,6 +17,7 @@ from integrations.astrbot_plugin_moyin.notification_worker import (
 class FakeClient:
     platform = "weixin_oc"
     channel_id = "channel-1"
+    corp_id = ""
 
     def __init__(self) -> None:
         self.acks: list[str] = []
@@ -129,6 +130,30 @@ async def test_qq_worker_never_delivers_another_platform_or_channel(identity):
     await worker.deliver({"id": "evt-wrong-channel", "userId": "other-user", **identity})
     assert client.acks == []
     assert client.failures == [("evt-wrong-channel", "通知平台或渠道与当前机器人不匹配", False)]
+
+
+@pytest.mark.asyncio
+async def test_wecom_ai_worker_accepts_corp_id_channel():
+    client = FakeClient()
+    client.platform = "wecom_ai_bot"
+    client.corp_id = "ww-test-corp"
+    sent: list[tuple[str, str]] = []
+
+    async def send(user_id: str, text: str) -> bool:
+        sent.append((user_id, text))
+        return True
+
+    worker = NotificationWorker(client, send_message=send)
+    await worker.deliver(
+        {
+            "id": "wecom-event",
+            "userId": "wecom-user",
+            "platform": "wecom_ai_bot",
+            "channelId": "ww-test-corp",
+            "eventType": "published",
+        }
+    )
+    assert sent and client.acks == ["wecom-event"]
 
 
 def test_overdue_notification_uses_mild_emotional_tone_without_changing_facts():
