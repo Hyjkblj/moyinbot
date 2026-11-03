@@ -20,7 +20,7 @@ from .student_state import StudentStateStore
 
 
 class Main(star.Star):
-    """Moyin business commands for personal WeChat and QQ Official private chats."""
+    """Moyin commands and keyword FAQ replies for configured chat platforms."""
 
     def __init__(self, context: star.Context, config: AstrBotConfig):
         super().__init__(context)
@@ -116,6 +116,60 @@ class Main(star.Star):
                 "老师", "教师", "通知", "状态",
             )
         )
+
+    @staticmethod
+    def _natural_language_reply(message: str) -> str | None:
+        """Return a bounded FAQ reply for explicit Moyin questions only."""
+        normalized = re.sub(r"\s+", "", message).casefold()
+        if not re.search(r"moyin|魔印", normalized):
+            return None
+        if any(
+            phrase in normalized
+            for phrase in (
+                "是什么机器人",
+                "是什么",
+                "做什么",
+                "能做什么",
+                "有什么用",
+                "介绍一下",
+                "怎么用",
+                "如何使用",
+                "怎么帮助",
+                "帮助",
+                "指令",
+            )
+        ):
+            return (
+                "我是 Moyin 教务助手，可以帮助你绑定 Moyin 账号、查询已发布流程和进度，"
+                "并生成进入网页填写作业的链接。首次使用请向管理员获取绑定码，"
+                "然后私聊发送：/moyin bind <绑定码>。"
+            )
+        if any(
+            phrase in normalized
+            for phrase in ("怎么绑定", "如何绑定", "绑定账号", "绑定学生", "绑定")
+        ):
+            return (
+                "请先向管理员获取一次性绑定码，再私聊发送："
+                "/moyin bind <绑定码>。绑定成功后可查询流程和进度。"
+            )
+        if any(
+            phrase in normalized
+            for phrase in (
+                "查作业",
+                "查看作业",
+                "作业在哪",
+                "怎么查流程",
+                "查看流程",
+                "查流程",
+                "看进度",
+                "查询进度",
+            )
+        ):
+            return (
+                "完成绑定后，可以发送 `/moyin flows` 查看可访问流程，"
+                "发送 `/moyin status` 查看进度；需要填写时发送 `/moyin open <流程ID>`。"
+            )
+        return None
 
     async def _business_context(
         self, sender: SenderContext, student_id: str
@@ -250,6 +304,27 @@ class Main(star.Star):
         req.extra_user_content_parts.append(
             TextPart(text=self._prompt_context(state, business)).mark_as_temp()
         )
+
+    @filter.regex(r"(?i)moyin|魔印")
+    async def moyin_natural_language(self, event: AstrMessageEvent):
+        """Answer explicit Moyin FAQ questions without requiring slash syntax."""
+        if event.get_platform_name() != self.client.platform:
+            return
+        if (
+            self.client.adapter_id
+            and event.get_platform_id() != self.client.adapter_id
+        ):
+            return
+        message = str(getattr(event, "message_str", "") or "").strip()
+        if message.startswith(("/moyin", "moyin ")):
+            return
+        reply = self._natural_language_reply(message)
+        if reply is None:
+            return
+        if not event.is_private_chat():
+            reply += "\n账号、绑定和作业操作请转到 Moyin 私聊。"
+        event.stop_event()
+        yield event.plain_result(reply)
 
     @staticmethod
     def _args(event: AstrMessageEvent) -> list[str]:

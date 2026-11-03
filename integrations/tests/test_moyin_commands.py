@@ -15,6 +15,7 @@ class FakeEvent:
     platform: str = "weixin_oc"
     platform_id: str = "test-adapter"
     user_id: str = "student-user"
+    stopped: bool = False
 
     def get_platform_name(self):
         return self.platform
@@ -30,6 +31,9 @@ class FakeEvent:
 
     def plain_result(self, text):
         return text
+
+    def stop_event(self):
+        self.stopped = True
 
 
 @pytest.fixture
@@ -76,6 +80,52 @@ def assert_no_api_calls(client):
         "sso_url",
     ):
         getattr(client, method).assert_not_awaited()
+
+
+def invoke_natural_language(plugin, event):
+    async def collect():
+        return [
+            result async for result in plugin.moyin_natural_language(event)
+        ]
+
+    return asyncio.run(collect())
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("moyin是什么机器人", "教务助手"),
+        ("Moyin 怎么绑定账号", "绑定码"),
+        ("请问moyin怎么查作业", "/moyin flows"),
+    ],
+)
+def test_moyin_natural_language_faq_does_not_need_slash_command(
+    plugin, message, expected
+):
+    event = FakeEvent(message)
+    replies = invoke_natural_language(plugin, event)
+
+    assert len(replies) == 1
+    assert expected in replies[0]
+    assert event.stopped is True
+    assert_no_api_calls(plugin.client)
+
+
+def test_unrelated_message_with_moyin_name_remains_for_normal_conversation(plugin):
+    replies = invoke_natural_language(plugin, FakeEvent("我今天在看 Moyin 的文档"))
+
+    assert replies == []
+    assert_no_api_calls(plugin.client)
+
+
+def test_group_faq_does_not_query_student_data(plugin):
+    event = FakeEvent("Moyin 是什么机器人？", private=False)
+
+    replies = invoke_natural_language(plugin, event)
+
+    assert len(replies) == 1
+    assert "转到 Moyin 私聊" in replies[0]
+    assert_no_api_calls(plugin.client)
 
 
 @pytest.mark.parametrize(
