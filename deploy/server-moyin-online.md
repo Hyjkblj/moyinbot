@@ -291,7 +291,6 @@ bot_api_key = 与 backend/.env 相同
 channel_id = 管理员为个人微信 Bot 设置的唯一渠道 ID，例如 weixin-main-01
 adapter_id = （可选，多个人微信 Bot 时填写 AstrBot 适配器实例 ID）
 platform = weixin_oc
-corp_id = （仅 wecom_ai_bot 填写企业微信 Corpid）
 notification_worker_enabled = false  # 企业微信智能机器人必须为 false；个人微信/QQ 按需开启
 notification_worker_id = worker-1（每个 AstrBot 实例必须唯一）
 notification_poll_seconds = 15
@@ -302,7 +301,9 @@ notification_claim_limit = 20
 
 在 AstrBot 中新建 `weixin_oc` 个人微信平台，使用手机微信扫码登录。个人微信适配器通过长轮询收发消息，不需要公网 Webhook 回调。
 
-Moyin 插件支持 `weixin_oc`、`qq_official` 和 `wecom_ai_bot` 三种平台，一份配置只启用其中一种。企业微信智能机器人使用统一 Webhook 和 v1 HMAC 请求头；需在插件配置中填写 `platform=wecom_ai_bot`、AstrBot 实例 `adapter_id`、企业微信 `corp_id` 和独立 `channel_id`。群聊只提示转私聊。
+Moyin 插件支持 `weixin_oc`、`qq_official` 和 `wecom_ai_bot` 三种平台，一份配置只启用其中一种。企业微信智能机器人使用统一 Webhook 和 v1 HMAC 请求头；需在插件配置中填写 `platform=wecom_ai_bot`、AstrBot 实例 `adapter_id` 和独立 `channel_id`（例如 `wecom-main-01`）。不需要真实企业 ID；后端兼容字段 `X-WeCom-Corp-Id` 会承载这个内部 `channel_id`。群聊只提示转私聊。
+
+升级旧版本时，如果插件配置仍有 `corp_id`，请将它迁移到 `channel_id` 后再重载插件。若同时改用了新的渠道 ID，已有企业微信绑定会留在旧命名空间，学生需要重新获取绑定码并绑定。
 
 Moyin H5 仍使用公网 HTTPS 地址：
 

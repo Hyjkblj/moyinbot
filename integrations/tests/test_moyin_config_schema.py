@@ -14,6 +14,7 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
     config_module = importlib.import_module("astrbot.core.config.astrbot_config")
     schema_path = moyin_root / "integrations/astrbot_plugin_moyin/_conf_schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    assert "corp_id" not in schema
     config_path = tmp_path / "moyin_config.json"
     existing = {
         "moyin_base_url": "http://backend:8000",

@@ -24,17 +24,16 @@ async def main() -> None:
     for key in (
         "platform",
         "adapter_id",
-        "corp_id",
         "channel_id",
         "moyin_base_url",
         "notification_worker_enabled",
     ):
         value = config.get(key)
-        print(f"{key}: {'<set>' if key == 'corp_id' and value else value}")
+        print(f"{key}: {value}")
     if config.get("platform") != "wecom_ai_bot":
         raise ValueError("Moyin 插件的 platform 必须为 wecom_ai_bot")
-    if not config.get("corp_id"):
-        raise ValueError("Moyin 插件必须配置 corp_id")
+    if not config.get("channel_id"):
+        raise ValueError("Moyin 插件必须配置 channel_id")
     adapter_id = config.get("adapter_id")
     adapter = next((item for item in platforms if item.get("id") == adapter_id), None)
     if not adapter or adapter.get("type") != "wecom_ai_bot" or not adapter.get("enable"):
@@ -50,7 +49,9 @@ async def main() -> None:
     client = MoyinClient(config)
     try:
         try:
-            await client.me(SenderContext(f"preflight-{uuid.uuid4().hex}", client.corp_id))
+            await client.me(
+                SenderContext(f"preflight-{uuid.uuid4().hex}", client.channel_id)
+            )
         except MoyinApiError as exc:
             if not str(exc).startswith("Moyin 请求失败 (403)：聊天账号尚未绑定"):
                 raise

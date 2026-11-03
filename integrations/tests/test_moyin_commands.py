@@ -239,7 +239,6 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
 def test_wecom_ai_private_event_reaches_commands_with_userid_identity(plugin):
     plugin.client.platform = "wecom_ai_bot"
     plugin.client.adapter_id = "moyin-wecom-01"
-    plugin.client.corp_id = "ww-test-corp"
     replies = invoke(plugin,
         FakeEvent(
             "/moyin help",
@@ -254,7 +253,6 @@ def test_wecom_ai_private_event_reaches_commands_with_userid_identity(plugin):
 def test_wecom_ai_group_never_queries_accounts_or_returns_login_links(plugin):
     plugin.client.platform = "wecom_ai_bot"
     plugin.client.adapter_id = "moyin-wecom-01"
-    plugin.client.corp_id = "ww-test-corp"
     replies = invoke(plugin,
         FakeEvent(
             "/moyin login",

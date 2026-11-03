@@ -17,7 +17,6 @@ from integrations.astrbot_plugin_moyin.notification_worker import (
 class FakeClient:
     platform = "weixin_oc"
     channel_id = "channel-1"
-    corp_id = ""
 
     def __init__(self) -> None:
         self.acks: list[str] = []
@@ -133,10 +132,10 @@ async def test_qq_worker_never_delivers_another_platform_or_channel(identity):
 
 
 @pytest.mark.asyncio
-async def test_wecom_ai_worker_accepts_corp_id_channel():
+async def test_wecom_ai_worker_accepts_channel_id():
     client = FakeClient()
     client.platform = "wecom_ai_bot"
-    client.corp_id = "ww-test-corp"
+    client.channel_id = "wecom-main-01"
     sent: list[tuple[str, str]] = []
 
     async def send(user_id: str, text: str) -> bool:
@@ -149,7 +148,7 @@ async def test_wecom_ai_worker_accepts_corp_id_channel():
             "id": "wecom-event",
             "userId": "wecom-user",
             "platform": "wecom_ai_bot",
-            "channelId": "ww-test-corp",
+            "channelId": "wecom-main-01",
             "eventType": "published",
         }
     )

@@ -11,7 +11,7 @@
     "default": ""
   },
   "channel_id": {
-    "description": "该 Bot 的唯一渠道 ID，例如 qq-main-01；切换平台或账号必须使用新渠道 ID",
+    "description": "该 Bot 的唯一渠道 ID，例如 wecom-main-01 或 qq-main-01；切换平台或账号必须使用新渠道 ID",
     "type": "string",
     "default": ""
   },
@@ -25,11 +25,6 @@
     "type": "string",
     "options": ["weixin_oc", "qq_official", "wecom_ai_bot"],
     "default": "weixin_oc"
-  },
-  "corp_id": {
-    "description": "企业微信 Corpid；wecom_ai_bot 必填，用于 Moyin 身份隔离和签名",
-    "type": "string",
-    "default": ""
   },
   "max_memories": {
     "description": "每个已绑定学生最多保留的明确记忆条数",

@@ -8,13 +8,15 @@
 
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。
-3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01` 或 `qq-main-01`）。`platform` 默认为 `weixin_oc`；QQ 选 `qq_official` 并填写 `adapter_id`；企业微信智能机器人选 `wecom_ai_bot`，填写 AstrBot 实例 `adapter_id` 和企业微信 `corp_id`。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；微信普通私聊可留空 `adapter_id`，定时任务必须填写。
+3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01`、`qq-main-01` 或 `wecom-main-01`）。`platform` 默认为 `weixin_oc`；QQ 选 `qq_official` 并填写 `adapter_id`；企业微信智能机器人选 `wecom_ai_bot` 并填写 AstrBot 实例 `adapter_id`。企业微信智能机器人不需要真实企业 ID，`channel_id` 就是 Moyin 内部的稳定隔离标识。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；微信普通私聊可留空 `adapter_id`，定时任务必须填写。
 4. 个人微信或 QQ 要启用 Outbox 通知投递时，将 `notification_worker_enabled` 设为 `true`；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。企业微信智能机器人必须保持 `false`，插件会拒绝启动学生级主动通知 Worker，因为其推送 Webhook 只能发到群，不能按学生 `from.userid` 定向投递。关闭该项只停用投递，事件仍由 Moyin 保存在 Outbox 中，稍后可恢复。
 5. 微信选择原生 `weixin_oc` 适配器并扫码登录；QQ 选择官方 WebSocket；企业微信选择 `wecom_ai_bot` 并启用统一 Webhook。Moyin H5 的公网 HTTPS 地址仍需正常配置。企业微信智能机器人群聊只提示转私聊，不执行 Moyin 业务命令。
 6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生发码。普通教师目前只能为自己生成教师绑定码，未提供发码 UI。
 7. 学生在私聊发送 `/moyin bind <绑定码>`。绑定码默认 15 分钟有效，一次使用。代码不会在群聊返回作业、身份或登录链接。
 
 配置改动需要重载插件；插件卸载时关闭 HTTP 连接池。服务密钥和平台凭据不得放进消息、Git 或公开日志。
+
+从 0.7.0 起，企业微信插件不再读取 `corp_id` 配置。升级旧配置时，把原来用于隔离的值迁移到 `channel_id`（推荐改成明确的内部值，例如 `wecom-main-01`），然后重新绑定学生；旧数据库绑定仍保存历史命名空间，不会自动迁移到新的渠道 ID。
 
 ## 支持的命令
 
@@ -63,7 +65,7 @@ QQ 使用 `v3`，额外发送 `X-Moyin-Bot-Platform: qq_official` 并将平台�
  USER_ID, PLATFORM, TIMESTAMP, NONCE]
 ```
 
-后端按平台头是否存在选择 v3/v2；平台头被篡改或删除会使签名失败。个人微信和 QQ 绑定按 `(channel_id, platform, user_id)` 区分，不迁移旧微信绑定；企业微信智能机器人绑定按 `(corp_id, platform, user_id)` 区分。企业微信智能机器人使用后端兼容的 `v1` 请求头，插件发送固定 `corp_id`、消息 `from.userid` 和 `wecom_ai_bot` 平台字段；个人微信和 QQ 的签名协议保持独立。企业微信智能机器人不启用 Moyin 学生级主动通知：AstrBot 的消息推送 Webhook 是群机器人入口，无法按 `from.userid` 定向学生；插件会在误开启通知 Worker 时拒绝启动。首轮只验收用户主动发消息后的被动回复。
+后端按平台头是否存在选择 v3/v2；平台头被篡改或删除会使签名失败。个人微信、QQ 和企业微信智能机器人绑定都按 `(channel_id, platform, user_id)` 区分。企业微信智能机器人使用后端兼容的 `v1` 请求头，插件把 `channel_id` 放入仍名为 `X-WeCom-Corp-Id` 的旧兼容字段，并签入消息 `from.userid` 和 `wecom_ai_bot` 平台字段；这里的值是 Moyin 内部命名空间，不是真实企业 ID。后端数据库列仍保留旧名称以兼容已有接口。个人微信和 QQ 的签名协议保持独立。企业微信智能机器人不启用 Moyin 学生级主动通知：AstrBot 的消息推送 Webhook 是群机器人入口，无法按 `from.userid` 定向学生；插件会在误开启通知 Worker 时拒绝启动。首轮只验收用户主动发消息后的被动回复。
 
 后端容忍默认 ±300 秒时钟偏差，持久化记录已用 nonce，重复请求被拒绝。服务间仍需可信内网或 HTTPS；签名保证完整性和来源，不加密正文，也不能抵御已获得服务密钥的攻击者。密钥轮换需同步双方并重启。当前未实现自动双密钥平滑轮换与业务限流。
 

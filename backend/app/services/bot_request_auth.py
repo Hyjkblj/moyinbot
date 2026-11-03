@@ -30,7 +30,8 @@ def create_bot_signature(
         method: HTTP method.
         target: Exact URL path, including the query string when present.
         body: Exact bytes sent as the HTTP request body.
-        corp_id: Enterprise identifier configured on the trusted adapter.
+        corp_id: Bot channel namespace. The legacy parameter/header name is
+            retained for compatibility; WeCom AI adapters supply channel_id here.
         user_id: Sender identifier obtained from that adapter.
         platform: Adapter type.
         timestamp: Unix timestamp in seconds, represented as a string.

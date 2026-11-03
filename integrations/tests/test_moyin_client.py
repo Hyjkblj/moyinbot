@@ -22,7 +22,6 @@ WECOM_CONFIG = {
     **CONFIG,
     "platform": "wecom_ai_bot",
     "adapter_id": "moyin-wecom-01",
-    "corp_id": "ww-test-corp",
 }
 
 
@@ -72,7 +71,7 @@ def test_wecom_ai_client_uses_legacy_v1_identity_headers():
 
         def handle(request):
             assert "X-Moyin-Bot-Channel" not in request.headers
-            assert request.headers["X-WeCom-Corp-Id"] == "ww-test-corp"
+            assert request.headers["X-WeCom-Corp-Id"] == "test-channel"
             assert request.headers["X-WeCom-User-Id"] == "test-user"
             assert request.headers["X-WeCom-Platform"] == "wecom_ai_bot"
             canonical = json.dumps(
@@ -81,7 +80,7 @@ def test_wecom_ai_client_uses_legacy_v1_identity_headers():
                     request.method,
                     request.url.raw_path.decode("ascii"),
                     hashlib.sha256(request.content).hexdigest(),
-                    "ww-test-corp",
+                    "test-channel",
                     "test-user",
                     "wecom_ai_bot",
                     request.headers["X-Moyin-Bot-Timestamp"],
@@ -171,6 +170,7 @@ def test_invalid_configuration_fails_closed(field, value):
         MoyinClient({**CONFIG, field: value})
 
 
-def test_wecom_ai_configuration_requires_corp_id():
-    with pytest.raises(ValueError, match="corp_id"):
-        MoyinClient({**WECOM_CONFIG, "corp_id": ""})
+def test_wecom_ai_configuration_uses_channel_id_without_corp_id():
+    client = MoyinClient(WECOM_CONFIG)
+    assert client.channel_id == "test-channel"
+    asyncio.run(client.close())

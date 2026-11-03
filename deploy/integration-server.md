@@ -27,7 +27,7 @@ Caddy 会对公网的 `/api/bot/bind/consume`、`/api/bot/me`、`/api/bot/studen
 
 - 已安装 Docker Engine 和 Compose v2，Docker daemon 正常运行。
 - 两个域名 DNS 生效，80/443 可到达服务器；关闭无效 AAAA 记录，避免证书验证失败。
-- 已取得企业微信 Corpid、AgentId、Secret、Token、EncodingAESKey、应用可见范围和管理员配置权限。
+- 已取得企业微信智能机器人的 Token、EncodingAESKey 和管理员配置权限。该模式不要求提供企业 Corpid；企业微信后台仍按实际机器人类型要求完成凭据配置。
 - Moyin / AstrBot 当前代码已通过 PRD 上线门槛中的安全和业务测试。
 - 不并行运行旧 Moyin 实例写同一份 SQLite；使用单后端进程，不增加 Uvicorn worker。
 
@@ -91,11 +91,13 @@ ssh -L 6185:127.0.0.1:6185 deploy-user@your-server
 |---|---|
 | `moyin_base_url` | `http://backend:8000`，容器内服务地址 |
 | `bot_api_key` | 与 `deploy/.env.integration` 中 `BOT_API_KEY` 一致，至少 32 字节 |
-| `corp_id` | 真实 Corpid |
+| `channel_id` | 管理员为该机器人设置的稳定唯一渠道 ID，例如 `wecom-main-01`；不需要真实企业 ID |
 | `platform` | `wecom_ai_bot`（企业微信智能机器人） |
 | `adapter_id` | AstrBot 中所选企业微信适配器实例的 ID，必须完全一致 |
 
-插件先校验消息来自配置的 `platform` 与 `adapter_id`，再使用企业微信智能机器人消息中的 `from.userid` 作为用户身份，并用固定 `corp_id` 完成企业隔离；群聊只提示私聊，不返回账号、作业和 SSO 链接。企业微信智能机器人不启用 Moyin 学生级主动通知，避免把按群推送的 Webhook 当作个人投递。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
+旧版本配置若包含 `corp_id`，升级前请把它迁移到 `channel_id`，或为该机器人设置新的唯一渠道 ID；后端已有绑定记录仍按旧命名空间保存，切换渠道 ID 后需要重新发绑定码并绑定。
+
+插件先校验消息来自配置的 `platform` 与 `adapter_id`，再使用企业微信智能机器人消息中的 `from.userid` 作为用户身份，并用固定 `channel_id` 完成 Moyin 内部隔离；群聊只提示私聊，不返回账号、作业和 SSO 链接。为兼容现有后端，签名请求仍带有名为 `X-WeCom-Corp-Id` 的请求头，但其值是 `channel_id`，不是企业 Corpid。企业微信智能机器人不启用 Moyin 学生级主动通知，避免把按群推送的 Webhook 当作个人投递。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
 
 服务协议使用 HMAC-SHA256，对 HTTP 方法、原始请求路径/查询、请求体摘要、企业/用户/渠道身份、时间戳和随机 nonce 签名，通过 `X-Moyin-Bot-Signature`、`X-Moyin-Bot-Timestamp`、`X-Moyin-Bot-Nonce` 等请求头发送；**不发送原始 `BOT_API_KEY`，不再使用 `X-Moyin-Bot-Key`**。两端共用的秘密只用于本地计算签名，服务器拒绝过期和重放请求。请保持主机时间同步，密钥轮换时同步更新后端与插件；HMAC 不加密请求内容，因此服务仍仅通过容器私网调用，跨主机部署时改用受控私网 HTTPS/mTLS。
 
@@ -118,7 +120,6 @@ https://astrbot.example.com/api/platform/webhook/45851948ae114b4c
 ```text
 platform = wecom_ai_bot
 adapter_id = Moyin1qx（AstrBot 企业微信智能机器人实例 ID）
-corp_id = 企业微信 Corpid
 channel_id = wecom-main-01
 notification_worker_enabled = false
 ```
