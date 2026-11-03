@@ -14,9 +14,10 @@
 |---|---|
 | `moyin.example.com` | Moyin H5 和 `/api/*`，同源 Cookie 登录 |
 | `astrbot.example.com/callback/command` | 企业微信自建应用回调，转发到 AstrBot 的 `6195` |
+| `astrbot.example.com/api/platform/webhook/<platform-id>` | 企业微信智能机器人统一 Webhook，转发到 AstrBot 的 `6185` |
 | `127.0.0.1:6185` | AstrBot 管理后台，仅服务器本地，使用 SSH 隧道访问 |
 
-一期选企业微信自建应用 `wecom` 适配器。其官方回调需要公网可达 HTTPS；域名也用于 H5 链接及企业微信后台可信域名配置。若使用中国大陆服务器，先确认域名备案、云厂商和企业微信域名校验要求；证书签发不等于备案或平台校验完成。企业微信智能机器人长连接可另行配置，但不属于此模板的回调端口设计。
+一期支持两种企业微信入口，必须按 AstrBot 日志显示的模式填写回调地址：自建应用 `wecom` 使用 `/callback/command` 转发到 `6195`；企业微信智能机器人统一 Webhook 使用 `/api/platform/webhook/<platform-id>` 转发到 `6185`。统一 Webhook 的 `<platform-id>` 是 AstrBot 日志生成的实际 ID，例如 `45851948ae114b4c`，不能保留尖括号占位符。公网 URL 应使用 HTTPS 域名；`http://公网IP:6185` 不可用，因为 `6185/16185` 只绑定服务器回环地址。域名也用于 H5 链接及企业微信后台可信域名配置。若使用中国大陆服务器，先确认域名备案、云厂商和企业微信域名校验要求；证书签发不等于备案或平台校验完成。
 
 公网仅开放 `80/443` 和限制来源的 SSH 端口。`8000`、`6195` 不映射宿主机公网，`6185` 只绑定服务器回环。不要把 WebUI 端口当成企业微信回调端口。
 
@@ -98,13 +99,19 @@ ssh -L 6185:127.0.0.1:6185 deploy-user@your-server
 
 服务协议使用 HMAC-SHA256，对 HTTP 方法、原始请求路径/查询、请求体摘要、企业/用户/渠道身份、时间戳和随机 nonce 签名，通过 `X-Moyin-Bot-Signature`、`X-Moyin-Bot-Timestamp`、`X-Moyin-Bot-Nonce` 等请求头发送；**不发送原始 `BOT_API_KEY`，不再使用 `X-Moyin-Bot-Key`**。两端共用的秘密只用于本地计算签名，服务器拒绝过期和重放请求。请保持主机时间同步，密钥轮换时同步更新后端与插件；HMAC 不加密请求内容，因此服务仍仅通过容器私网调用，跨主机部署时改用受控私网 HTTPS/mTLS。
 
-在 AstrBot 新建 `wecom` 平台，填写真实企业微信凭据，将回调监听地址设为 `0.0.0.0`、端口设为 `6195`。在企业微信后台填写：
+在 AstrBot 新建 `wecom` 平台，填写真实企业微信凭据，将回调监听地址设为 `0.0.0.0`、端口设为 `6195`。若使用企业微信智能机器人统一 Webhook，则选择对应的 `wecom_ai_bot` 模式并使用 AstrBot 日志给出的 `/api/platform/webhook/<platform-id>` 路径。在企业微信后台填写：
 
 ```text
 https://astrbot.example.com/callback/command
 ```
 
-按平台要求配置可信 IP 为实际出网 IP，并完成可信域名验证。回调域名仅公开 `/callback/command` 和下文的官方校验文件，其余路径返回 404，管理后台通过 SSH 隧道访问。上述验证需要真实凭据，离线 `docker compose config` 不能替代。
+统一 Webhook 模式填写下面的地址，保留实际平台 ID：
+
+```text
+https://astrbot.example.com/api/platform/webhook/45851948ae114b4c
+```
+
+按平台要求配置可信 IP 为实际出网 IP，并完成可信域名验证。回调域名仅公开 `/callback/command`、`/api/platform/webhook/<platform-id>` 和下文的官方校验文件，其余路径返回 404，管理后台通过 SSH 隧道访问。上述验证需要真实凭据，离线 `docker compose config` 不能替代。
 
 ## 企业微信可信域名文件
 
@@ -140,9 +147,10 @@ https://astrbot.example.com/callback/command
 curl -fsS https://moyin.example.com/api/health
 curl -I https://moyin.example.com/student
 curl -I https://astrbot.example.com/
+curl -i https://astrbot.example.com/api/platform/webhook/45851948ae114b4c
 ```
 
-预期健康检查 200、H5 页面 200、回调域名根路径 404。真实回调应通过企业微信后台签名验证，不用不带签名的 GET 结果判定接入成功。最终按 PRD 使用两个学生完成绑定、H5 提交、审核和通知闭环。
+预期健康检查 200、H5 页面 200、回调域名根路径 404；统一 Webhook URL 不应再由 Nginx/Caddy 返回 404，具体状态码和正文由 AstrBot 的签名校验决定。真实回调应通过企业微信后台签名验证，不用不带签名的 GET 结果判定接入成功。最终按 PRD 使用两个学生完成绑定、H5 提交、审核和通知闭环。
 
 - Compose 语法校验不等于镜像构建/运行通过；当前本机没有可用 Docker daemon 时不能声称完成容器验收。
 - 本轮已使用官方 Caddy v2.11.7 二进制完成 `adapt --validate` 与 `validate`，摘要经官方清单核对；二进制、日志与临时文件均在 D 盘。该检查不签发真实域名证书，也不代表线上反向代理已运行。

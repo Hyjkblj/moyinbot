@@ -35,6 +35,7 @@
 {$ASTRBOT_DOMAIN} {
 	@verify path_regexp astrbot_verify ^/WW_verify_[A-Za-z0-9_-]+\.txt$
 	@wecom path /callback/command
+	@wecom_ai path /api/platform/webhook/*
 
 	route {
 		handle @verify {
@@ -44,6 +45,9 @@
 
 		handle @wecom {
 			reverse_proxy astrbot:6195
+		}
+		handle @wecom_ai {
+			reverse_proxy astrbot:6185
 		}
 		handle {
 			respond 404
