@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -36,6 +37,12 @@ from app.repositories.flow_instances import (
     submit_node,
 )
 from app.repositories.flow_roster import RosterAccessError
+from app.services.bot_class_codes import (
+    ClassBindCodeError,
+    issue_class_bind_codes,
+    preview_class_bind_codes,
+    revoke_unused_codes,
+)
 from app.services.bot_integration import (
     BotBindingError,
     BotSsoError,
@@ -89,6 +96,20 @@ class BindCodeRequest(BaseModel):
 
 class BindConsumeRequest(BaseModel):
     code: str = Field(min_length=4, max_length=32)
+
+
+class ClassBindCodeRequest(BaseModel):
+    # Empty string is the existing roster's explicit "unassigned class" group.
+    className: str = Field(max_length=128)
+
+
+class ClassBindCodeIssueRequest(ClassBindCodeRequest):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    requestId: UUID
+
+
+class RevokeUnusedCodesRequest(BaseModel):
+    codeIds: list[UUID] = Field(min_length=1, max_length=1000)
 
 
 class DraftRequest(BaseModel):
@@ -200,6 +221,41 @@ def issue_bind_code(
         "account": account,
         "name": name,
     }
+
+
+@router.post("/bind-codes/class-preview")
+def preview_class_codes(
+    payload: ClassBindCodeRequest,
+    _teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+) -> dict[str, object]:
+    try:
+        return preview_class_bind_codes(payload.className)
+    except ClassBindCodeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/bind-codes/class-issue")
+def issue_class_codes(
+    payload: ClassBindCodeIssueRequest,
+    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+) -> dict[str, object]:
+    try:
+        return issue_class_bind_codes(
+            payload.className, digest=payload.digest, request_id=str(payload.requestId),
+            teacher_id=int(teacher["id"]),
+        )
+    except ClassBindCodeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/bind-codes/revoke-unused")
+def revoke_codes(
+    payload: RevokeUnusedCodesRequest,
+    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+) -> dict[str, int]:
+    return {"revokedCount": revoke_unused_codes(
+        [str(code_id) for code_id in payload.codeIds], teacher_id=int(teacher["id"])
+    )}
 
 
 @router.post("/bind/consume")

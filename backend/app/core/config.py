@@ -1,7 +1,6 @@
 from pathlib import Path
 
 from pydantic import BaseModel, Field
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,6 +54,8 @@ class Settings(BaseSettings):
     bot_api_key: str = ""
     bot_public_base_url: str = ""
     bot_sso_ttl_seconds: int = 300
+    # Legacy deployment setting retained for compatibility. New binding codes
+    # default to no expiry; an explicit service ttl_seconds still issues a timed code.
     bot_bind_code_ttl_seconds: int = 900
     bot_request_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
     bot_request_clock_skew_seconds: int = Field(default=300, ge=30, le=600)

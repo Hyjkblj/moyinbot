@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { mapRegistrationRecords, parseRegistrationFile, parseRegistrationImport, registrationFields, registrationLabels, type RegistrationEntry, type RegistrationImport } from '../../utils/registrationImport';
+import { ClassBindCodesDialog } from './ClassBindCodesDialog';
 
 type Entry = RegistrationEntry & { id: number; registered: boolean };
 type ImportRow = RegistrationEntry & { line: number };
@@ -39,6 +40,7 @@ export function RegistrationAllowlist() {
   const [dialogError, setDialogError] = useState(''), [previewPage, setPreviewPage] = useState(1);
   const [removal, setRemoval] = useState<ClassRemoval | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [bindClass, setBindClass] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null), dialog = useRef<HTMLDialogElement>(null);
   const refresh = () => { setRevision(value => value + 1); };
   useEffect(() => {
@@ -124,6 +126,7 @@ export function RegistrationAllowlist() {
       <select aria-label="按班级筛选" value={classFilter === null ? '' : JSON.stringify(classFilter)} onChange={event => { setClassFilter(event.target.value ? JSON.parse(event.target.value) as string : null); setPage(1); }}>
         <option value="">全部班级</option>{classes.map(item => <option key={item.className} value={JSON.stringify(item.className)}>{item.className || '未分班'}（{item.count}）</option>)}
       </select>
+      <button disabled={busy || classFilter === null || !classes.some(item => item.className === classFilter && item.count)} title={classFilter !== null ? '为所选班级的已注册学生生成独立绑定码' : '请先选择一个班级'} onClick={() => { if (classFilter !== null) setBindClass(classFilter); }}>生成班级绑定码</button>
       <input aria-label="搜索学号或姓名" placeholder="搜索学号 / 姓名" value={q} onChange={event => { setQ(event.target.value); setPage(1); }} />
       <button className="danger" disabled={busy || classFilter === null || !classes.some(item => item.className === classFilter && item.count)} onClick={() => void removeClass()}><Icon name="trash" />移除该班级</button>
     </div>
@@ -137,6 +140,7 @@ export function RegistrationAllowlist() {
       }}><Icon name="trash" /></button></div></td>
     </tr>)}</tbody></table>{loading ? <p role="status">加载中…</p> : !total && <p className="registration-empty">暂无名单，上传表格即可添加</p>}</div>
     <footer className="registration-pagination"><span>{total} 条 · 第 {page} 页</span><div><button disabled={loading || page === 1} onClick={() => setPage(value => value - 1)}>上一页</button><button disabled={loading || page * 30 >= total} onClick={() => setPage(value => value + 1)}>下一页</button></div></footer>
+    {bindClass !== null && <ClassBindCodesDialog key={bindClass} className={bindClass} onClose={() => setBindClass(null)} />}
     <dialog ref={dialog} aria-labelledby="registration-dialog-title" className="registration-dialog" onCancel={event => { event.preventDefault(); close(); }} onClose={() => { if (!busy) setMode(null); }}>
       <header><div><Icon name={mode === 'remove' ? 'trash' : 'file'} /><h2 id="registration-dialog-title">{mode === 'paste' ? '粘贴表格' : mode === 'remove' ? '移除班级名单' : '名单预览'}</h2></div><button disabled={busy} aria-label="关闭" onClick={close}>×</button></header>
       {mode === 'paste' && <><textarea autoFocus aria-label="粘贴名单" rows={9} placeholder={'班级\t学号\t姓名\n一班\t20260001\t张同学'} value={paste} onChange={event => setPaste(event.target.value)} /><footer><button onClick={close}>取消</button><button className="primary-action" disabled={!paste.trim()} onClick={() => {

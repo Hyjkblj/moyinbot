@@ -1,9 +1,7 @@
 """Authentication primitives for external bot integrations.
 
-The AstrBot plugin must never receive a Moyin password or reuse a browser
-cookie.  A long-lived service key authenticates the plugin, while short-lived
-one-time codes bind a WeCom identity to an existing Moyin account and one-time
-SSO tokens bootstrap a normal Moyin browser session.
+The AstrBot plugin never receives a Moyin password or browser cookie. One-use
+codes bind a chat identity to an existing account; SSO tokens remain short-lived.
 """
 
 from __future__ import annotations
@@ -15,6 +13,7 @@ import secrets
 import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import TypedDict
 
 from app.core.config import settings
 from app.core.database import get_connection
@@ -31,6 +30,12 @@ class BotBindingError(BotIntegrationError):
 
 class BotSsoError(BotIntegrationError):
     """Raised when an SSO token cannot be consumed."""
+
+
+class IssuedBindCode(TypedDict):
+    codeId: str
+    code: str
+    expiresAt: str | None
 
 
 def _now() -> datetime:
@@ -118,39 +123,97 @@ def create_bind_code(
     account_id: int,
     created_by_teacher_id: int,
     ttl_seconds: int | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str | None]:
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        result = issue_bind_code_in_connection(
+            connection,
+            account_role=account_role,
+            account_id=account_id,
+            created_by_teacher_id=created_by_teacher_id,
+            ttl_seconds=ttl_seconds,
+        )
+    return result["code"], result["expiresAt"]
+
+
+NEVER_EXPIRES = "never"
+BIND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def bind_code_is_active(value: str, now: datetime) -> bool:
+    """Interpret legacy ISO timestamps and the explicit long-lived marker."""
+    if value == NEVER_EXPIRES:
+        return True
+    try:
+        expiry = datetime.fromisoformat(value)
+        return expiry.tzinfo is not None and expiry > now
+    except (TypeError, ValueError):
+        return False
+
+
+def expire_unused_bind_codes(
+    connection: sqlite3.Connection, *, account_role: str, account_id: int, now: datetime
+) -> int:
+    rows = connection.execute(
+        "SELECT id, expires_at FROM bot_bind_codes "
+        "WHERE account_role = ? AND account_id = ? AND used_at IS NULL",
+        (account_role, account_id),
+    ).fetchall()
+    ids = [row["id"] for row in rows if bind_code_is_active(row["expires_at"], now)]
+    connection.executemany(
+        "UPDATE bot_bind_codes SET expires_at = ? WHERE id = ? AND used_at IS NULL",
+        [(_iso(now), code_id) for code_id in ids],
+    )
+    return len(ids)
+
+
+def issue_bind_code_in_connection(
+    connection: sqlite3.Connection,
+    *,
+    account_role: str,
+    account_id: int,
+    created_by_teacher_id: int,
+    ttl_seconds: int | None = None,
+) -> IssuedBindCode:
+    """Caller owns the transaction: rotation, insertion and audit are atomic."""
     if account_role not in {"student", "teacher"}:
         raise BotIntegrationError("账号角色无效")
+    if ttl_seconds is not None and ttl_seconds <= 0:
+        raise BotIntegrationError("绑定码有效期必须大于零")
     now = _now()
-    expires_at = now + timedelta(seconds=ttl_seconds or settings.bot_bind_code_ttl_seconds)
-    # Uppercase avoids visually ambiguous characters in a chat message.
-    code = secrets.token_urlsafe(8).replace("-", "").replace("_", "").upper()[:10]
-    with get_connection() as connection:
-        _account(connection, account_role, account_id)
-        connection.execute(
-            """
-            INSERT INTO bot_bind_codes
-                (id, code_hash, account_role, account_id, created_by_teacher_id,
-                 expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(uuid.uuid4()),
-                _hash(code),
-                account_role,
-                account_id,
-                created_by_teacher_id,
-                _iso(expires_at),
-                _iso(now),
-            ),
-        )
-        write_bot_audit(
-            "bot.bind_code.created",
-            actor_id=f"teacher:{created_by_teacher_id}",
-            entity_id=f"{account_role}:{account_id}",
-            connection=connection,
-        )
-    return code, _iso(expires_at)
+    expires_at = _iso(now + timedelta(seconds=ttl_seconds)) if ttl_seconds is not None else None
+    _account(connection, account_role, account_id)
+    expired = expire_unused_bind_codes(
+        connection, account_role=account_role, account_id=account_id, now=now
+    )
+    code_id = str(uuid.uuid4())
+    for _ in range(8):
+        code = "".join(secrets.choice(BIND_CODE_ALPHABET) for _ in range(16))
+        code_hash = _hash(code)
+        try:
+            connection.execute(
+                """INSERT INTO bot_bind_codes
+                   (id, code_hash, account_role, account_id, created_by_teacher_id,
+                    expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (code_id, code_hash, account_role, account_id, created_by_teacher_id,
+                 expires_at or NEVER_EXPIRES, _iso(now)),
+            )
+            break
+        except sqlite3.IntegrityError:
+            if connection.execute(
+                "SELECT 1 FROM bot_bind_codes WHERE code_hash = ?", (code_hash,)
+            ).fetchone() is None:
+                raise
+    else:
+        raise BotIntegrationError("绑定码生成冲突，请重新操作")
+    write_bot_audit(
+        "bot.bind_code.created",
+        actor_id=f"teacher:{created_by_teacher_id}",
+        entity_id=f"{account_role}:{account_id}",
+        details={"codeId": code_id, "expiredUnusedCount": expired},
+        connection=connection,
+    )
+    return {"codeId": code_id, "code": code, "expiresAt": expires_at}
 
 
 def consume_bind_code(
@@ -160,10 +223,12 @@ def consume_bind_code(
     platform: str,
     wecom_user_id: str,
 ) -> dict[str, object]:
-    now = _now()
     code_hash = _hash(code.strip().upper())
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        # A request may have waited for a rotation/revocation transaction.
+        # Check expiry against the time after acquiring the write lock.
+        now = _now()
         row = connection.execute(
             """
             SELECT id, account_role, account_id, expires_at, used_at
@@ -174,12 +239,8 @@ def consume_bind_code(
         ).fetchone()
         if row is None or row["used_at"] is not None:
             raise BotBindingError("绑定码无效或已使用")
-        try:
-            expires_at = datetime.fromisoformat(str(row["expires_at"]))
-        except ValueError as exc:
-            raise BotBindingError("绑定码已失效") from exc
-        if expires_at <= now:
-            raise BotBindingError("绑定码已过期")
+        if not bind_code_is_active(row["expires_at"], now):
+            raise BotBindingError("绑定码已过期或失效")
         _account(connection, str(row["account_role"]), int(row["account_id"]))
 
         existing = connection.execute(

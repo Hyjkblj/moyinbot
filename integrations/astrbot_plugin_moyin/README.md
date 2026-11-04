@@ -11,9 +11,10 @@
 3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01`、`qq-main-01` 或 `wecom-main-01`）。`platform` 默认为 `weixin_oc`；QQ 选 `qq_official` 并填写 `adapter_id`；企业微信智能机器人选 `wecom_ai_bot` 并填写 AstrBot 实例 `adapter_id`。企业微信智能机器人不需要真实企业 ID，`channel_id` 就是 Moyin 内部的稳定隔离标识。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；微信普通私聊可留空 `adapter_id`，定时任务必须填写。
 4. 个人微信或 QQ 要启用 Outbox 通知投递时，将 `notification_worker_enabled` 设为 `true`；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。企业微信智能机器人使用官方 CLI 主动私聊时，配置 `notification_transport=wecom_cli` 和独立 CLI 凭据后再开启 Worker；未配置 CLI 时保持关闭。固定 CLI 只向当前会话列表中可重新核对的单聊发送，不使用群推送 Webhook。
 5. 微信选择原生 `weixin_oc` 适配器并扫码登录；QQ 选择官方 WebSocket；企业微信选择 `wecom_ai_bot` 并启用统一 Webhook。Moyin H5 的公网 HTTPS 地址仍需正常配置。企业微信智能机器人群聊只提示转私聊，不执行 Moyin 业务命令。
-6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生发码。普通教师目前只能为自己生成教师绑定码，未提供发码 UI。
-7. 学生在私聊发送 `/moyin bind <绑定码>`。绑定码默认 15 分钟有效，一次使用。代码不会在群聊返回作业、身份或登录链接。
-8. 管理员运行 `deploy/wecom_cli_pair.py` 从当前 CLI 单聊中选择学生会话并发送一次性配对码；学生完成 Moyin 绑定后，在同一私聊发送 `/moyin notify <配对码>`。配对码十分钟有效且只能使用一次。会话消失、不是单聊或 CLI 限流时，Outbox 按现有退避和死信策略处理。完整的官方 CLI 安装、授权、挂载和验收步骤见 [企业微信主动私聊通知指南](../../docs/wecom-cli-notifications.md)。
+6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生单独发码。普通教师目前只能用该接口为自己生成教师绑定码，教师自助发码 UI 暂未提供。
+7. 超级管理员可在 Moyin Web 的“用户管理 → 普通用户注册白名单”选择班级，预览整班后生成并下载逐人绑定码。仅为已注册且姓名匹配的正常学生发码，跳过项会说明原因。请将每条码单独分发给对应学生。
+8. 学生在私聊发送 `/moyin bind <绑定码>`。新码未使用前长期有效，成功绑定一次后失效；重发会使该账号旧的未使用码失效，旧版本短期码仍按原时间到期。原码仅生成时展示，关闭页面后无法恢复。代码不会在群聊返回作业、身份或登录链接。
+9. 管理员运行 `deploy/wecom_cli_pair.py` 从当前 CLI 单聊中选择学生会话并发送一次性配对码；学生完成 Moyin 绑定后，在同一私聊发送 `/moyin notify <配对码>`。配对码十分钟有效且只能使用一次。会话消失、不是单聊或 CLI 限流时，Outbox 按现有退避和死信策略处理。完整的官方 CLI 安装、授权、挂载和验收步骤见 [企业微信主动私聊通知指南](../../docs/wecom-cli-notifications.md)。
 
 配置改动需要重载插件；插件卸载时关闭 HTTP 连接池。服务密钥和平台凭据不得放进消息、Git 或公开日志。
 

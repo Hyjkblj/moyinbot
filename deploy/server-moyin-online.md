@@ -131,6 +131,7 @@ MOYIN_DOMAIN=moyin.online
 ASTRBOT_DOMAIN=moyin.online
 BOT_API_KEY=<与backend/.env完全相同的值>
 BOT_SSO_TTL_SECONDS=300
+# 兼容旧部署字段；新绑定码未使用前长期有效，此值不控制新码。
 BOT_BIND_CODE_TTL_SECONDS=900
 ASTRBOT_IMAGE=soulter/astrbot:<已验收的固定tag或digest>
 ```

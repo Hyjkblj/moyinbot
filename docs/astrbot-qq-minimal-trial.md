@@ -147,7 +147,7 @@ const response = await fetch('/api/bot/bind-codes', {
 console.log(response.status, await response.json());
 ```
 
-码默认 15 分钟有效且只能使用一次，复制刚返回的码到本人 QQ 私聊。`/moyin me` 应确认已绑定。`/moyin flows` 若为空，仅证明查询成功；不算流程打开完成。账号安全设置仍按原有网页逻辑执行。
+新码未使用前长期有效且只能使用一次；重发会使该账号旧的未使用码失效，历史短期码保留原有效期。复制刚返回的码到本人 QQ 私聊。`/moyin me` 应确认已绑定。`/moyin flows` 若为空，仅证明查询成功；不算流程打开完成。账号安全设置仍按原有网页逻辑执行。
 
 有已发布且学生有权限的流程时，使用 `flows` 返回的真实 ID：
 

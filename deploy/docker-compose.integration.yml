@@ -17,6 +17,7 @@ services:
       BOT_API_KEY: ${BOT_API_KEY:?set BOT_API_KEY in .env.integration}
       BOT_PUBLIC_BASE_URL: https://${MOYIN_DOMAIN:?set MOYIN_DOMAIN in .env.integration}
       BOT_SSO_TTL_SECONDS: ${BOT_SSO_TTL_SECONDS:-300}
+      # Legacy setting; new one-use binding codes have no automatic expiry.
       BOT_BIND_CODE_TTL_SECONDS: ${BOT_BIND_CODE_TTL_SECONDS:-900}
     volumes:
       - ../backend/storage:/app/storage
