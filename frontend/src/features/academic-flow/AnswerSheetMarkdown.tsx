@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 
-import { normalizeStandardMathMarkdown } from "./answerSheetMarkdown";
+import { normalizeStandardMathMarkdown } from "./answerSheetMarkdownUtils";
 import { remarkBasicAnswerSheetMarkdown } from "./basicAnswerSheetMarkdown";
 
 export function AnswerSheetMarkdown({

@@ -786,6 +786,11 @@ export function App() {
   if (screen === "academicFlow") {
     return (
       <AcademicFlowView
+        onImportedProcess={(flow) => {
+          const imported = mapServerFlow(flow);
+          setAcademicProcesses((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
+          openAcademicProcess(imported.id);
+        }}
         initiallyCreate={new URLSearchParams(window.location.search).get("create") === "1"}
         processes={academicProcesses}
         workflowGroups={workflowGroups}

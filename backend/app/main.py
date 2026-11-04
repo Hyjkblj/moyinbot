@@ -1,5 +1,5 @@
-from contextlib import asynccontextmanager
 import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,15 +23,20 @@ async def lifespan(_: FastAPI):
     export_task = asyncio.create_task(run_export_worker(export_stop))
     notification_stop = asyncio.Event()
     notification_task = asyncio.create_task(run_notification_scheduler(notification_stop))
+    from app.services.flow_import_worker import run_flow_import_worker
+    import_stop = asyncio.Event()
+    import_task = asyncio.create_task(run_flow_import_worker(import_stop))
     try:
         yield
     finally:
+        import_stop.set()
         notification_stop.set()
         cleanup_stop.set()
         export_stop.set()
         await notification_task
         await export_task
         await cleanup_task
+        await import_task
         await stop_audit_worker_pool(worker_pool)
 
 

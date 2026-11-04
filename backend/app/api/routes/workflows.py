@@ -1079,7 +1079,7 @@ def publish(
     teacher: dict[str, object] = Depends(get_current_teacher),
 ) -> dict[str, object]:
     try:
-        return publish_flow(
+        return _publish_with_import_failure(
             flow_id,
             int(teacher["id"]),
             payload.expectedDraftConfigHash if payload else None,
@@ -1100,6 +1100,15 @@ def publish(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except TemplateMutationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _publish_with_import_failure(flow_id, teacher_id, *args):
+    try:
+        return publish_flow(flow_id, teacher_id, *args)
+    except Exception:
+        from app.repositories.flow_imports import record_publish_failure
+        record_publish_failure(flow_id, teacher_id)
+        raise
 
 
 @router.delete("/{flow_id}", status_code=status.HTTP_204_NO_CONTENT)

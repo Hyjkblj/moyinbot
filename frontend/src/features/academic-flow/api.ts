@@ -220,7 +220,7 @@ export function applyPreviewHeaders(headers: Headers): void {
   if (previewToken) headers.set("X-Flow-Preview-Token", previewToken);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isMultipart =
     typeof FormData !== "undefined" && init?.body instanceof FormData;
   const headers = new Headers(init?.headers);

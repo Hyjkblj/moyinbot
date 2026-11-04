@@ -10,7 +10,7 @@ import {
   validateAnswerSheetAuthoring,
   validateAnswerSheetSubmission,
 } from "../src/features/academic-flow/answerSheet.ts";
-import { normalizeStandardMathMarkdown } from "../src/features/academic-flow/answerSheetMarkdown.ts";
+import { normalizeStandardMathMarkdown } from "../src/features/academic-flow/answerSheetMarkdownUtils.ts";
 import { getAnswerSheetPublishIssue } from "../src/features/academic-flow/answerSheetPublishPreflight.ts";
 import {
   getAnswerSheetQuestionMeta,
@@ -20,7 +20,7 @@ import {
 import {
   resolveMarkdownEditorMode,
   resolveMarkdownValueOnEdit,
-} from "../src/features/academic-flow/markdownBlurEditor.ts";
+} from "../src/features/academic-flow/markdownBlurEditorState.ts";
 import { restrictBasicMarkdownTree } from "../src/features/academic-flow/basicAnswerSheetMarkdown.ts";
 import type { AcademicFlowNode } from "../src/types.ts";
 

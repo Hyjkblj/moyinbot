@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AcademicProcess } from "../../types";
-import type { WorkflowGroup } from "../academic-flow/api";
+import type { ServerFlow, WorkflowGroup } from "../academic-flow/api";
 import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flowClone";
 import type { AuthIdentity } from "../auth/authApi";
 import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
@@ -18,11 +18,14 @@ import {
   type WorkflowGroupView,
 } from "./WorkflowGroupSection";
 
+const DocumentFlowImport = lazy(() => import("../academic-flow/DocumentFlowImport"));
+
 export function AcademicFlowView({
   initiallyCreate = false,
   onCloneProcess,
   onCreateGroup,
   onCreateProcess,
+  onImportedProcess,
   onDeleteGroup,
   onDeleteProcess,
   onMoveProcess,
@@ -40,6 +43,7 @@ export function AcademicFlowView({
   onCloneProcess: (source: AcademicProcess, name: string) => Promise<AcademicProcess>;
   onCreateGroup: (name: string) => Promise<WorkflowGroup>;
   onCreateProcess: (name: string, groupId: string | null) => Promise<void> | void;
+  onImportedProcess: (flow: ServerFlow) => void;
   onDeleteGroup: (groupId: string) => Promise<void>;
   onDeleteProcess: (process: AcademicProcess) => Promise<void>;
   onMoveProcess: (processId: string, groupId: string | null) => Promise<void>;
@@ -64,6 +68,7 @@ export function AcademicFlowView({
   });
   const [searchValue, setSearchValue] = useState("");
   const [processDialogOpen, setProcessDialogOpen] = useState(initiallyCreate);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [createTargetGroupId, setCreateTargetGroupId] = useState<string | null>(null);
   const [processNameValue, setProcessNameValue] = useState("");
   const [processCreateError, setProcessCreateError] = useState("");
@@ -345,6 +350,7 @@ export function AcademicFlowView({
           <div className="drive-tools workflow-page-tools">
             <button className="workflow-new-group" onClick={() => { setGroupDialog({ mode: "create", groupId: null }); setGroupNameValue(""); setGroupError(""); }} type="button"><WorkflowIcon name="folderPlus" />新建组</button>
             <button className="ai-create" onClick={() => startCreateProcess(null)} type="button">创建流程</button>
+            <button className="ai-create" onClick={() => setImportDialogOpen(true)} type="button">从文档创建</button>
           </div>
           {pageError ? <p className="workflow-page-error" role="alert">{pageError}</p> : null}
           {publishNotice ? <p className="workflow-publish-notice" role="status">{publishNotice}</p> : null}
@@ -396,6 +402,7 @@ export function AcademicFlowView({
 
       {processDialogOpen ? <NameDialog error={processCreateError} title="创建流程" value={processNameValue} placeholder="请输入采集流程名称" onCancel={() => setProcessDialogOpen(false)} onConfirm={() => void confirmCreateProcess()} onValueChange={(value) => { setProcessNameValue(value); setProcessCreateError(""); }} submitting={processCreating} /> : null}
       {groupDialog ? <WorkflowGroupDialog error={groupError} mode={groupDialog.mode} onCancel={() => setGroupDialog(null)} onConfirm={() => void confirmGroup()} onValueChange={(value) => { setGroupNameValue(value); setGroupError(""); }} submitting={groupSubmitting} value={groupNameValue} /> : null}
+      {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档导入…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : null}
       {publishSource ? <PublishWorkflowDialog process={publishSource} onClose={() => setPublishSource(null)} onPublished={(name) => {
         setPublishSource(null);
         setPublishNotice(`模板“${name}”已发布，可从左侧“流程模板”查看。`);

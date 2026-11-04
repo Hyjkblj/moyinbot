@@ -7,6 +7,44 @@ from app.core.audit_migration import AUDIT_JOBS_SCHEMA, rename_audit_tables, ren
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS flow_imports (
+    id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES teacher_accounts(id) ON DELETE CASCADE,
+    request_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    model_card_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'UPLOADED','PARSING','ANALYZING','GENERATING','VALIDATING','PENDING_REVIEW',
+        'APPROVED','REJECTED','PUBLISHING','PUBLISHED','PARSING_FAILED','ANALYZING_FAILED',
+        'GENERATING_FAILED','VALIDATING_FAILED','PUBLISHING_FAILED')),
+    documents_json TEXT NOT NULL,
+    extraction_json TEXT NOT NULL DEFAULT '{}',
+    analysis_json TEXT NOT NULL DEFAULT '{}',
+    candidate_json TEXT NOT NULL DEFAULT '{}',
+    validation_json TEXT NOT NULL DEFAULT '{}',
+    failure_json TEXT,
+    version INTEGER NOT NULL DEFAULT 0,
+    run_token TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    flow_id TEXT UNIQUE REFERENCES flows(id) ON DELETE SET NULL,
+    approved_hash TEXT,
+    reviewed_by INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
+    reviewed_at TEXT,
+    published_version_id TEXT REFERENCES flow_versions(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(owner_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_flow_import_queue ON flow_imports(status, run_token, created_at);
+CREATE INDEX IF NOT EXISTS idx_flow_import_owner ON flow_imports(owner_id, created_at);
+CREATE TABLE IF NOT EXISTS flow_import_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    import_id TEXT NOT NULL REFERENCES flow_imports(id) ON DELETE CASCADE,
+    actor_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS node_redo_dependencies (
     flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
     source_node_key TEXT NOT NULL,

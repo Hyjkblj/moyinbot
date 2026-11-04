@@ -1,5 +1,6 @@
 import { nodeReferences } from "./nodeReferences";
 import { NodeReferenceFiles } from "./NodeReferenceFiles";
+import { DocumentFlowReview } from "./DocumentFlowReview";
 import { resolveFlowSchedule, getFlowTimeIssues } from "./flowDeadlines";
 import { NodeFileRow } from "./NodeFileRow";
 import { ReviewSettingsPanelContext, fileReviewAcceptedExtensions, fileReviewError, fileReviewSteps, FileReviewStepsEditor, hasSequentialManualReview } from "./FileReviewStepsEditor";
@@ -917,6 +918,8 @@ export function AcademicFlowDesigner({
             </div>
           </div>
           <div className="academic-actions">
+            <DocumentFlowReview flowId={serverFlowId} dirty={revisionDirty} disabled={operationLocked}
+              beforeReview={async () => Boolean(await saveWorkingDraft(workingProcess, "流程已暂存，请核对后审核"))} />
             <button onClick={() => setShowRoster(true)}>
               学生名单{rosterActiveCount === null ? "" : ` (${rosterActiveCount})`}
             </button>

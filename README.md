@@ -32,6 +32,7 @@
 ## ⭐ 功能特性
 
 - **🧭 可视化流程编排**：拖拽节点、连接依赖并配置字段、模板、时间与审核规则，将教务要求转化为可执行流程。
+- **📑 文档生成流程**：上传 DOCX/PDF，由 FastAPI 调用模型完成业务分析和候选组装，经过 JSON Schema 校验后进入现有设计器，人工审核后发布。详见[使用说明](./docs/document-flow-import-usage.md)。
 - **📦 多类型材料采集**：在同一流程中组合表单、答题卡、文件上传、视觉审核与通知公告节点。
 - **🤖 多层审核机制**：支持直接通过、AI 通过/不通过、AI 评分、答题卡自动判分和教师人工审核。
 - **🔐 名单驱动授权**：教师维护流程名单；学生只有在当前授权有效时才能进入对应流程。
@@ -239,7 +240,10 @@ FastAPI 进程内同时运行审核、导出和用户删除清理任务，无需
 - [审核脚本约定](./docs/06_check_scripts.md)
 - [答题卡节点设计](./docs/07_answer_sheet_node_design.md)
 - [文档转 OA 流程设计](./docs/09_document_to_oa_design.md)
-- [文档转 OA JSON Schema](./docs/schemas/document-to-oa-v1.schema.json)
+- [文档生成流程使用与实现说明](./docs/document-flow-import-usage.md)
+- [实际候选 JSON Schema](./docs/schemas/flow-import-candidate.schema.json)
+- [实际业务分析 JSON Schema](./docs/schemas/flow-import-analysis.schema.json)
+- [完整架构方案参考 Schema](./docs/schemas/document-to-oa-v1.schema.json)
 
 > [!NOTE]
 > 设计文档可能早于当前实现。判断功能状态时，应优先查看当前源码、数据库迁移和最近提交。

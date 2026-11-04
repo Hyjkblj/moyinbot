@@ -5,6 +5,13 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd -- "$script_dir/.." && pwd)"
 export PATH="$project_dir/.local/node/bin:$PATH"
 
+# Keep the same entry point on Windows while using the isolated D: Python environment.
+case "$(uname -s)" in
+  MINGW*|MSYS*)
+    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$script_dir/run_dev_windows.ps1")"
+    ;;
+esac
+
 cleanup() {
   trap - EXIT INT TERM
   kill "$backend_pid" "$frontend_pid" 2>/dev/null || true

@@ -210,6 +210,18 @@ def test_model_config(script_id: str, card_id: str | None, owner_id: int) -> dic
     return _card_config(row)
 
 
+def owned_model_config(card_id: str, owner_id: int) -> dict[str, object]:
+    """Resolve a teacher's model for server-side authoring; never serialize credentials."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?",
+            (card_id, owner_id),
+        ).fetchone()
+    if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
+        raise PublisherModelNotConfigured("请先选择你自己的可用模型卡")
+    return _card_config(row)
+
+
 def _card_config(row) -> dict[str, object]:
     key = _cipher().decrypt(row["encrypted_api_key"].encode()).decode() if row["encrypted_api_key"] else ""
     from app.services.model_thinking import request_thinking_options

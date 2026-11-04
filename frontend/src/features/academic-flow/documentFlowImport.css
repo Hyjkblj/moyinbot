@@ -1,0 +1,39 @@
+.document-import-dialog { width: min(1160px, calc(100vw - 40px)); max-height: 92vh; border: 1px solid #dce4ef; border-radius: 14px; padding: 24px; color: #243248; background: #fff; box-shadow: 0 24px 80px #10213b30; }
+.document-import-dialog::backdrop { background: #14243b66; }
+.document-import-dialog > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.document-import-dialog h2 { font-size: 21px; margin: 0 0 8px; }
+.document-import-dialog h3 { font-size: 15px; }
+.document-import-dialog header p, .document-import-hint { font-size: 13px; color: #667085; }
+.document-import-dialog button { border: 1px solid #d6deeb; background: #fff; border-radius: 6px; padding: 7px 12px; color: #34445d; cursor: pointer; }
+.document-import-dialog button.primary-action { background: #2670ef; color: #fff; border-color: #2670ef; }
+.document-import-dialog button:disabled { opacity: .5; cursor: default; }
+.document-import-dialog button:focus-visible, .document-import-dialog input:focus-visible, .document-import-dialog textarea:focus-visible, .document-import-dialog select:focus-visible { outline: 2px solid #2670ef; outline-offset: 3px; }
+.document-import-stages { display: flex; padding: 0; gap: 8px; list-style: none; flex-wrap: wrap; }
+.document-import-stages li { background: #f2f5f9; padding: 10px 16px; flex: 1; border-radius: 6px; font-size: 13px; white-space: nowrap; }
+.document-import-stages .is-current { color: #1759c6; background: #eaf2ff; }
+.document-import-setup { max-width: 720px; margin: 24px auto; }
+.document-import-setup > label { display: grid; gap: 10px; margin: 20px 0 10px; font-weight: 600; }
+.document-import-setup select { padding: 10px; border: 1px solid #ccd6e4; border-radius: 6px; background: #fff; }
+.document-import-setup p { font-size: 13px; color: #667085; }
+.document-import-history { display: flex; width: 100%; justify-content: space-between; text-align: left; margin-bottom: 8px; gap: 20px; }
+.document-import-status { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 12px 0; }
+.document-import-status span, .document-import-status small { color: #667085; font-size: 12px; }
+.document-import-evidence { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin: 16px 0; }
+.document-import-source, .document-import-analysis { max-height: 48vh; min-height: 220px; overflow: auto; padding: 16px; background: #f8fafc; border: 1px solid #e4eaf2; border-radius: 9px; }
+.document-import-evidence article { padding: 12px; margin: 10px 0; border: 1px solid #e0e6ef; border-radius: 6px; background: #fff; }
+.document-import-evidence article.is-selected { border-color: #2670ef; background: #edf4ff; }
+.document-import-evidence article p { font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-import-evidence article small { font-size: 11px; color: #667085; }
+.document-import-evidence article button { padding: 3px 8px; font-size: 12px; margin: 2px; }
+.document-import-documents { display: flex; gap: 6px; flex-wrap: wrap; }
+.document-import-documents button { font-size: 12px; }
+.document-import-warnings { color: #875800; background: #fff7e2; border-radius: 6px; padding: 12px; font-size: 13px; }
+.document-import-warnings li { margin-bottom: 6px; }
+.document-import-json { display: grid; gap: 12px; }
+.document-import-json textarea { width: 100%; min-height: 280px; box-sizing: border-box; font: 12px/1.6 monospace; border: 1px solid #ccd6e4; border-radius: 6px; padding: 12px; }
+.document-import-dialog > footer { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-top: 18px; }
+.document-import-checklist { border: 1px solid #dce4ef; border-radius: 6px; padding: 12px; }
+.document-import-checklist label { display: flex; gap: 8px; align-items: center; margin: 10px 0; font-size: 13px; }
+.document-import-checklist label:last-child { display: grid; }
+.document-import-checklist textarea { min-height: 60px; border: 1px solid #ccd6e4; border-radius: 6px; padding: 8px; }
+@media (max-width: 720px) { .document-import-evidence { grid-template-columns: 1fr; } .document-import-dialog { padding: 16px; width: calc(100vw - 24px); } .document-import-source, .document-import-analysis { max-height: 35vh; } }

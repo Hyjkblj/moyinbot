@@ -22,8 +22,10 @@ from app.api.routes import (
 )
 
 from app.api.routes import export_jobs
+from app.api.routes import flow_imports
 
 api_router = APIRouter()
+api_router.include_router(flow_imports.router, prefix="/flow-imports", tags=["flow-imports"])
 api_router.include_router(export_jobs.router, prefix="/workflow-admin", tags=["export-jobs"])
 api_router.include_router(user_admin.router, prefix="/admin", tags=["user-admin"])
 api_router.include_router(health.router, tags=["health"])

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { AnswerSheetMarkdown } from "./AnswerSheetMarkdown";
-import { resolveMarkdownEditorMode, resolveMarkdownValueOnEdit } from "./markdownBlurEditor";
+import { resolveMarkdownEditorMode, resolveMarkdownValueOnEdit } from "./markdownBlurEditorState";
 
 export function MarkdownBlurEditor({
   clearOnEditValues = [],

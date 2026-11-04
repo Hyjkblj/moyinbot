@@ -9,7 +9,7 @@ from app.core.database import get_connection
 from app.services.security import utc_now_iso
 
 # Order is child-first, including the RESTRICT references between assets/versions.
-ORDER = ['audit_manual_feedback_context',
+ORDER = ['flow_import_events', 'flow_imports', 'audit_manual_feedback_context',
          'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
          'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
@@ -42,6 +42,8 @@ def scope(db, kind, account_id):
 
     select(f'{kind}_accounts', 'id = ?', (account_id,))
     if kind == 'teacher':
+        select('flow_imports', 'owner_id = ?', (account_id,))
+        children('flow_import_events', 'import_id', 'flow_imports')
         select('teacher_drive_files', 'owner_teacher_id = ?', (account_id,))
         select('flows', 'owner_id = ?', (str(account_id),))
         select('flow_groups', 'owner_teacher_id = ?', (account_id,))
@@ -136,6 +138,8 @@ def scope(db, kind, account_id):
 def summarize(account, data, kind):
     digest = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     keys = sorted({r['storage_key'] for rows in data.values() for r in rows.values() if r.get('storage_key')})
+    keys = sorted(set(keys) | {document['storageKey'] for row in data.get('flow_imports', {}).values()
+                              for document in json.loads(row['documents_json'])})
     return {'account': account['student_no' if kind == 'student' else 'employee_no'], 'name': account['name'],
             'digest': digest, 'counts': {k: len(v) for k, v in data.items() if v}, 'files': len(keys),
             'affectedStudents': len({r['student_account_id'] for r in data.get('flow_instances', {}).values()}), 'keys': keys}

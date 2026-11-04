@@ -749,6 +749,8 @@ def copy_flow_definition(
                     raise FlowValidationError('来源流程或模板已变化，请重新复制')
                 if get_draft_answer_keys(connection, flow_id) != source_answer_sheet_keys:
                     raise FlowValidationError('来源标准答案已变化，请重新复制')
+            from app.repositories.flow_imports import require_reviewed_copy
+            require_reviewed_copy(connection, flow_id)
             if auto_name:
                 base_name = new_name
                 suffix = 1
@@ -957,6 +959,12 @@ def save_draft(
         )
         if cursor.rowcount == 0:
             raise KeyError(flow_id)
+        from app.repositories.flow_imports import review_hash, event as import_event
+        imported = connection.execute("SELECT * FROM flow_imports WHERE flow_id = ?", (flow_id,)).fetchone()
+        if imported and imported["approved_hash"] and imported["approved_hash"] != review_hash(connection, flow_id, config, supplied_keys):
+            connection.execute("""UPDATE flow_imports SET status = 'PENDING_REVIEW', approved_hash = NULL,
+                version = version + 1, updated_at = ? WHERE id = ?""", (now, imported["id"]))
+            import_event(connection, imported["id"], teacher_id, "APPROVAL_INVALIDATED", {"config": config})
     return get_flow(flow_id, teacher_id)
 
 
@@ -1399,6 +1407,8 @@ def publish_flow(
         snapshot = canonical_json(public_config(config))
         config_hash = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
         draft_hash = composite_draft_hash(config, current_keys)
+        from app.repositories.flow_imports import require_approved, mark_published
+        import_id = require_approved(connection, flow_id, config, current_keys)
         if expected_draft_config_hash is not None and expected_draft_config_hash != draft_hash:
             raise DraftRevisionConflictError("草稿已变更，请重新确认修订影响")
         published_versions = _published_versions(connection, flow_id, teacher_id)
@@ -1425,6 +1435,7 @@ def publish_flow(
         except AnswerSheetConfigError as exc:
             raise PublishedNodeMutationError(str(exc)) from exc
         if _matches_published_version(connection, flow_id, published, config, current_keys):
+            mark_published(connection, import_id, published['id'], teacher_id)
             connection.execute('UPDATE flows SET draft_config = ?, updated_at = ? WHERE id = ?',
                                (stored_draft(connection, flow_id, config), now, flow_id))
             return {'flowId': flow_id, 'flowVersionId': published['id'],
@@ -1516,6 +1527,7 @@ def publish_flow(
             flow_version_id=version_id,
             flow_name=str(flow["name"]),
         )
+        mark_published(connection, import_id, version_id, teacher_id)
     return {
         "flowId": flow_id,
         "flowVersionId": version_id,
