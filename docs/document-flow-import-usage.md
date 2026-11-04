@@ -30,6 +30,8 @@ flowchart LR
 
 Windows 的同一入口会转到 `deploy/run_dev_windows.ps1`，使用 `deploy/run_isolated.ps1` 中的 Moyin Conda 环境；Node 使用项目 `.local/node/bin`。依赖、临时文件和缓存遵守 D 盘隔离约束。启动器遇到已占用端口会退出，不会结束其他进程。
 
+PowerShell 中的 `bash` 可能是 WSL 入口。若 WSL 检测到本仓库的 Windows Node，将自动转交 Windows 启动器；Git Bash 也使用同一个启动器。仓库通过 `.gitattributes` 固定 Shell 脚本使用 LF 换行，避免 CRLF 引起 `set: invalid option`。WSL 提示 localhost 代理未镜像属于其网络提示；此处最终运行的是 Windows 服务。
+
 后端启动时自动创建 `flow_imports` 和 `flow_import_events`，无需另起任务服务。当前只支持一个 FastAPI 应用进程；不要使用多个 Uvicorn worker 或多个后端实例共享该队列。单个导入 worker 顺序处理任务，解析、存储和同步模型请求通过 `asyncio.to_thread` 执行。
 
 ## 3. 教师操作

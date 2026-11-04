@@ -12,6 +12,24 @@ case "$(uname -s)" in
     ;;
 esac
 
+# PowerShell's default bash.exe may enter WSL for this Windows checkout.
+# Reuse the installed Windows runtime rather than requiring a second Linux environment.
+case "$(uname -r)" in
+  *[Mm]icrosoft*)
+    if [[ -f "$project_dir/.local/node/bin/node.exe" ]]; then
+      windows_powershell="$(command -v powershell.exe || true)"
+      if [[ -z "$windows_powershell" ]]; then
+        windows_powershell="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+      fi
+      if [[ ! -x "$windows_powershell" ]]; then
+        echo "Windows PowerShell interop is unavailable; run deploy/run_dev_windows.ps1 from PowerShell." >&2
+        exit 1
+      fi
+      exec "$windows_powershell" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$script_dir/run_dev_windows.ps1")"
+    fi
+    ;;
+esac
+
 cleanup() {
   trap - EXIT INT TERM
   kill "$backend_pid" "$frontend_pid" 2>/dev/null || true
