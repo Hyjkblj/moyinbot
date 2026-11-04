@@ -238,6 +238,8 @@ FastAPI 进程内同时运行审核、导出和用户删除清理任务，无需
 - [流程图与 DAG 规则](./docs/05_oa_graph.md)
 - [审核脚本约定](./docs/06_check_scripts.md)
 - [答题卡节点设计](./docs/07_answer_sheet_node_design.md)
+- [文档转 OA 流程设计](./docs/09_document_to_oa_design.md)
+- [文档转 OA JSON Schema](./docs/schemas/document-to-oa-v1.schema.json)
 
 > [!NOTE]
 > 设计文档可能早于当前实现。判断功能状态时，应优先查看当前源码、数据库迁移和最近提交。

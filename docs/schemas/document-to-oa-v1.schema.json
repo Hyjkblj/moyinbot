@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moyin.dev/schema/document-to-oa-v1.schema.json",
+  "title": "Moyin 文档转 OA 流程契约",
+  "description": "文档导入、解析证据和候选流程的结构契约。跨实体引用、DAG 连通性、权限和状态迁移由领域校验器完成。",
+  "type": "object",
+  "required": ["schemaVersion", "artifactType", "artifactId", "payload"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "artifactType": {"enum": ["generationRequest", "extractionResult", "workflowCandidate", "reviewRecord", "releasePackage"]},
+    "artifactId": {"type": "string", "format": "uuid"},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"artifactType": {"const": "generationRequest"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/generationRequest"}}}
+    },
+    {
+      "if": {"properties": {"artifactType": {"const": "extractionResult"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/extractionResult"}}}
+    },
+    {
+      "if": {"properties": {"artifactType": {"const": "workflowCandidate"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/workflowCandidate"}}}
+    },
+    {
+      "if": {"properties": {"artifactType": {"const": "reviewRecord"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/reviewRecord"}}}
+    },
+    {
+      "if": {"properties": {"artifactType": {"const": "releasePackage"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/releasePackage"}}}
+    }
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid"},
+    "sha256": {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+    "sourceDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId", "fileName", "mediaType", "sizeBytes", "sha256", "storageRef", "uploadedBy", "uploadedAt"],
+      "properties": {
+        "documentId": {"$ref": "#/$defs/uuid"},
+        "fileName": {"type": "string", "minLength": 1, "maxLength": 255},
+        "mediaType": {"enum": ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]},
+        "sizeBytes": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "storageRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "pageCount": {"type": "integer", "minimum": 1},
+        "language": {"type": "string", "maxLength": 16},
+        "uploadedBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "uploadedAt": {"type": "string", "format": "date-time"}
+      }
+    },
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId", "page"],
+      "properties": {
+        "documentId": {"$ref": "#/$defs/uuid"},
+        "page": {"type": "integer", "minimum": 1},
+        "blockId": {"type": "string", "maxLength": 128},
+        "charStart": {"type": "integer", "minimum": 0},
+        "charEnd": {"type": "integer", "minimum": 0},
+        "bbox": {
+          "type": "array",
+          "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}],
+          "items": false
+        },
+        "textHash": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "generationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "requestId", "sourceDocuments", "requestedBy", "createdAt"],
+      "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "requestId": {"$ref": "#/$defs/uuid"},
+        "sourceDocuments": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sourceDocument"}},
+        "options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "language": {"type": "string", "maxLength": 16},
+            "target": {"const": "moyinAcademicFlow"},
+            "extractionMode": {"enum": ["rules", "hybrid", "llm"]},
+            "modelCardId": {"type": "string", "maxLength": 64},
+            "templateId": {"type": "string", "maxLength": 64}
+          }
+        },
+        "requestedBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "createdAt": {"type": "string", "format": "date-time"}
+      }
+    },
+    "extractionBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "type", "text", "page", "order"],
+      "properties": {
+        "blockId": {"type": "string", "maxLength": 128},
+        "type": {"enum": ["title", "paragraph", "table", "list", "image", "header", "footer"]},
+        "text": {"type": "string"},
+        "page": {"type": "integer", "minimum": 1},
+        "bbox": {"$ref": "#/$defs/evidenceRef/properties/bbox"},
+        "order": {"type": "integer", "minimum": 0},
+        "textHash": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "extractionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "extractionId", "requestId", "status", "sourceRefs", "blocks", "facts", "issues", "startedAt"],
+      "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "extractionId": {"$ref": "#/$defs/uuid"},
+        "requestId": {"$ref": "#/$defs/uuid"},
+        "status": {"enum": ["queued", "running", "succeeded", "partial", "failed"]},
+        "sourceRefs": {"type": "array", "items": {"$ref": "#/$defs/uuid"}},
+        "blocks": {"type": "array", "items": {"$ref": "#/$defs/extractionBlock"}},
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["factId", "key", "value", "confidence", "evidence"],
+            "properties": {
+              "factId": {"type": "string", "maxLength": 128},
+              "key": {"type": "string", "minLength": 1, "maxLength": 128},
+              "value": {},
+              "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+              "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+            }
+          }
+        },
+        "candidateRoles": {"type": "array", "items": {"type": "string", "maxLength": 128}},
+        "candidateFields": {"type": "array", "items": {"type": "string", "maxLength": 128}},
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "severity", "message"],
+            "properties": {
+              "code": {"type": "string", "maxLength": 64},
+              "severity": {"enum": ["info", "warn", "error"]},
+              "message": {"type": "string", "maxLength": 1000},
+              "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+            }
+          }
+        },
+        "parser": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "ocrVersion": {"type": "string"}}},
+        "model": {"type": "object", "additionalProperties": false, "properties": {"provider": {"type": "string"}, "name": {"type": "string"}, "promptVersion": {"type": "string"}}},
+        "startedAt": {"type": "string", "format": "date-time"},
+        "finishedAt": {"type": "string", "format": "date-time"}
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "title"],
+      "properties": {
+        "type": {"enum": ["string", "number", "integer", "boolean", "object", "array"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": 120},
+        "description": {"type": "string", "maxLength": 1000},
+        "enum": {"type": "array", "minItems": 1, "uniqueItems": true},
+        "items": {"$ref": "#/$defs/field"},
+        "x-field-id": {"type": "string", "maxLength": 128},
+        "x-sensitive": {"type": "boolean"},
+        "x-confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "x-evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      }
+    },
+    "formSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["$schema", "type", "properties", "required"],
+      "properties": {
+        "$schema": {"const": "https://json-schema.org/draft/2020-12/schema"},
+        "$id": {"type": "string", "format": "uri"},
+        "type": {"const": "object"},
+        "properties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/field"}},
+        "required": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "additionalProperties": {"const": false},
+        "x-evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      }
+    },
+    "reviewStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": {"enum": ["ai", "score", "manual"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 120},
+        "modelCardId": {"type": "string", "maxLength": 64},
+        "threshold": {"type": "number", "minimum": 0, "maximum": 100},
+        "reviewerRole": {"type": "string", "maxLength": 128},
+        "x-confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "x-evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "kind", "title"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{1,63}$"},
+        "kind": {"enum": ["branch", "or_gate", "announcement", "answer_sheet", "confirmation", "file", "form"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": 120},
+        "requirement": {"type": "string", "maxLength": 4000},
+        "infoFields": {"type": "array", "items": {"type": "object"}},
+        "fileExtensions": {"type": "array", "items": {"type": "string", "pattern": "^\\.[a-z0-9]+$"}},
+        "fileLimitMb": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$"},
+        "fileReviewSteps": {"type": "array", "items": {"$ref": "#/$defs/reviewStep"}},
+        "branches": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["id", "label"], "properties": {"id": {"type": "string"}, "label": {"type": "string", "minLength": 1}}, "additionalProperties": false}},
+        "startAt": {"type": "string", "format": "date-time"},
+        "deadlineAt": {"type": "string", "format": "date-time"},
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "x-confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "x-evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      },
+      "allOf": [{"if": {"properties": {"kind": {"const": "branch"}}}, "then": {"required": ["branches"]}}]
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "target"],
+      "properties": {
+        "source": {"type": "string"},
+        "target": {"type": "string"},
+        "sourcePort": {"type": "string", "maxLength": 128},
+        "targetPort": {"type": "string", "maxLength": 128},
+        "condition": {"type": "string", "maxLength": 500},
+        "x-confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "x-evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      }
+    },
+    "runtimeConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/node"}},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/edge"}},
+        "answerSheetKeys": {"type": "object"}
+      }
+    },
+    "workflowCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "candidateId", "status", "sourceExtractionId", "title", "formSchema", "runtimeConfig", "provenance", "validation"],
+      "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "candidateId": {"$ref": "#/$defs/uuid"},
+        "status": {"enum": ["UPLOADED", "PARSING", "ANALYZING", "GENERATING", "VALIDATING", "PENDING_REVIEW", "APPROVED", "REJECTED", "PUBLISHING", "PUBLISHED", "PARSING_FAILED", "ANALYZING_FAILED", "GENERATING_FAILED", "VALIDATING_FAILED", "PUBLISHING_FAILED"]},
+        "sourceExtractionId": {"$ref": "#/$defs/uuid"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 120},
+        "description": {"type": "string", "maxLength": 4000},
+        "formSchema": {"$ref": "#/$defs/formSchema"},
+        "runtimeConfig": {"$ref": "#/$defs/runtimeConfig"},
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["generatedAt", "generatedBy", "inputSha256s"],
+          "properties": {
+            "generatedAt": {"type": "string", "format": "date-time"},
+            "generatedBy": {"type": "string", "maxLength": 128},
+            "modelCardId": {"type": "string", "maxLength": 64},
+            "promptVersion": {"type": "string", "maxLength": 64},
+            "inputSha256s": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sha256"}},
+            "outputSha256": {"$ref": "#/$defs/sha256"}
+          }
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schemaValid", "domainValid", "errors", "warnings"],
+          "properties": {
+            "schemaValid": {"type": "boolean"},
+            "domainValid": {"type": "boolean"},
+            "errors": {"type": "array", "items": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "path": {"type": "string"}}, "additionalProperties": false}},
+            "warnings": {"type": "array", "items": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "path": {"type": "string"}}, "additionalProperties": false}}
+          }
+        },
+        "failure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["failedStage", "errorCode", "errorMessage", "retryable", "attempts", "lastFailedAt"],
+          "properties": {
+            "failedStage": {"enum": ["PARSING", "ANALYZING", "GENERATING", "VALIDATING", "PUBLISHING"]},
+            "errorCode": {"type": "string", "maxLength": 64},
+            "errorMessage": {"type": "string", "maxLength": 2000},
+            "retryable": {"type": "boolean"},
+            "attempts": {"type": "integer", "minimum": 1},
+            "lastFailedAt": {"type": "string", "format": "date-time"},
+            "nextRetryAt": {"type": "string", "format": "date-time"}
+          }
+        }
+      }
+    },
+    "reviewRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "reviewId", "candidateId", "status", "reviewers", "checklist", "submittedAt"],
+      "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "reviewId": {"$ref": "#/$defs/uuid"},
+        "candidateId": {"$ref": "#/$defs/uuid"},
+        "status": {"enum": ["pending", "in_progress", "approved", "rejected", "changes_requested"]},
+        "reviewers": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "object", "required": ["userId", "decision", "promptedAt"], "properties": {"userId": {"type": "string"}, "decision": {"enum": ["pending", "approve", "reject", "changes_requested"]}, "promptedAt": {"type": "string", "format": "date-time"}, "decidedAt": {"type": "string", "format": "date-time"}, "comment": {"type": "string", "maxLength": 4000}, "evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}}, "additionalProperties": false}},
+        "checklist": {"type": "array", "items": {"type": "object", "required": ["code", "passed"], "properties": {"code": {"type": "string"}, "passed": {"type": "boolean"}, "comment": {"type": "string"}}, "additionalProperties": false}},
+        "submittedAt": {"type": "string", "format": "date-time"},
+        "completedAt": {"type": "string", "format": "date-time"}
+      }
+    },
+    "releasePackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "packageId", "candidateId", "manifest", "status"],
+      "properties": {
+        "schemaVersion": {"const": "1.0"},
+        "packageId": {"$ref": "#/$defs/uuid"},
+        "candidateId": {"$ref": "#/$defs/uuid"},
+        "manifest": {"type": "object", "required": ["createdAt", "snapshotSha256"], "properties": {"createdAt": {"type": "string", "format": "date-time"}, "snapshotSha256": {"$ref": "#/$defs/sha256"}, "minPlatformVersion": {"type": "string"}}, "additionalProperties": false},
+        "status": {"enum": ["staged", "published", "rolled_back"]},
+        "publishedBy": {"type": "string"},
+        "publishedAt": {"type": "string", "format": "date-time"},
+        "rollbackOf": {"$ref": "#/$defs/uuid"}
+      }
+    }
+  }
+}
