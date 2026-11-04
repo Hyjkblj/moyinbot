@@ -1,0 +1,11 @@
+services:
+  astrbot:
+    volumes:
+      # Keep these paths identical on the host and in the container. The
+      # operator tool and the read-only plugin then share the same CLI binary,
+      # refreshable credentials, and pairing database.
+      - ../.local/wecom-cli:/opt/moyin/app/.local/wecom-cli:ro
+      - ../.local/wecom-config:/opt/moyin/app/.local/wecom-config
+      - ../.local/wecom-pairings:/opt/moyin/app/.local/wecom-pairings
+      - ./wecom_cli_pair.py:/opt/moyin/app/deploy/wecom_cli_pair.py:ro
+      - ../integrations/astrbot_plugin_moyin:/opt/moyin/app/integrations/astrbot_plugin_moyin:ro

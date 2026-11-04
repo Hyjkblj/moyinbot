@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -16,7 +17,10 @@ from astrbot.core.star.star_tools import StarTools
 
 from .client import MoyinApiError, MoyinClient, SenderContext
 from .notification_worker import NotificationWorker
+from .notification_errors import NotificationDeliveryError
 from .student_state import StudentStateStore
+from .wecom_cli import WecomCliSender, WecomCliSettings
+from .wecom_pairing import WecomPairingStore
 
 
 class Main(star.Star):
@@ -32,22 +36,76 @@ class Main(star.Star):
             max_memories=int(config.get("max_memories", 24)),
         )
         self._business_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.wecom_cli_sender: WecomCliSender | None = None
+        if (
+            self.client.platform == "wecom_ai_bot"
+            and str(config.get("notification_transport", "astrbot_session")) == "wecom_cli"
+        ):
+            settings = WecomCliSettings.from_config(config)
+            pairing_path = str(config.get("wecom_cli_pairing_db", "")).strip()
+            if pairing_path:
+                path = Path(pairing_path)
+                if not path.is_absolute():
+                    raise ValueError("wecom_cli_pairing_db 必须是绝对路径")
+            else:
+                path = Path(data_dir) / "wecom_pairings.db"
+            pairings = WecomPairingStore(
+                path,
+                channel_id=self.client.channel_id,
+                adapter_id=self.client.adapter_id,
+                bot_id=settings.bot_id,
+            )
+            self.wecom_cli_sender = WecomCliSender(settings, pairings)
         self.notification_worker = NotificationWorker(
             self.client,
             adapter_id=self.client.adapter_id or self.client.platform,
             poll_seconds=float(config.get("notification_poll_seconds", 15)),
-            claim_limit=int(config.get("notification_claim_limit", 20)),
+            # One event at a time: up to four CLI calls plus rate waiting must
+            # fit inside the backend's default 120-second lease.
+            claim_limit=(1 if self.wecom_cli_sender else int(config.get("notification_claim_limit", 20))),
+            send_event=(self._send_cli_notification if self.wecom_cli_sender else None),
         )
 
     async def initialize(self) -> None:
         """Start the durable notification adapter when explicitly enabled."""
         if bool(self.config.get("notification_worker_enabled", False)):
             if self.client.platform == "wecom_ai_bot":
-                logger.warning(
-                    "企业微信智能机器人不启动 Moyin 学生级主动通知：消息推送 Webhook 是群机器人，不能定向学生"
-                )
-                return
+                sender = getattr(self, "wecom_cli_sender", None)
+                if sender is None:
+                    logger.warning(
+                        "企业微信主动通知未启动：请配置 notification_transport=wecom_cli 和独立 CLI 凭据"
+                    )
+                    return
+                try:
+                    await sender.preflight()
+                except (NotificationDeliveryError, TimeoutError):
+                    logger.warning("CLI 主动通知预检未通过，请运行部署预检后重载插件。私聊命令继续可用。")
+                    return
             await self.notification_worker.start()
+
+    async def _send_cli_notification(self, event: dict[str, Any], text: str) -> bool:
+        try:
+            # Include the Moyin identity lookup in the delivery budget, leaving
+            # room for claim/ack round trips within the 120-second lease.
+            return await asyncio.wait_for(self._deliver_cli_notification(event, text), timeout=80)
+        except TimeoutError:
+            raise NotificationDeliveryError(
+                "主动通知投递超时，结果可能未知；由 Outbox 退避重试，请核对是否已收到。"
+            ) from None
+
+    async def _deliver_cli_notification(self, event: dict[str, Any], text: str) -> bool:
+        user_id = str(event.get("userId") or event.get("user_id") or "")
+        identity = await self.client.me(SenderContext(user_id, self.client.channel_id))
+        if (
+            not isinstance(identity, dict)
+            or identity.get("role") != "student"
+            or event.get("accountRole") != "student"
+            or str(identity.get("accountId")) != str(event.get("accountId"))
+            or not event.get("bindingId")
+            or str(identity.get("bindingId")) != str(event["bindingId"])
+        ):
+            raise NotificationDeliveryError("通知的学生身份或绑定已变更，已停止投递。", retryable=False)
+        return await self.wecom_cli_sender.send(user_id, text, account_id=str(identity["accountId"]))
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:
         platform = event.get_platform_name()
@@ -349,6 +407,7 @@ class Main(star.Star):
                 yield event.plain_result(
                     "Moyin 指令：\n"
                     "/moyin bind <绑定码>\n"
+                    "/moyin notify <管理员发来的配对码>\n"
                     "/moyin unbind confirm\n"
                     "/moyin me\n"
                     "/moyin login\n"
@@ -359,6 +418,26 @@ class Main(star.Star):
                     "/moyin memory\n"
                     "/moyin forget <序号>\n"
                     "/moyin emotion"
+                )
+                return
+            if command in {"notify", "通知", "pair", "配对"}:
+                if self.wecom_cli_sender is None:
+                    yield event.plain_result("当前机器人未开启企业微信主动通知配对。")
+                    return
+                if len(args) != 2:
+                    yield event.plain_result("用法：/moyin notify <管理员发来的配对码>")
+                    return
+                identity = await self.client.me(sender)
+                if not isinstance(identity, dict) or identity.get("role") != "student":
+                    yield event.plain_result("只有已绑定的学生账号可以开启主动通知。")
+                    return
+                account_id = str(identity.get("accountId", "")).strip()
+                if not account_id:
+                    yield event.plain_result("当前学生账号缺少有效账号标识，暂时无法配对。")
+                    return
+                self.wecom_cli_sender.pairings.consume(sender.user_id, account_id, args[1])
+                yield event.plain_result(
+                    "主动通知配对成功。管理员启用通知服务后，发布作业、截止提醒和审核结果会通过该 Bot 私聊发送；投递受企业微信可用会话和权限限制。"
                 )
                 return
             if command in {"login", "登录"}:
@@ -374,6 +453,8 @@ class Main(star.Star):
                     )
                     return
                 await self.client.unbind(sender)
+                if self.wecom_cli_sender is not None:
+                    self.wecom_cli_sender.pairings.revoke(sender.user_id)
                 self._clear_business_cache(sender)
                 yield event.plain_result(
                     "已解除绑定。如需重新使用，请向管理员申请新的绑定码。"
@@ -384,6 +465,8 @@ class Main(star.Star):
                     yield event.plain_result("用法：/moyin bind <一次性绑定码>")
                     return
                 await self.client.bind(sender, args[1])
+                if self.wecom_cli_sender is not None:
+                    self.wecom_cli_sender.pairings.revoke(sender.user_id)
                 self._clear_business_cache(sender)
                 yield event.plain_result("绑定成功，可以发送 /moyin flows 查看可用流程。")
                 return

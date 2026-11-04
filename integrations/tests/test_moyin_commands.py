@@ -3,7 +3,7 @@ import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -59,6 +59,7 @@ def plugin(monkeypatch, tmp_path):
     instance.state = main.StudentStateStore(tmp_path / "student_state.json")
     instance._business_cache = {}
     instance.notification_worker = SimpleNamespace(_task=None)
+    instance.wecom_cli_sender = None
     return instance
 
 
@@ -181,6 +182,55 @@ def test_confirmed_unbind_only_revokes_the_authenticated_sender(plugin):
     )
     assert "已解除绑定" in replies[0]
     plugin.client.sso_url.assert_not_awaited()
+
+
+def test_wecom_notify_only_pairs_authenticated_student_in_private_chat(plugin):
+    plugin.client.platform = "wecom_ai_bot"
+    store = SimpleNamespace(consume=Mock(), revoke=Mock())
+    plugin.wecom_cli_sender = SimpleNamespace(pairings=store)
+    private = FakeEvent("/moyin notify abc", platform="wecom_ai_bot")
+    assert "配对成功" in invoke(plugin, private)[0]
+    store.consume.assert_called_once_with("student-user", "1", "abc")
+    store.consume.reset_mock()
+    plugin.client.me.reset_mock()
+    group = FakeEvent("/moyin notify abc", platform="wecom_ai_bot", private=False)
+    assert "私聊" in invoke(plugin, group)[0]
+    store.consume.assert_not_called()
+    plugin.client.me.assert_not_awaited()
+    plugin.client.me.return_value = {"role": "teacher", "accountId": 1}
+    assert "只有已绑定的学生" in invoke(plugin, private)[0]
+    store.consume.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_wecom_notification_stale_binding_does_not_send(plugin):
+    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+
+    plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock(return_value=True))
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current"}
+    event = {"userId": "student-user", "accountRole": "student", "accountId": 1, "bindingId": "old"}
+    with pytest.raises(NotificationDeliveryError) as error:
+        await plugin._send_cli_notification(event, "作业通知")
+    assert error.value.retryable is False
+    plugin.wecom_cli_sender.send.assert_not_awaited()
+    event["bindingId"] = "current"
+    assert await plugin._send_cli_notification(event, "作业通知")
+    plugin.wecom_cli_sender.send.assert_awaited_once_with("student-user", "作业通知", account_id="1")
+
+
+@pytest.mark.asyncio
+async def test_wecom_preflight_failure_keeps_worker_stopped(plugin):
+    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+
+    plugin.config = {"notification_worker_enabled": True}
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.notification_worker = SimpleNamespace(start=AsyncMock())
+    plugin.wecom_cli_sender = SimpleNamespace(preflight=AsyncMock(side_effect=NotificationDeliveryError("未授权")))
+    await plugin.initialize()
+    plugin.notification_worker.start.assert_not_awaited()
+    plugin.wecom_cli_sender.preflight.side_effect = None
+    await plugin.initialize()
+    plugin.notification_worker.start.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

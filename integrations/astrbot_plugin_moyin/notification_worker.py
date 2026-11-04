@@ -1,4 +1,4 @@
-"""Persistent Moyin notification delivery through AstrBot sessions."""
+"""Persistent Moyin notification delivery through configured transports."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ logger = logging.getLogger("astrbot.plugin.moyin.notifications")
 
 
 SendMessage = Callable[[str, str], Awaitable[bool]]
+SendEvent = Callable[[dict[str, Any], str], Awaitable[bool]]
 
 
 def _text_value(payload: dict[str, Any], *keys: str) -> str:
@@ -67,9 +68,9 @@ def render_notification(event: dict[str, Any]) -> str:
 class NotificationWorker:
     """Claim, deliver and acknowledge Moyin outbox events.
 
-    The worker deliberately uses the platform session API instead of touching
-    AstrBot adapter internals. Moyin remains responsible for leases, retries,
-    deduplication and cancellation.
+    The default transport uses the platform session API; an injected event
+    sender can verify identity and deliver through the official WeCom CLI.
+    Moyin owns leases, retries, deduplication and cancellation.
     """
 
     def __init__(
@@ -80,12 +81,14 @@ class NotificationWorker:
         poll_seconds: float = 15.0,
         claim_limit: int = 20,
         send_message: SendMessage | None = None,
+        send_event: SendEvent | None = None,
     ) -> None:
         self.client = client
         self.adapter_id = adapter_id or "weixin_oc"
         self.poll_seconds = max(1.0, float(poll_seconds))
         self.claim_limit = max(1, min(int(claim_limit), 100))
         self._send_message = send_message or self._send_via_session
+        self._send_event = send_event
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -150,11 +153,16 @@ class NotificationWorker:
             return
         text = render_notification(event)
         try:
-            delivered = await self._send_message(user_id, text)
+            delivered = (
+                await self._send_event(event, text)
+                if self._send_event is not None
+                else await self._send_message(user_id, text)
+            )
             if delivered is False:
                 raise RuntimeError("AstrBot 没有找到可用的消息平台会话")
         except Exception as exc:
-            await self._safe_fail(event_id, str(exc), retryable=True)
+            retryable = getattr(exc, "retryable", True)
+            await self._safe_fail(event_id, str(exc), retryable=bool(retryable))
             return
         try:
             await self.client.ack_notification(event_id)

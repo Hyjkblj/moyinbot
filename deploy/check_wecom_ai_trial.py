@@ -40,8 +40,12 @@ async def main() -> None:
         raise ValueError("没有找到已启用的企业微信智能机器人实例，请核对 adapter_id")
     if not adapter.get("unified_webhook_mode", False):
         raise ValueError("企业微信智能机器人必须开启统一 Webhook 模式")
-    if config.get("notification_worker_enabled"):
-        raise ValueError("企业微信智能机器人首轮必须关闭学生级主动通知")
+    if config.get("notification_worker_enabled") and config.get("notification_transport") != "wecom_cli":
+        raise ValueError("企业微信主动通知必须使用 notification_transport=wecom_cli")
+    if config.get("notification_transport") == "wecom_cli":
+        for key in ("wecom_cli_path", "wecom_cli_config_dir", "wecom_cli_bot_id"):
+            if not config.get(key):
+                raise ValueError(f"notification_transport=wecom_cli 时必须配置 {key}")
 
     sys.path.insert(0, str(data / "plugins"))
     from astrbot_plugin_moyin.client import MoyinApiError, MoyinClient, SenderContext

@@ -81,6 +81,22 @@ async def test_worker_acknowledges_after_successful_delivery():
 
 
 @pytest.mark.asyncio
+async def test_worker_event_sender_acknowledges_only_after_identity_checked_delivery():
+    client = FakeClient()
+    events: list[tuple[str, str]] = []
+
+    async def send(event, text):
+        events.append((event["id"], text))
+        return True
+
+    worker = NotificationWorker(client, send_event=send)
+    await worker.deliver({"id": "evt-event", "userId": "wx-1", "accountId": 7,
+                          "bindingId": "binding-1", "eventType": "published"})
+    assert events and events[0][0] == "evt-event"
+    assert client.acks == ["evt-event"]
+
+
+@pytest.mark.asyncio
 async def test_worker_marks_platform_failure_retryable():
     client = FakeClient()
 

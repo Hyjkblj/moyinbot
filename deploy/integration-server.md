@@ -97,7 +97,7 @@ ssh -L 6185:127.0.0.1:6185 deploy-user@your-server
 
 旧版本配置若包含 `corp_id`，升级前请把它迁移到 `channel_id`，或为该机器人设置新的唯一渠道 ID；后端已有绑定记录仍按旧命名空间保存，切换渠道 ID 后需要重新发绑定码并绑定。
 
-插件先校验消息来自配置的 `platform` 与 `adapter_id`，再使用企业微信智能机器人消息中的 `from.userid` 作为用户身份，并用固定 `channel_id` 完成 Moyin 内部隔离；群聊只提示私聊，不返回账号、作业和 SSO 链接。为兼容现有后端，签名请求仍带有名为 `X-WeCom-Corp-Id` 的请求头，但其值是 `channel_id`，不是企业 Corpid。企业微信智能机器人不启用 Moyin 学生级主动通知，避免把按群推送的 Webhook 当作个人投递。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
+插件先校验消息来自配置的 `platform` 与 `adapter_id`，再使用企业微信智能机器人消息中的 `from.userid` 作为用户身份，并用固定 `channel_id` 完成 Moyin 内部隔离；群聊只提示私聊，不返回账号、作业和 SSO 链接。为兼容现有后端，签名请求仍带有名为 `X-WeCom-Corp-Id` 的请求头，但其值是 `channel_id`，不是企业 Corpid。企业微信智能机器人入站仍使用统一 Webhook；学生级主动通知必须另行安装固定版本 `wecom-cli`，配置独立凭据和 `notification_transport=wecom_cli`，不能把群推送 Webhook 当作个人投递。不要在 AstrBot 容器中把 Moyin 地址填成 `localhost:8000`。
 
 服务协议使用 HMAC-SHA256，对 HTTP 方法、原始请求路径/查询、请求体摘要、企业/用户/渠道身份、时间戳和随机 nonce 签名，通过 `X-Moyin-Bot-Signature`、`X-Moyin-Bot-Timestamp`、`X-Moyin-Bot-Nonce` 等请求头发送；**不发送原始 `BOT_API_KEY`，不再使用 `X-Moyin-Bot-Key`**。两端共用的秘密只用于本地计算签名，服务器拒绝过期和重放请求。请保持主机时间同步，密钥轮换时同步更新后端与插件；HMAC 不加密请求内容，因此服务仍仅通过容器私网调用，跨主机部署时改用受控私网 HTTPS/mTLS。
 
@@ -122,7 +122,10 @@ platform = wecom_ai_bot
 adapter_id = Moyin1qx（AstrBot 企业微信智能机器人实例 ID）
 channel_id = wecom-main-01
 notification_worker_enabled = false
+notification_transport = "astrbot_session"
 ```
+
+企业微信智能机器人需要学生级主动私聊时，使用独立的 `wecom-cli` 发送器；固定群消息推送 Webhook 不能替代学生单聊。安装 CLI、授权、挂载和配对命令见 [企业微信主动私聊通知指南](../docs/wecom-cli-notifications.md)。生产环境先保持 `notification_worker_enabled = false`，完成 CLI `preflight` 和一名学生的真实配对测试后再开启；更换凭据前先停止 Worker。
 
 服务器更新后，可在 AstrBot 容器内运行 `python - < deploy/check_wecom_ai_trial.py`。预期输出 `WECOM_AI_V1_AUTH_OK` 和 `PREFLIGHT_OK`。这只验证签名和配置，不代替企业微信前台私聊验收。
 
