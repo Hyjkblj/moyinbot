@@ -258,6 +258,32 @@ class MoyinClient:
         )
         return bool(isinstance(payload, dict) and payload.get("deleted"))
 
+    async def companion_context(self, sender: SenderContext) -> dict[str, Any]:
+        return await self._request("GET", "/api/bot/student/companion", sender)
+
+    async def record_companion_turn(
+        self, sender: SenderContext, *, source_ref: str, user_text: str,
+        assistant_text: str, binding_id: str, bound_at: str,
+    ) -> dict[str, Any]:
+        return await self._request("POST", "/api/bot/student/companion/turns", sender, json={
+            "sourceRef": source_ref, "userText": user_text, "assistantText": assistant_text,
+            "expectedBindingId": binding_id, "expectedBoundAt": bound_at,
+        })
+
+    async def apply_companion_reflection(
+        self, sender: SenderContext, plan: dict[str, Any], *, binding_id: str, bound_at: str,
+    ) -> dict[str, Any]:
+        return await self._request("POST", "/api/bot/student/companion/reflections", sender, json={
+            **plan, "expectedBindingId": binding_id, "expectedBoundAt": bound_at,
+        })
+
+    async def set_companion_enabled(
+        self, sender: SenderContext, enabled: bool, *, binding_id: str, bound_at: str,
+    ) -> dict[str, Any]:
+        return await self._request("PUT", "/api/bot/student/companion/preferences", sender, json={
+            "enabled": enabled, "expectedBindingId": binding_id, "expectedBoundAt": bound_at,
+        })
+
     async def affect_state(self, sender: SenderContext) -> dict[str, Any]:
         payload = await self._request("GET", "/api/bot/student/affect-state", sender)
         return payload if isinstance(payload, dict) else {}

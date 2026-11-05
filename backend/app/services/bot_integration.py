@@ -245,7 +245,7 @@ def consume_bind_code(
 
         existing = connection.execute(
             """
-            SELECT id, account_role, account_id, status
+            SELECT id, account_role, account_id, status, bound_at
             FROM wecom_identity_bindings
             WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
             """,
@@ -315,7 +315,7 @@ def resolve_binding(*, corp_id: str, platform: str, wecom_user_id: str) -> dict[
     with get_connection() as connection:
         row = connection.execute(
             """
-            SELECT id, account_role, account_id, status
+            SELECT id, account_role, account_id, status, bound_at
             FROM wecom_identity_bindings
             WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
             """,
@@ -336,6 +336,7 @@ def resolve_binding(*, corp_id: str, platform: str, wecom_user_id: str) -> dict[
         "role": str(row["account_role"]),
         "accountId": int(row["account_id"]),
         "bindingId": str(row["id"]),
+        "boundAt": str(row["bound_at"]),
         "mustChangePassword": bool(account["must_change_password"]),
         "phoneBound": bool(account["phone"]) if row["account_role"] == "student" else None,
         "corpId": corp_id,
@@ -468,6 +469,9 @@ def revoke_bindings(
             sql += " AND id = ?"
             params += (binding_id,)
         connection.execute(sql, params)
+        if account_role == "student":
+            from app.repositories.student_reflection import clear_binding_turns
+            clear_binding_turns(connection, account_id, binding_id)
         connection.execute(
             "DELETE FROM bot_sso_tokens WHERE account_role = ? AND account_id = ?",
             (account_role, account_id),

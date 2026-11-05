@@ -166,10 +166,19 @@ class PersistentMemoryAdapter:
                 "text": item.entry.text,
                 "score": item.score,
                 "scope": item.entry.scope,
-                "metadata": item.entry.metadata,
+                "metadata": self._metadata(item.entry.metadata),
             }
             for item in results
         ]
+
+    @staticmethod
+    def _metadata(value: Any) -> dict[str, Any]:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return {}
+        return value if isinstance(value, dict) else {}
 
     async def forget(self, *, scope: str, index_id: str) -> bool:
         await self._ensure_ready()

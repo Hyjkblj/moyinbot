@@ -24,6 +24,7 @@ ALLOWED_SOURCE_TYPES = {
     "business_event",
     "manual",
     "legacy_json",
+    "chat_extraction",
 }
 EVENT_DELTAS: dict[str, tuple[str, float, int]] = {
     "published": ("focused", 0.25, 24),
@@ -71,12 +72,15 @@ def _memory_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def list_memories(account_id: int, *, include_proposed: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+def list_memories(
+    account_id: int, *, include_proposed: bool = False, limit: int = 50,
+    connection: sqlite3.Connection | None = None,
+) -> list[dict[str, Any]]:
     statuses = ("active", "proposed") if include_proposed else ("active",)
     bounded = max(1, min(int(limit), 100))
     placeholders = ",".join("?" for _ in statuses)
     now = _now()
-    with get_connection() as connection:
+    with (get_connection() if connection is None else nullcontext(connection)) as connection:  # noqa: PLR1704
         rows = connection.execute(
             f"""
             SELECT * FROM student_memory
@@ -101,6 +105,7 @@ def create_memory(
     status: str = "proposed",
     consent_scope: str = "assistant_context",
     valid_until: str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     if memory_type not in ALLOWED_MEMORY_TYPES:
         raise ValueError("记忆类型无效")
@@ -113,7 +118,7 @@ def create_memory(
     bounded_confidence = max(0.0, min(1.0, float(confidence)))
     now = _now()
     memory_id = str(uuid.uuid4())
-    with get_connection() as connection:
+    with (get_connection() if connection is None else nullcontext(connection)) as connection:  # noqa: PLR1704
         try:
             connection.execute(
                 """
@@ -158,11 +163,14 @@ def create_memory(
     return _memory_row(row)
 
 
-def set_memory_status(account_id: int, memory_id: str, status: str) -> dict[str, Any] | None:
-    if status not in {"active", "superseded", "deleted"}:
+def set_memory_status(
+    account_id: int, memory_id: str, status: str,
+    connection: sqlite3.Connection | None = None,
+) -> dict[str, Any] | None:
+    if status not in {"proposed", "active", "superseded", "deleted"}:
         raise ValueError("记忆状态无效")
     now = _now()
-    with get_connection() as connection:
+    with (get_connection() if connection is None else nullcontext(connection)) as connection:  # noqa: PLR1704
         cursor = connection.execute(
             """
             UPDATE student_memory
@@ -174,6 +182,14 @@ def set_memory_status(account_id: int, memory_id: str, status: str) -> dict[str,
         )
         if cursor.rowcount == 0:
             return None
+        if status == "deleted":
+            # Discard recent source text as well: an in-flight or later
+            # reflection must not reconstruct a deleted fact from old chat.
+            connection.execute("DELETE FROM student_companion_turns WHERE account_id = ?", (account_id,))
+            connection.execute(
+                "UPDATE student_interaction_profiles SET version = version + 1, updated_at = ? WHERE account_id = ?",
+                (now, account_id),
+            )
         row = connection.execute("SELECT * FROM student_memory WHERE id = ?", (memory_id,)).fetchone()
     return _memory_row(row) if row is not None else None
 
@@ -184,6 +200,7 @@ def update_memory(
     *,
     content: Any,
     confidence: float | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any] | None:
     if not isinstance(content, (dict, list, str, int, float, bool)):
         raise TypeError("记忆内容格式无效")
@@ -194,7 +211,7 @@ def update_memory(
         fields.append("confidence = ?")
         params.append(max(0.0, min(1.0, float(confidence))))
     params.extend([memory_id, account_id])
-    with get_connection() as connection:
+    with (get_connection() if connection is None else nullcontext(connection)) as connection:  # noqa: PLR1704
         try:
             cursor = connection.execute(
                 f"UPDATE student_memory SET {', '.join(fields)} "
@@ -209,9 +226,11 @@ def update_memory(
     return _memory_row(row) if row is not None else None
 
 
-def get_affect_state(account_id: int) -> dict[str, Any]:
+def get_affect_state(
+    account_id: int, connection: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     now = _now()
-    with get_connection() as connection:
+    with (get_connection() if connection is None else nullcontext(connection)) as connection:  # noqa: PLR1704
         row = connection.execute(
             "SELECT * FROM student_affect_state WHERE account_id = ?", (account_id,)
         ).fetchone()
@@ -466,6 +485,9 @@ def clear_student_companion_state(account_id: int, connection: sqlite3.Connectio
         connection.execute("DELETE FROM student_affect_state WHERE account_id = ?", (account_id,))
         connection.execute("DELETE FROM personality_events WHERE account_id = ?", (account_id,))
         connection.execute("DELETE FROM notification_preferences WHERE account_id = ?", (account_id,))
+        connection.execute("DELETE FROM student_companion_turns WHERE account_id = ?", (account_id,))
+        connection.execute("DELETE FROM student_reflections WHERE account_id = ?", (account_id,))
+        connection.execute("DELETE FROM student_interaction_profiles WHERE account_id = ?", (account_id,))
         if owned:
             connection.commit()
     finally:

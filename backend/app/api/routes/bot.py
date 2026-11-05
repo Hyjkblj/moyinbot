@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes.auth import set_session_cookie, set_teacher_session_cookie
@@ -48,6 +48,13 @@ from app.repositories.student_companion import (
     upsert_notification_preferences,
 )
 from app.repositories.student_progress import list_student_progress
+from app.repositories.student_reflection import (
+    ReflectionConflictError,
+    append_companion_turn,
+    apply_chat_reflection,
+    get_companion_context,
+    set_companion_enabled,
+)
 from app.services.bot_class_codes import (
     ClassBindCodeError,
     issue_class_bind_codes,
@@ -155,6 +162,66 @@ class StudentMemoryRequest(BaseModel):
 class StudentMemoryUpdateRequest(BaseModel):
     content: object
     confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class CompanionBoundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expectedBindingId: str = Field(min_length=1, max_length=100)
+    expectedBoundAt: str = Field(min_length=1, max_length=64)
+
+
+class CompanionTurnRequest(CompanionBoundRequest):
+    sourceRef: str = Field(min_length=1, max_length=200)
+    userText: str = Field(min_length=1, max_length=8000)
+    assistantText: str = Field(default="", max_length=8000)
+
+
+class CompanionEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    turnId: str = Field(min_length=1, max_length=100)
+    quote: str = Field(min_length=1, max_length=2000)
+
+
+class CompanionMemoryAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["create", "update", "merge", "retire"]
+    memoryId: str | None = Field(default=None, max_length=100)
+    memoryIds: list[str] = Field(default_factory=list, max_length=10)
+    memoryVersion: int | None = Field(default=None, ge=1)
+    memoryVersions: dict[str, int] = Field(default_factory=dict)
+    content: str | None = Field(default=None, max_length=1000)
+    memoryType: Literal["preference", "fact", "learning_event", "goal", "support_signal"] = "fact"
+    confidence: float = Field(default=.5, ge=0, le=1, allow_inf_nan=False)
+    evidence: list[CompanionEvidence] = Field(min_length=1, max_length=24)
+
+
+class CompanionAffect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["steady", "supportive", "gentle", "encouraging", "focused", "concerned"]
+    intensity: float = Field(ge=0, le=1, allow_inf_nan=False)
+    evidence: list[CompanionEvidence] = Field(min_length=1, max_length=24)
+
+
+class CompanionProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    warmth: float = Field(ge=0, le=1, allow_inf_nan=False)
+    directness: float = Field(ge=0, le=1, allow_inf_nan=False)
+    initiative: float = Field(ge=0, le=1, allow_inf_nan=False)
+    detail: float = Field(ge=0, le=1, allow_inf_nan=False)
+    evidence: list[CompanionEvidence] = Field(min_length=1, max_length=24)
+    reason: str = Field(default="", max_length=1000)
+
+
+class CompanionReflectionRequest(CompanionBoundRequest):
+    sourceTurnIds: list[str] = Field(min_length=1, max_length=24)
+    expectedVersion: int = Field(ge=1)
+    memoryActions: list[CompanionMemoryAction] = Field(default_factory=list, max_length=12)
+    affect: CompanionAffect | None = None
+    profile: CompanionProfile | None = None
+
+
+class CompanionPreferenceRequest(CompanionBoundRequest):
+    enabled: bool
 
 
 class NotificationPreferenceRequest(BaseModel):
@@ -398,6 +465,77 @@ def bot_student_memories(
 ) -> list[dict[str, object]]:
     """Return only memories belonging to the signed-in student binding."""
     return list_memories(_student_id(identity), include_proposed=includeProposed, limit=limit)
+
+
+def _companion_binding(identity: dict[str, object], payload: CompanionBoundRequest | None = None) -> tuple[int, str]:
+    account_id = _student_id(identity)
+    binding_id = str(identity["bindingId"])
+    if payload is not None and (
+        payload.expectedBindingId != binding_id or payload.expectedBoundAt != str(identity["boundAt"])
+    ):
+        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+    return account_id, binding_id
+
+
+@router.get("/student/companion")
+def bot_student_companion(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return get_companion_context(*_companion_binding(identity))
+    except ReflectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/student/companion/turns")
+def bot_append_companion_turn(
+    payload: CompanionTurnRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return append_companion_turn(
+            *_companion_binding(identity, payload), source_ref=payload.sourceRef,
+            user_text=payload.userText, assistant_text=payload.assistantText,
+            expected_bound_at=payload.expectedBoundAt,
+        )
+    except ReflectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/student/companion/reflections")
+def bot_apply_companion_reflection(
+    payload: CompanionReflectionRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return apply_chat_reflection(
+            *_companion_binding(identity, payload), source_turn_ids=payload.sourceTurnIds,
+            expected_version=payload.expectedVersion,
+            memory_actions=[item.model_dump() for item in payload.memoryActions],
+            affect=payload.affect.model_dump() if payload.affect is not None else None,
+            profile=payload.profile.model_dump() if payload.profile is not None else None,
+            expected_bound_at=payload.expectedBoundAt,
+        )
+    except ReflectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/student/companion/preferences")
+def bot_companion_preferences(
+    payload: CompanionPreferenceRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return set_companion_enabled(
+            *_companion_binding(identity, payload), enabled=payload.enabled,
+            expected_bound_at=payload.expectedBoundAt,
+        )
+    except ReflectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/student/memories")

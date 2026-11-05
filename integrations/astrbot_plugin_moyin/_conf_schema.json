@@ -73,6 +73,16 @@
     "minimum": 5,
     "maximum": 120
   },
+  "automatic_companion_enabled": {
+    "description": "已绑定学生正常私聊后自动整理个人记忆和互动风格；学生可用 /moyin companion off 暂停",
+    "type": "bool",
+    "default": true
+  },
+  "companion_reflection_provider_id": {
+    "description": "后台记忆整理使用的模型提供商 ID；留空复用当前会话模型，每轮正常对话增加一次后台模型调用",
+    "type": "string",
+    "default": ""
+  },
   "notification_worker_enabled": {
     "description": "启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API",
     "type": "bool",

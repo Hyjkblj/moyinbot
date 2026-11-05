@@ -315,6 +315,64 @@ def test_student_memory_and_expression_commands_are_account_scoped(plugin):
     assert "当前表达模式" in replies[0]
 
 
+def test_normal_chat_response_hook_automatically_schedules_memory(plugin):
+    plugin.config = {"automatic_companion_enabled": True}
+    plugin.automatic_companion = SimpleNamespace(schedule=Mock())
+    plugin.client.me.return_value = {
+        "role": "student", "accountId": 1, "bindingId": "binding-a", "boundAt": "time-1",
+    }
+    event = FakeEvent("我准备周五复习几何")
+    response = SimpleNamespace(role="assistant", completion_text="可以分成两次复习", tools_call_name=[])
+    asyncio.run(plugin.capture_moyin_conversation(event, response))
+    call = plugin.automatic_companion.schedule.call_args
+    assert call.kwargs["user_text"] == event.message_str
+    assert call.args[1]["bindingId"] == "binding-a"
+    source = call.kwargs["source_ref"]
+    asyncio.run(plugin.capture_moyin_conversation(event, response))
+    assert plugin.automatic_companion.schedule.call_args.kwargs["source_ref"] == source
+
+
+def test_semantic_recall_uses_active_canonical_text_and_injects_personal_style(plugin):
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-a"}
+    plugin.client.memories = AsyncMock()
+    plugin.client.affect_state = AsyncMock()
+    memories = [{"id": str(i), "content": f"普通偏好{i}", "status": "active"} for i in range(8)]
+    memories.extend([
+        {"id": "relevant", "content": "更正后的几何复习约定", "status": "active"},
+        {"id": "proposed", "content": "未经验证的推测", "status": "proposed"},
+    ])
+    plugin.client.companion_context = AsyncMock(return_value={
+        "bindingId": "binding-a", "profile": {"enabled": True, "warmth": .55, "detail": .45},
+        "memories": memories, "affect": {"mode": "supportive"},
+    })
+    plugin.memory_index = SimpleNamespace(enabled=True, recall=AsyncMock(return_value=[
+        {"text": "已删除的旧秘密", "metadata": {"canonicalMemoryId": "deleted"}},
+        {"text": "过时的几何约定", "metadata": {"canonicalMemoryId": "relevant"}},
+    ]))
+    request = SimpleNamespace(extra_user_content_parts=[])
+    asyncio.run(plugin.decorate_moyin_context(FakeEvent("我们接着聊几何吧"), request))
+    text = request.extra_user_content_parts[0].text
+    assert "更正后的几何复习约定" in text
+    assert "已删除的旧秘密" not in text and "过时的几何约定" not in text
+    assert "未经验证的推测" not in text
+    assert '"warmth": 0.55' in text and "supportive" in text
+
+
+def test_disabling_personalization_does_not_fall_back_to_legacy_memory(plugin):
+    plugin.state.remember("1", "旧缓存个人内容")
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-a"}
+    plugin.client.memories = AsyncMock()
+    plugin.client.affect_state = AsyncMock()
+    plugin.client.companion_context = AsyncMock(return_value={
+        "bindingId": "binding-a", "profile": {"enabled": False}, "memories": [],
+    })
+    plugin.memory_index = SimpleNamespace(enabled=True, recall=AsyncMock())
+    request = SimpleNamespace(extra_user_content_parts=[])
+    asyncio.run(plugin.decorate_moyin_context(FakeEvent("聊聊今天"), request))
+    assert "旧缓存个人内容" not in request.extra_user_content_parts[0].text
+    plugin.memory_index.recall.assert_not_awaited()
+
+
 def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
     from astrbot.api.platform import MessageType, PlatformMetadata
     from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
