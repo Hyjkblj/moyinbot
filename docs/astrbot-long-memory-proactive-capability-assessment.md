@@ -7,10 +7,24 @@
 
 目标描述：
 
-1. 让 Moyin AI 助手成为具备 agentic chat、长期记忆和稳定性格的学生助手，结合 Moyin 数据形成“一生一档”的学业、认知、心理长期跟踪。
+1. 让 Moyin AI 助手成为具备 agentic chat、自动长期记忆、基础角色和按个人演化的互动风格的学生助手，结合 Moyin 数据形成“一生一档”的学业、认知、心理长期跟踪。
 2. 根据 Moyin 提交时间序列预估学生学业进展。
 3. 主动发现需要联系的学生，及时提醒学业材料采集。
 4. 针对长期拖欠材料的学生做认知心理学相关的行为定量评估。
+
+## 2026-11-05 目标修订：自动记忆与个人互动人格
+
+用户不需要发送“记住”或保存指令。启用个人记忆后，系统应在正常聊天结束后自动整理偏好、自述事实、目标、约定和学习事件，完成去重、更正、合并及有效期维护；显式命令仅保留为查看、更正、删除等管理入口。明确自述和偏好可自动形成有效记忆，证据不足的推测保留为候选，等待后续上下文验证，不要求学生逐条确认，也不把助手自己的猜测写成学生事实。
+
+个人互动人格需要在长期记忆之上持续更新：结合近期对话、相关历史记忆、之前的互动风格和学生反馈，定期反思哪些表达得到回应、哪些造成抵触，再缓慢调整温暖度、直接程度、主动程度和解释方式。每次调整保存来源证据、前后版本和原因；单次逾期或一句气话主要影响短期状态，不应立即改写长期风格。职责、业务权限和基础角色边界仍由配置与 Moyin 决定。
+
+目标处理流程为：正常聊天 → 后台抽取与记忆维护 → 按学生持久化 → 定期反思并更新互动风格 → 下轮按需检索。足够多的上下文提供变化依据，但仅扩大上下文窗口不能保证持续演化；还需要持久的风格记录、更新机制以及跨会话与重启后的连续性验证。这是可实现的助手行为能力，尚不能据此声称具备真实情绪或经验证的心理判断。
+
+代码复用以现有审查结果为基础：Persistent Memory 的 `on_llm_response`、`should_capture` 和相似度去重提供自动采集基础；其现有触发词过滤不等同于完整语义抽取。Angel Memory 的 `core/deepmind.py` 已有按轮数/空闲时间触发反思和记忆维护动作的机制，可继续复用其设计，并在许可证允许的方式下接入代码。不得直接共用其全局 SoulState 或公共记忆范围；所有候选和更新都必须绑定当前学生，经过 Moyin 的校验和持久化接口。
+
+Angel 的 `core/soul/soul_state.py` 中，`reflect` 根据本轮反思更新情绪轴，`resonate` 让召回记忆按强度加权影响当前情绪，已有惯性与回归机制，可作为“历史记忆影响当前表达”的复用基础。但原状态只存在内存中，且 DeepMind 使用插件级单例，不能据此声称长期个人演化已经完成。其记忆合并实现还允许跨 scope 删除源记忆，接入前必须收紧学生边界。
+
+**实现状态：本节为修订后的目标，尚未接入运行时。** 当前 Moyin 适配仅使用 Persistent Memory 的存储和检索，尚未接通其自动采集钩子；当前表达状态主要由业务事件驱动，没有完成基于历史互动的长期风格更新。后续优先补齐自动记忆，再实现反思与个人互动人格演化，最后验证记忆准确性、纠错效果、跨学生隔离和风格变化的连续性。
 
 ## 结论先行
 
@@ -35,7 +49,7 @@ Moyin 继续作为学生身份、业务事实和权限的唯一来源。AstrBot 
 | 目标 | 当前状态 | 能力判断 | 必须补齐 |
 |---|---|---|---|
 | Agentic chat、稳定人格 | 已具备底座；Moyin 插件已接入学生状态和业务上下文 | 可继续建设 | 评测集、工具权限审计和多副本运行 |
-| 长期记忆与一生一档 | 四张 Moyin 主表和学生状态 API 已落地；第三方索引仍是可选派生层 | 工程上可实现，仍需长期运行验证 | 记忆召回评测、迁移演练、换绑和删除演练 |
+| 长期记忆与一生一档 | 四张 Moyin 主表和学生状态 API 已落地；第三方索引仍是可选派生层 | 工程上可实现，自动记忆与人格演化尚未接通 | 自动抽取/维护、个人反思与风格持久化、召回和纠错评测 |
 | 提交时间序列学业进展预测 | 已有冻结快照、规则完成时间估计与离线评估工具；未训练预测模型 | 先收集真实成熟标签，再校准 | 真实历史样本、分组误差与校准后的概率 |
 | 主动发现学生并提醒材料 | 事件和 Outbox 底座已有；策略和真实送达仍不完整 | 业务通知可实现；个人微信长期可达性不能默认保证 | 频控、免打扰、退订、失败补偿、投递验收 |
 | 长期拖欠行为定量评估 | 已实现学习流程风险分层和教师复核；不含心理量表 | 可做可解释的学习流程遵从度风险，不可直接做心理诊断 | 时间外验证、同意和公平性审查 |
@@ -62,7 +76,7 @@ AstrBot 的 Persona 持久化 `system_prompt`、开场对话和工具列表，�
 
 当前建议：
 
-- 用一个或少量经过审核的 Persona 固定职责、边界和语气。
+- 用一个或少量经过审核的 Persona 定义基础角色、职责和边界；个人表达风格由长期记忆与互动反思持续更新。
 - 学生称呼、回答长度、提醒偏好等个性化内容放入学生状态或记忆服务，经权限校验后按轮注入。
 - 不让模型自动修改系统人格、业务权限、教师可见范围或学生的永久标签。
 - 业务工具只返回当前已绑定学生可见的数据；写操作继续由 Moyin 的确定性接口和确认流程执行。
@@ -220,9 +234,9 @@ notification_preferences
 
 解绑、停用、退订和换绑必须让旧渠道的待发送事件进入 `cancelled`；不能仅依赖 AstrBot 任务开关。偏好变更和发送决策都应写入审计日志。
 
-### 性格变化状态机
+### 短期表达状态机
 
-性格变化采用“业务事实触发、规则计算强度、时间自动回落”的状态机，不采用模型自由发挥：
+当前已实现的基础层采用“业务事实触发、规则计算强度、到期读取时回落”的短期表达状态机。它不等同于最终目标中的长期人格演化；后续需要接入对话支持信号及反思产生的个人互动风格，并对模型提出的变化范围、证据和版本进行校验：
 
 ```text
 steady
@@ -296,7 +310,7 @@ Moyin 对外暴露学生自助接口和 Worker 接口；AstrBot 不直接访问�
 |---|---|---|---|
 | Persistent Memory | `.runtime/third-party-review/persistent-memory-v0.4.2/main.py`，commit `79498f85cf852f2e0f42fb6ac4ae3ee4c1cbbf14` | `LanceMemoryStore` 的 LanceDB 表结构、`EmbeddingClient` 的缓存/重试、`MemoryRetriever` 的向量+BM25 融合、时间衰减、重要性、访问强化和 rerank 接口 | `integrations/astrbot_plugin_moyin/third_party/persistent_memory_adapter.py` 使用 `StrictScopedLanceMemoryStore` 覆盖 `_scope_where`，移除上游 `scope IS NULL` 回退；所有写入必须带 `moyin:{channel}:{adapter}:{account}` scope；LanceDB 只是派生索引，主库删除/解绑时同步清理 |
 | Proactive Chat | `.runtime/third-party-review/proactive-chat-v1.3.0-beta.1/core/services/`，commit `95f459ef33208aa2c123c733ba1b5d2188dd0977` | `session_key.py` 的会话规范化、`scheduler_service.py` 的任务恢复/冷却、`storage_service.py` 的持久化、`delivery_report.py` 的投递结果模型 | 业务通知仍由 Moyin `bot_outbox` 领取和幂等确认；只把 quiet hours、cooldown、投递报告字段映射到 `notification_preferences` 和 Outbox，禁止再启动第二个发送器 |
-| Angel Memory | `.runtime/third-party-review/angel-memory-5439014/llm_memory/`、`tools/angel_recall.py`、`tools/angel_remember.py`，commit `5439014cdb6126aa91bbcb915f922764a108c8c8` | memory action 协议、记忆退休/审查提示、prompt assembler 的“不可信历史数据”包装 | 不复用其插件级 SoulState 单例和 `public` 作用域；学生情绪必须进入 `student_affect_state`，状态变化只由 Moyin 业务事件驱动 |
+| Angel Memory | `.runtime/third-party-review/angel-memory-5439014/llm_memory/`、`core/deepmind.py`、`tools/angel_recall.py`、`tools/angel_remember.py`，commit `5439014cdb6126aa91bbcb915f922764a108c8c8` | memory action 协议、记忆退休/审查提示、prompt assembler 的“不可信历史数据”包装；后续复用按轮数/空闲时间触发反思和记忆维护动作的机制 | 不复用其插件级 SoulState 单例和 `public` 作用域；个人状态必须按学生持久化，业务事件和对话反思均须有来源证据并经过 Moyin 校验 |
 
 Persistent Memory 的固定源码和 MIT LICENSE 已随 Moyin 插件放在 `integrations/astrbot_plugin_moyin/third_party/`。适配器默认关闭；启用时先从签名 Moyin API 取得已确认记忆，再写入可重建的 LanceDB 索引，索引故障不会绕过权限或阻断业务对话。这样复用了第三方已验证的检索实现，同时保留 `student_memory`、`student_affect_state`、`personality_events` 和 `notification_preferences` 的 Moyin 主库契约。AGPL 的 Proactive Chat 和 Angel Memory 未复制进运行时，避免在未完成许可证审查时把其代码重新分发；当前只复用已审查的接口和数据结构。
 
@@ -480,10 +494,12 @@ Moyin 侧至少需要提供以下受权限保护的能力：
 - 两名学生在同一服务实例中互相不能召回对方记忆、业务事实或通知。
 - 重启后已授权记忆可恢复；解绑、换绑和删除后旧内容不可再被召回。
 - 每条记忆有来源和时间；模型不能把未确认推测写成永久事实。
+- 正常聊天无需保存指令即可提取明确偏好、自述事实和学习约定；自动抽取、合并、纠错及排除助手猜测需要单独验收。
 - 记忆召回、误召回、删除后召回和敏感字段泄露都有可重复测试。
 
 ### 人格状态和情绪表达
 
+- 多次互动及反馈可以逐步更新同一学生的长期互动风格，记录依据及版本，跨会话和重启后继续生效；单次情绪波动不应直接覆盖长期风格。此项尚未实现。
 - 重复接收同一个业务事件只产生一条 `personality_events`，不能重复累加强度或重复发送。
 - `due_soon`、`overdue`、`review_rejected`、`submitted` 和 `approved` 能按状态机进入预期模式，并在 `expires_at` 后自动回落。
 - 两名学生的 `student_affect_state`、状态转移日志和表达文案完全隔离；一个学生的逾期不会改变另一个学生的语气。
