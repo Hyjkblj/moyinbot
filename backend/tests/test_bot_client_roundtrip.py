@@ -86,6 +86,10 @@ def test_plugin_client_binding_query_and_sso_roundtrip(tmp_path, monkeypatch, pl
                 "accountId"
             ] == 1
             assert await client.flows(sender) == []
+            progress = await client.progress(sender)
+            assert progress["accountId"] == 1 and progress["snapshots"] == []
+            assert "risk" not in progress
+            assert (await client.business_snapshot(sender))["progress"] == []
             url = await client.sso_url(sender, "/student")
             token = parse_qs(urlsplit(url).query)["token"][0]
             landing = await client._client.get(url)

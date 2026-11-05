@@ -15,7 +15,6 @@ from app.core.database import get_connection
 from app.repositories.bot_outbox import enqueue_event
 from app.repositories.flow_runtime_state import effective_deadline
 from app.repositories.student_companion import apply_personality_event
-from app.repositories.student_progress import refresh_student_progress
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +190,6 @@ def generate_deadline_events(now: datetime | None = None) -> int:
     now_iso = current.isoformat()
     created = 0
     projections: list[tuple[int, str, str, dict[str, Any]]] = []
-    progress_accounts: set[int] = set()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         rows = connection.execute(
@@ -212,7 +210,6 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             """
         ).fetchall()
         for row in rows:
-            progress_accounts.add(int(row["student_account_id"]))
             deadline = effective_deadline(
                 connection,
                 str(row["flow_instance_id"]),
@@ -273,11 +270,6 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             source_ref=source_ref,
             reason=reason,
         )
-    for account_id in progress_accounts:
-        try:
-            refresh_student_progress(account_id, current)
-        except Exception:
-            logger.exception("Student progress refresh failed for account %s", account_id)
     return created
 
 

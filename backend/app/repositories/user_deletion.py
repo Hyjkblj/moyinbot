@@ -59,6 +59,8 @@ def scope(db, kind, account_id):
     children('flow_instances', 'student_account_id', 'student_accounts')
     children('student_risk_assessments', 'account_id', 'student_accounts')
     children('student_progress_snapshots', 'account_id', 'student_accounts')
+    children('student_progress_snapshots', 'flow_version_id', 'flow_versions')
+    children('student_risk_assessments', 'scope_owner_id', 'teacher_accounts')
     children('notification_preferences', 'account_id', 'student_accounts')
     children('personality_events', 'account_id', 'student_accounts')
     children('student_affect_state', 'account_id', 'student_accounts')

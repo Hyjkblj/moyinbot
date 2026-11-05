@@ -1,7 +1,7 @@
 import hashlib
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -37,6 +37,7 @@ from app.repositories.flow_instances import (
     submit_node,
 )
 from app.repositories.flow_roster import RosterAccessError
+from app.repositories.student_progress import list_student_progress
 from app.repositories.flow_content_assets import get_student_content_asset
 from app.repositories.flow_announcement_files import get_student_announcement_file
 from app.repositories.flow_templates import (
@@ -430,6 +431,13 @@ def student_flows(
     student: dict[str, object] = Depends(get_current_student),
 ) -> list[dict[str, object]]:
     return list_student_flows(int(student["id"]))
+
+
+@router.get("/progress-summary")
+def student_progress_summary(
+    student: Annotated[dict[str, object], Depends(get_current_student)],
+) -> dict[str, object]:
+    return list_student_progress(int(student["id"]))
 
 
 @router.post("/flows/{flow_id}/enter")

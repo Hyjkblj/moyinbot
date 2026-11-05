@@ -70,6 +70,24 @@ def invoke(plugin, event):
     return asyncio.run(collect())
 
 
+def test_progress_prompt_only_uses_student_facts(plugin):
+    from integrations.astrbot_plugin_moyin.client import SenderContext
+
+    plugin.client.business_snapshot = AsyncMock(return_value={
+        "flows": [], "instances": [],
+        "progress": [{"flowName": "材料流程", "progressState": "not_started",
+                      "completedRequired": 0, "totalRequired": 2, "remainingRequired": 2,
+                      "calibrated": False, "accountId": 99,
+                      "risk": {"band": "high", "score": .9}}],
+    })
+    context = asyncio.run(plugin._business_context(SenderContext("student-user", "test-channel"), "1"))
+    assert "accountId" not in context["progress"][0]
+    assert "risk" not in context["progress"][0]
+    prompt = plugin._prompt_context({"emotion_mode": "steady"}, context)
+    assert "not_started" in prompt and "尚未校准" in prompt
+    assert '"band"' not in prompt and '"score"' not in prompt
+
+
 def assert_no_api_calls(client):
     for method in (
         "bind",
@@ -204,7 +222,9 @@ def test_wecom_notify_only_pairs_authenticated_student_in_private_chat(plugin):
 
 @pytest.mark.asyncio
 async def test_wecom_notification_stale_binding_does_not_send(plugin):
-    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    from integrations.astrbot_plugin_moyin.notification_errors import (
+        NotificationDeliveryError,
+    )
 
     plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock(return_value=True))
     plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current"}
@@ -220,7 +240,9 @@ async def test_wecom_notification_stale_binding_does_not_send(plugin):
 
 @pytest.mark.asyncio
 async def test_wecom_preflight_failure_keeps_worker_stopped(plugin):
-    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    from integrations.astrbot_plugin_moyin.notification_errors import (
+        NotificationDeliveryError,
+    )
 
     plugin.config = {"notification_worker_enabled": True}
     plugin.client.platform = "wecom_ai_bot"

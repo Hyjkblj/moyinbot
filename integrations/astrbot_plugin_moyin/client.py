@@ -173,13 +173,18 @@ class MoyinClient:
 
     async def business_snapshot(self, sender: SenderContext) -> dict[str, Any]:
         """Return the student's current Moyin flows and instances together."""
-        flows, instances = await asyncio.gather(
-            self.flows(sender), self.instances(sender)
+        flows, instances, progress = await asyncio.gather(
+            self.flows(sender), self.instances(sender), self.progress(sender)
         )
         return {
             "flows": flows if isinstance(flows, list) else [],
             "instances": instances if isinstance(instances, list) else [],
+            "progress": progress.get("snapshots", []),
         }
+
+    async def progress(self, sender: SenderContext) -> dict[str, Any]:
+        payload = await self._request("GET", "/api/bot/student/progress", sender)
+        return payload if isinstance(payload, dict) else {}
 
     async def flows(self, sender: SenderContext) -> Any:
         return await self._request("GET", "/api/bot/student/flows", sender)

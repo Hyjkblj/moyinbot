@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.repositories.student_progress import (
-    list_teacher_risk,
+    list_teacher_risk_page,
     review_risk_assessment,
 )
 from app.services.security import get_current_teacher
@@ -26,13 +26,15 @@ def get_student_risk(
     teacher: Annotated[dict[str, object], Depends(get_current_teacher)],
     band: Literal["insufficient", "low", "medium", "high"] | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
-) -> list[dict[str, object]]:
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
     """Return explainable learning-process risk signals for the teacher's flows."""
-    return list_teacher_risk(
+    return list_teacher_risk_page(
         int(teacher["id"]),
         is_super_admin=teacher.get("role") == "super_admin",
         band=band,
         limit=limit,
+        offset=offset,
     )
 
 

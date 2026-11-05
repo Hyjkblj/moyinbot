@@ -558,6 +558,8 @@ def initialize_database() -> None:
         connection.executescript(SCHEMA)
         _apply_student_companion_migration(connection)
         _apply_student_progress_risk_migration(connection)
+        from app.core.student_progress_migration import migrate_progress_cache
+        migrate_progress_cache(connection)
         bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
         if 'binding_id' not in bot_sso_columns:
             connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
