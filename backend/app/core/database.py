@@ -2,9 +2,15 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.core.audit_migration import (
+    AUDIT_JOBS_SCHEMA,
+    migrate_audit_jobs,
+    remove_manual_node_rejections,
+    remove_manual_source_reviews,
+    rename_audit_tables,
+    rename_manual_audit_tables,
+)
 from app.core.config import settings
-from app.core.audit_migration import AUDIT_JOBS_SCHEMA, rename_audit_tables, rename_manual_audit_tables, migrate_audit_jobs, remove_manual_source_reviews, remove_manual_node_rejections
-
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS flow_imports (
@@ -550,6 +556,7 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        _apply_student_companion_migration(connection)
         bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
         if 'binding_id' not in bot_sso_columns:
             connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
@@ -578,7 +585,11 @@ def initialize_database() -> None:
     with get_connection() as connection:
         migrate_flow_tables(connection)
     _initialize_super_admin()
-    from app.services.audit_model_connections import initialize_model_connections, initialize_model_thinking, initialize_model_billing
+    from app.services.audit_model_connections import (
+        initialize_model_billing,
+        initialize_model_connections,
+        initialize_model_thinking,
+    )
     initialize_model_connections()
     initialize_model_thinking()
     initialize_model_billing()
@@ -608,6 +619,111 @@ def initialize_database() -> None:
         remove_manual_source_reviews(connection)
     with get_connection() as connection:
         remove_manual_node_rejections(connection)
+
+
+def _apply_student_companion_migration(connection: sqlite3.Connection) -> None:
+    """Create the student companion contract used by AstrBot integrations.
+
+    The tables are deliberately kept in Moyin's primary SQLite database.  A
+    memory plugin may build a derived vector index, but it cannot become the
+    source of identity, consent, affect state, or notification preferences.
+    """
+    migration_id = "20261105_student_companion_state"
+    if connection.execute(
+        "SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)
+    ).fetchone():
+        return
+
+    connection.execute("BEGIN IMMEDIATE")
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS student_memory (
+            id TEXT PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+            memory_type TEXT NOT NULL CHECK(memory_type IN (
+                'preference', 'fact', 'learning_event', 'goal', 'support_signal'
+            )),
+            content_json TEXT NOT NULL,
+            source_type TEXT NOT NULL CHECK(source_type IN (
+                'explicit_command', 'confirmed_chat', 'business_event', 'manual', 'legacy_json'
+            )),
+            source_ref TEXT,
+            confidence REAL NOT NULL DEFAULT 1.0 CHECK(confidence >= 0 AND confidence <= 1),
+            status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN (
+                'proposed', 'active', 'superseded', 'deleted'
+            )),
+            valid_from TEXT NOT NULL,
+            valid_until TEXT,
+            consent_scope TEXT NOT NULL DEFAULT 'assistant_context',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT,
+            version INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_student_memory_account_status
+            ON student_memory(account_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_student_memory_valid_until
+            ON student_memory(account_id, valid_until);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_student_memory_dedupe
+            ON student_memory(account_id, memory_type, content_json)
+            WHERE status <> 'deleted';
+
+        CREATE TABLE IF NOT EXISTS student_affect_state (
+            account_id INTEGER PRIMARY KEY REFERENCES student_accounts(id) ON DELETE CASCADE,
+            mode TEXT NOT NULL DEFAULT 'steady' CHECK(mode IN (
+                'steady', 'focused', 'supportive', 'concerned', 'firm'
+            )),
+            intensity REAL NOT NULL DEFAULT 0 CHECK(intensity >= 0 AND intensity <= 1),
+            reason_event_id TEXT,
+            last_transition_at TEXT NOT NULL,
+            expires_at TEXT,
+            cooldown_until TEXT,
+            manual_override INTEGER NOT NULL DEFAULT 0 CHECK(manual_override IN (0, 1)),
+            version INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS personality_events (
+            id TEXT PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+            event_type TEXT NOT NULL CHECK(event_type IN (
+                'published', 'due_soon', 'overdue', 'submitted', 'review_rejected',
+                'approved', 'student_feedback', 'manual_reset'
+            )),
+            source_ref TEXT,
+            from_mode TEXT NOT NULL,
+            to_mode TEXT NOT NULL,
+            intensity_before REAL NOT NULL CHECK(intensity_before >= 0 AND intensity_before <= 1),
+            intensity_after REAL NOT NULL CHECK(intensity_after >= 0 AND intensity_after <= 1),
+            reason_json TEXT NOT NULL DEFAULT '{}',
+            actor_type TEXT NOT NULL CHECK(actor_type IN ('moyin_rule', 'student', 'teacher', 'operator')),
+            created_at TEXT NOT NULL,
+            UNIQUE(account_id, event_type, source_ref)
+        );
+        CREATE INDEX IF NOT EXISTS idx_personality_events_account_created
+            ON personality_events(account_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS notification_preferences (
+            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+            channel TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+            event_types_json TEXT NOT NULL DEFAULT '[]',
+            quiet_start TEXT,
+            quiet_end TEXT,
+            timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+            max_per_day INTEGER NOT NULL DEFAULT 3 CHECK(max_per_day >= 0 AND max_per_day <= 100),
+            escalation_policy_json TEXT NOT NULL DEFAULT '{}',
+            opt_out_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(account_id, channel)
+        );
+        """
+    )
+    connection.execute(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        (migration_id, datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
 
 
 def _apply_audit_model_bindings_removal(connection: sqlite3.Connection) -> None:

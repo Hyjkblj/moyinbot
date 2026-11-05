@@ -16,6 +16,8 @@
 8. 学生在私聊发送 `/moyin bind <绑定码>`。新码未使用前长期有效，成功绑定一次后失效；重发会使该账号旧的未使用码失效，旧版本短期码仍按原时间到期。原码仅生成时展示，关闭页面后无法恢复。代码不会在群聊返回作业、身份或登录链接。
 9. 管理员运行 `deploy/wecom_cli_pair.py` 从当前 CLI 单聊中选择学生会话并发送一次性配对码；学生完成 Moyin 绑定后，在同一私聊发送 `/moyin notify <配对码>`。配对码十分钟有效且只能使用一次。会话消失、不是单聊或 CLI 限流时，Outbox 按现有退避和死信策略处理。完整的官方 CLI 安装、授权、挂载和验收步骤见 [企业微信主动私聊通知指南](../../docs/wecom-cli-notifications.md)。
 
+如启用 `persistent_memory_enabled`，先在 AstrBot 使用的 Python 环境安装 `integrations/astrbot_plugin_moyin/requirements-persistent-memory.txt`，并把 `persistent_memory_db_path` 指向独立的 D 盘目录。该索引只保存已确认记忆的派生向量和不可信文本，不能替代 Moyin 主库或绕过签名 API。
+
 配置改动需要重载插件；插件卸载时关闭 HTTP 连接池。服务密钥和平台凭据不得放进消息、Git 或公开日志。
 
 从 0.7.0 起，企业微信插件不再读取 `corp_id` 配置。升级旧配置时，把原来用于隔离的值迁移到 `channel_id`（推荐改成明确的内部值，例如 `wecom-main-01`），然后重新绑定学生；旧数据库绑定仍保存历史命名空间，不会自动迁移到新的渠道 ID。
@@ -26,6 +28,7 @@
 /moyin help
 /moyin bind <绑定码>
 /moyin notify <主动通知配对码>
+/moyin notifications on|off
 /moyin unbind confirm
 /moyin me
 /moyin login
@@ -40,7 +43,7 @@
 
 也可以在消息中提到 `Moyin` 并直接询问“是什么机器人”“怎么绑定”“怎么查作业”等常见问题；插件会返回固定的使用说明。其他自然语言仍交给 AstrBot 的普通对话处理，账号和作业数据不会因为关键词自动查询。
 
-状态文件默认写入 AstrBot 的 `data/plugin_data/astrbot_plugin_moyin/student_state.json`。这是单机 MVP 的明文 JSON 原子写入，适合先做单用户验收；多进程、多副本部署前应迁移到 Moyin 后端数据库并增加事务/锁。解绑不会自动删除历史状态，正式上线前应增加按账号撤销和清理流程。插件包含可选的 Moyin Outbox 通知 Worker：开启 `notification_worker_enabled` 后，个人微信或 QQ 会领取发布、截止和审核事件，经当前 AstrBot 平台适配器发送后确认；企业微信智能机器人只有在配置独立 `wecom-cli` 发送器并完成学生配对后才启动该 Worker；消息推送 Webhook 仍不能定向学生。文件上传和正式提交由 Moyin H5 提供，不在插件内实现。
+长期记忆、表达状态和主动联系偏好以 Moyin 后端的 `student_memory`、`student_affect_state`、`personality_events` 和 `notification_preferences` 为主库；JSON 文件只作为旧版本迁移期间的兼容缓存。插件通过签名 API 读取当前绑定学生的数据，解绑/换绑时清理派生缓存，不直接访问 Moyin SQLite。可选的 Persistent Memory 派生索引复用了固定版本的 LanceDB/BM25、时间衰减和访问强化实现，默认关闭，索引故障不会绕过主库权限。插件包含 Moyin Outbox 通知 Worker：开启 `notification_worker_enabled` 后，个人微信或 QQ 会领取发布、截止和审核事件，经当前 AstrBot 平台适配器发送后确认；企业微信智能机器人只有在配置独立 `wecom-cli` 发送器并完成学生配对后才启动该 Worker；消息推送 Webhook 仍不能定向学生。文件上传和正式提交由 Moyin H5 提供，不在插件内实现。
 
 `login` 用于免登进入网页、完成初始密码修改和手机号绑定。未完成安全设置时 Bot 业务接口会拒绝查询和操作，网页仍使用 Moyin 原有权限与安全补全逻辑。SSO 链接默认 5 分钟有效；打开链接只显示确认页，点击登录才通过 POST 消费一次性 Token 并设置会话 Cookie。POST 必须携带匹配公共地址的 Origin；对于会省略 Origin 的嵌入式浏览器，仅当 Fetch Metadata 同时声明这是同源文档导航时才允许提交，跨站或无法证明同源的请求会被拒绝。个人微信必须先向 Bot 发过消息，AstrBot 才能保存该用户的上下文令牌并支持后续回复。学生收到作业提醒后，使用 `/moyin open <流程ID>` 打开 H5，在网页中填写表单、完成答题卡、上传或管理附件并点击正式提交。
 

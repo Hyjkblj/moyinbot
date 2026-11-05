@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-
 _NEGATIVE_WORDS = (
     "焦虑",
     "压力",
@@ -237,14 +236,12 @@ class StudentStateStore:
             emotion["warmth"] = min(1.0, max(0.0, current_warmth) + 0.22)
             emotion["stress"] = max(0.0, max(0.0, current_stress) - 0.1)
             changed = True
-        if any(word in text for word in _CONCISE_WORDS):
-            if preferences.get("reply_style") != "concise":
-                preferences["reply_style"] = "concise"
-                changed = True
-        if "详细" in text or "展开讲" in text:
-            if preferences.get("reply_style") != "detailed":
-                preferences["reply_style"] = "detailed"
-                changed = True
+        if any(word in text for word in _CONCISE_WORDS) and preferences.get("reply_style") != "concise":
+            preferences["reply_style"] = "concise"
+            changed = True
+        if ("详细" in text or "展开讲" in text) and preferences.get("reply_style") != "detailed":
+            preferences["reply_style"] = "detailed"
+            changed = True
         mode = self._mode(emotion, preferences)
         if emotion.get("mode") != mode:
             emotion["mode"] = mode
@@ -312,3 +309,13 @@ class StudentStateStore:
 
     def list_memories(self, student_id: str) -> list[str]:
         return [str(item.get("text", "")) for item in self._student(student_id)["memories"]]
+
+    def forget_student(self, student_id: str) -> bool:
+        """Remove the compatibility cache for a revoked or replaced account."""
+        key = str(student_id).strip()
+        students = self._data.get("students")
+        if not key or not isinstance(students, dict) or key not in students:
+            return False
+        del students[key]
+        self._write()
+        return True

@@ -7,7 +7,6 @@ does not read AstrBot state.  Delivery is handled by the AstrBot worker.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -15,8 +14,7 @@ from typing import Any
 from app.core.database import get_connection
 from app.repositories.bot_outbox import enqueue_event
 from app.repositories.flow_runtime_state import effective_deadline
-from app.services.security import utc_now_iso
-
+from app.repositories.student_companion import apply_personality_event
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +28,36 @@ _ACTIVE_NODE_STATUSES = {
 }
 
 
+def _apply_affect_best_effort(
+    account_id: int,
+    *,
+    event_type: str,
+    source_ref: str,
+    reason: dict[str, Any],
+    connection: Any | None = None,
+) -> None:
+    """Project committed business facts into the student expression state.
+
+    Notification creation remains the transaction of record.  A failed state
+    projection is logged and can be replayed from the idempotent event key.
+    """
+    try:
+        apply_personality_event(
+            account_id,
+            event_type=event_type,
+            source_ref=source_ref,
+            reason=reason,
+            connection=connection,
+        )
+    except Exception:
+        logger.exception("Student affect projection failed for %s/%s", account_id, source_ref)
+
+
 def _parse_datetime(value: object) -> datetime | None:
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))  # noqa: FURB162
     except ValueError:
         return None
     if parsed.tzinfo is None:
@@ -84,6 +107,13 @@ def enqueue_published_events(
         )
         if event.get("created_at") == event.get("updated_at"):
             created += 1
+        _apply_affect_best_effort(
+            account_id,
+            event_type="published",
+            source_ref=f"published:{flow_version_id}:{account_id}",
+            reason={"flowId": flow_id, "flowVersionId": flow_version_id},
+            connection=connection,
+        )
     return created
 
 
@@ -139,6 +169,13 @@ def enqueue_review_event(
         },
         connection=connection,
     )
+    _apply_affect_best_effort(
+        int(row["student_account_id"]),
+        event_type="approved" if status == "approved" else "review_rejected",
+        source_ref=f"{event_type}:{submission_id}:{int(row['attempt_no'])}",
+        reason={"submissionId": submission_id, "status": status},
+        connection=connection,
+    )
     return True
 
 
@@ -152,6 +189,7 @@ def generate_deadline_events(now: datetime | None = None) -> int:
     current = (now or datetime.now(UTC)).astimezone(UTC)
     now_iso = current.isoformat()
     created = 0
+    projections: list[tuple[int, str, str, dict[str, Any]]] = []
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         rows = connection.execute(
@@ -212,6 +250,26 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             )
             if event.get("created_at") == event.get("updated_at"):
                 created += 1
+            projections.append(
+                (
+                    int(row["student_account_id"]),
+                    "overdue" if window == "overdue" else "due_soon",
+                    f"deadline:{row['node_instance_id']}:{window}",
+                    {
+                        "nodeInstanceId": row["node_instance_id"],
+                        "deadlineAt": deadline,
+                        "window": window,
+                        "overdueHours": max(0.0, -remaining / 3600.0),
+                    },
+                )
+            )
+    for account_id, affect_event, source_ref, reason in projections:
+        _apply_affect_best_effort(
+            account_id,
+            event_type=affect_event,
+            source_ref=source_ref,
+            reason=reason,
+        )
     return created
 
 

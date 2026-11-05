@@ -37,6 +37,16 @@ from app.repositories.flow_instances import (
     submit_node,
 )
 from app.repositories.flow_roster import RosterAccessError
+from app.repositories.student_companion import (
+    apply_personality_event,
+    create_memory,
+    get_affect_state,
+    get_notification_preferences,
+    list_memories,
+    set_memory_status,
+    update_memory,
+    upsert_notification_preferences,
+)
 from app.services.bot_class_codes import (
     ClassBindCodeError,
     issue_class_bind_codes,
@@ -128,6 +138,49 @@ class NotificationFailureRequest(BaseModel):
 
 class SsoRequest(BaseModel):
     redirectPath: str = Field(default="/student", min_length=1, max_length=512)
+
+
+class StudentMemoryRequest(BaseModel):
+    content: object
+    memoryType: Literal["preference", "fact", "learning_event", "goal", "support_signal"] = "preference"
+    sourceType: Literal["explicit_command", "confirmed_chat", "business_event", "manual", "legacy_json"] = "explicit_command"
+    sourceRef: str | None = Field(default=None, max_length=200)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    status: Literal["proposed", "active"] = "proposed"
+    consentScope: str = Field(default="assistant_context", max_length=120)
+    validUntil: str | None = Field(default=None, max_length=64)
+
+
+class StudentMemoryUpdateRequest(BaseModel):
+    content: object
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class NotificationPreferenceRequest(BaseModel):
+    channel: str = Field(min_length=1, max_length=80)
+    enabled: bool = False
+    eventTypes: list[str] = Field(default_factory=list, max_length=30)
+    quietStart: str | None = Field(default=None, max_length=10)
+    quietEnd: str | None = Field(default=None, max_length=10)
+    timezone: str = Field(default="Asia/Shanghai", max_length=80)
+    maxPerDay: int = Field(default=3, ge=0, le=100)
+    escalationPolicy: dict[str, object] = Field(default_factory=dict)
+
+
+class PersonalityEventRequest(BaseModel):
+    accountId: int = Field(gt=0)
+    eventType: Literal[
+        "published",
+        "due_soon",
+        "overdue",
+        "submitted",
+        "review_rejected",
+        "approved",
+        "student_feedback",
+        "manual_reset",
+    ]
+    sourceRef: str | None = Field(default=None, max_length=200)
+    reason: dict[str, object] = Field(default_factory=dict)
 
 
 async def _service_identity(request: Request) -> dict[str, str]:
@@ -322,6 +375,122 @@ def bot_student_instances(
     return list_student_instances(_student_id(identity))
 
 
+@router.get("/student/memories")
+def bot_student_memories(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+    includeProposed: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[dict[str, object]]:
+    """Return only memories belonging to the signed-in student binding."""
+    return list_memories(_student_id(identity), include_proposed=includeProposed, limit=limit)
+
+
+@router.post("/student/memories")
+def bot_create_student_memory(
+    payload: StudentMemoryRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return create_memory(
+            _student_id(identity),
+            content=payload.content,
+            memory_type=payload.memoryType,
+            source_type=payload.sourceType,
+            source_ref=payload.sourceRef,
+            confidence=payload.confidence,
+            status=payload.status,
+            consent_scope=payload.consentScope,
+            valid_until=payload.validUntil,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/student/memories/{memory_id}/confirm")
+def bot_confirm_student_memory(
+    memory_id: str,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    memory = set_memory_status(_student_id(identity), memory_id, "active")
+    if memory is None:
+        raise HTTPException(status_code=404, detail="记忆不存在或已删除")
+    return memory
+
+
+@router.patch("/student/memories/{memory_id}")
+def bot_update_student_memory(
+    memory_id: str,
+    payload: StudentMemoryUpdateRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        memory = update_memory(
+            _student_id(identity),
+            memory_id,
+            content=payload.content,
+            confidence=payload.confidence,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if memory is None:
+        raise HTTPException(status_code=404, detail="记忆不存在或已删除")
+    return memory
+
+
+@router.delete("/student/memories/{memory_id}")
+def bot_delete_student_memory(
+    memory_id: str,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, bool]:
+    deleted = set_memory_status(_student_id(identity), memory_id, "deleted")
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="记忆不存在或已删除")
+    return {"deleted": True}
+
+
+@router.get("/student/affect-state")
+def bot_student_affect_state(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    state = get_affect_state(_student_id(identity))
+    # Internal reason/event ids are intentionally omitted from the student UI.
+    return {
+        "mode": state["mode"],
+        "intensity": state["intensity"],
+        "lastTransitionAt": state["lastTransitionAt"],
+        "expiresAt": state["expiresAt"],
+        "manualOverride": state["manualOverride"],
+    }
+
+
+@router.get("/student/notification-preferences")
+def bot_student_notification_preferences(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> list[dict[str, object]]:
+    return get_notification_preferences(_student_id(identity))
+
+
+@router.put("/student/notification-preferences")
+def bot_update_student_notification_preferences(
+    payload: NotificationPreferenceRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    try:
+        return upsert_notification_preferences(
+            _student_id(identity),
+            channel=payload.channel,
+            enabled=payload.enabled,
+            event_types=payload.eventTypes,
+            quiet_start=payload.quietStart,
+            quiet_end=payload.quietEnd,
+            timezone=payload.timezone,
+            max_per_day=payload.maxPerDay,
+            escalation_policy=payload.escalationPolicy,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/student/flows/{flow_id}/enter")
 def bot_enter_flow(
     flow_id: str, identity: Annotated[dict[str, object], Depends(_bot_identity)]
@@ -400,6 +569,30 @@ def _worker_identity(service: dict[str, str]) -> tuple[str, str]:
     if not channel_id or not worker_id or not worker_id.startswith("worker:"):
         raise HTTPException(status_code=403, detail="通知 Worker 身份无效")
     return channel_id, worker_id
+
+
+@router.post("/personality-events")
+def record_personality_event(
+    payload: PersonalityEventRequest,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    """Project a verified Moyin business event into expression state.
+
+    This endpoint is restricted to the signed worker namespace.  AstrBot
+    conversations cannot choose an account id or create an event directly.
+    """
+    _worker_identity(service)
+    if not _active_account("student", payload.accountId):
+        raise HTTPException(status_code=404, detail="学生账号不存在或已停用")
+    try:
+        return apply_personality_event(
+            payload.accountId,
+            event_type=payload.eventType,
+            source_ref=payload.sourceRef,
+            reason=payload.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _notification_response(item: dict[str, object]) -> dict[str, object]:

@@ -33,6 +33,46 @@
     "minimum": 1,
     "maximum": 100
   },
+  "persistent_memory_enabled": {
+    "description": "启用固定版本 Persistent Memory 的 LanceDB/BM25 派生索引；Moyin SQLite 仍是记忆主库",
+    "type": "bool",
+    "default": false
+  },
+  "persistent_memory_db_path": {
+    "description": "Persistent Memory 派生索引目录（绝对路径，建议放在 D 盘）",
+    "type": "string",
+    "default": ""
+  },
+  "persistent_memory_embedding_api_key": {
+    "description": "Persistent Memory Embedding API Key；仅在启用派生索引时配置",
+    "type": "string",
+    "secret": true,
+    "default": ""
+  },
+  "persistent_memory_embedding_base_url": {
+    "description": "Embedding OpenAI 兼容接口地址",
+    "type": "string",
+    "default": "https://api.openai.com/v1"
+  },
+  "persistent_memory_embedding_model": {
+    "description": "Embedding 模型名称",
+    "type": "string",
+    "default": "text-embedding-3-small"
+  },
+  "persistent_memory_embedding_dimensions": {
+    "description": "Embedding 向量维度，必须与模型返回值一致",
+    "type": "int",
+    "default": 1536,
+    "minimum": 1,
+    "maximum": 8192
+  },
+  "persistent_memory_embedding_timeout_seconds": {
+    "description": "Embedding 请求超时时间（秒）",
+    "type": "int",
+    "default": 30,
+    "minimum": 5,
+    "maximum": 120
+  },
   "notification_worker_enabled": {
     "description": "启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API",
     "type": "bool",
@@ -100,6 +140,13 @@
     "type": "int",
     "default": 20,
     "minimum": 1,
+    "maximum": 100
+  },
+  "notification_max_per_day": {
+    "description": "学生开启主动通知时的每日上限",
+    "type": "int",
+    "default": 3,
+    "minimum": 0,
     "maximum": 100
   }
 }

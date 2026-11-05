@@ -16,9 +16,14 @@ from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.star_tools import StarTools
 
 from .client import MoyinApiError, MoyinClient, SenderContext
-from .notification_worker import NotificationWorker
 from .notification_errors import NotificationDeliveryError
+from .notification_worker import NotificationWorker
 from .student_state import StudentStateStore
+from .third_party.persistent_memory_adapter import (
+    PersistentMemoryAdapter,
+    PersistentMemoryUnavailable,
+    student_scope,
+)
 from .wecom_cli import WecomCliSender, WecomCliSettings
 from .wecom_pairing import WecomPairingStore
 
@@ -35,6 +40,7 @@ class Main(star.Star):
             Path(data_dir) / "student_state.json",
             max_memories=int(config.get("max_memories", 24)),
         )
+        self.memory_index = PersistentMemoryAdapter(dict(config))
         self._business_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.wecom_cli_sender: WecomCliSender | None = None
         if (
@@ -272,6 +278,14 @@ class Main(star.Star):
             if key.startswith(prefix):
                 cache.pop(key, None)
 
+    def _memory_scope(self, account_id: str) -> str:
+        return student_scope(self.client.channel_id, self.client.adapter_id or self.client.platform, account_id)
+
+    def _memory_adapter(self) -> PersistentMemoryAdapter | None:
+        # Keeps older test doubles and installations that construct Main via
+        # __new__ working while real instances always initialize the adapter.
+        return getattr(self, "memory_index", None)
+
     @staticmethod
     def _prompt_context(
         state: dict[str, Any], business: dict[str, Any] | None = None
@@ -349,10 +363,40 @@ class Main(star.Star):
         student_id = str(identity.get("accountId", "")).strip()
         if not student_id:
             return
-        if event.get_platform_name() != "cron":
+        canonical_state_api = callable(getattr(self.client, "memories", None)) and callable(
+            getattr(self.client, "affect_state", None)
+        )
+        if event.get_platform_name() != "cron" and not canonical_state_api:
             self.state.observe(student_id, message)
             self.state.capture_explicit(student_id, message)
+        # Moyin is the canonical store.  The JSON store remains a temporary
+        # compatibility cache while existing installations migrate; it is not
+        # used when the signed API is available.
         state = self.state.snapshot(student_id)
+        try:
+            memories_method = getattr(self.client, "memories", None)
+            affect_method = getattr(self.client, "affect_state", None)
+            if not canonical_state_api:
+                raise MoyinApiError("当前客户端未启用学生状态 API")
+            memories = await memories_method(sender, limit=8)
+            affect = await affect_method(sender)
+            state["memories"] = [
+                item.get("content") for item in memories if isinstance(item, dict)
+            ]
+            state["emotion_mode"] = str(affect.get("mode") or "steady")
+            adapter = self._memory_adapter()
+            if adapter is not None and adapter.enabled and message:
+                try:
+                    indexed = await adapter.recall(
+                        scope=self._memory_scope(student_id), query=message, limit=3
+                    )
+                    state["memories"].extend(item.get("text") for item in indexed)
+                except PersistentMemoryUnavailable:
+                    # The index is explicitly optional; canonical API context
+                    # remains available when dependencies or embeddings fail.
+                    pass
+        except MoyinApiError:
+            pass
         business = None
         if self._business_message(message):
             try:
@@ -408,6 +452,7 @@ class Main(star.Star):
                     "Moyin 指令：\n"
                     "/moyin bind <绑定码>\n"
                     "/moyin notify <管理员发来的配对码>\n"
+                    "/moyin notifications on|off\n"
                     "/moyin unbind confirm\n"
                     "/moyin me\n"
                     "/moyin login\n"
@@ -440,6 +485,37 @@ class Main(star.Star):
                     "主动通知配对成功。管理员启用通知服务后，发布作业、截止提醒和审核结果会通过该 Bot 私聊发送；投递受企业微信可用会话和权限限制。"
                 )
                 return
+            if command in {"notifications", "主动通知", "提醒"}:
+                if len(args) != 2 or args[1].lower() not in {"on", "off", "开启", "关闭"}:
+                    yield event.plain_result("用法：/moyin notifications on|off")
+                    return
+                identity = await self.client.me(sender)
+                if not isinstance(identity, dict) or identity.get("role") != "student":
+                    yield event.plain_result("只有已绑定的学生账号可以修改主动通知偏好。")
+                    return
+                enabled = args[1].lower() in {"on", "开启"}
+                await self.client.update_notification_preferences(
+                    sender,
+                    {
+                        "channel": self.client.platform,
+                        "enabled": enabled,
+                        "eventTypes": [
+                            "published",
+                            "deadline_reminder",
+                            "deadline_overdue",
+                            "review_rejected",
+                            "review_approved",
+                        ],
+                        "quietStart": "22:00",
+                        "quietEnd": "07:00",
+                        "timezone": "Asia/Shanghai",
+                        "maxPerDay": int(self.config.get("notification_max_per_day", 3))
+                        if hasattr(self, "config")
+                        else 3,
+                    },
+                )
+                yield event.plain_result("主动通知已开启。" if enabled else "主动通知已关闭。")
+                return
             if command in {"login", "登录"}:
                 url = await self.client.sso_url(sender, "/student")
                 yield event.plain_result(
@@ -452,7 +528,17 @@ class Main(star.Star):
                         "解除当前绑定后将无法查询作业。确认请发送 /moyin unbind confirm"
                     )
                     return
+                identity = await self.client.me(sender)
+                account_id = str(identity.get("accountId", "")) if isinstance(identity, dict) else ""
                 await self.client.unbind(sender)
+                if account_id:
+                    self.state.forget_student(account_id)
+                adapter = self._memory_adapter()
+                if account_id and adapter is not None and adapter.enabled:
+                    try:
+                        await adapter.purge_scope(scope=self._memory_scope(account_id))
+                    except PersistentMemoryUnavailable:
+                        logger.warning("解绑后未能清理 Persistent Memory 派生索引，请执行索引重建/清理")
                 if self.wecom_cli_sender is not None:
                     self.wecom_cli_sender.pairings.revoke(sender.user_id)
                 self._clear_business_cache(sender)
@@ -464,7 +550,22 @@ class Main(star.Star):
                 if len(args) != 2:
                     yield event.plain_result("用法：/moyin bind <一次性绑定码>")
                     return
+                previous_id = ""
+                try:
+                    previous = await self.client.me(sender)
+                    if isinstance(previous, dict):
+                        previous_id = str(previous.get("accountId", ""))
+                except MoyinApiError:
+                    pass
                 await self.client.bind(sender, args[1])
+                if previous_id:
+                    self.state.forget_student(previous_id)
+                adapter = self._memory_adapter()
+                if previous_id and adapter is not None and adapter.enabled:
+                    try:
+                        await adapter.purge_scope(scope=self._memory_scope(previous_id))
+                    except PersistentMemoryUnavailable:
+                        logger.warning("换绑后未能清理旧学生的 Persistent Memory 派生索引")
                 if self.wecom_cli_sender is not None:
                     self.wecom_cli_sender.pairings.revoke(sender.user_id)
                 self._clear_business_cache(sender)
@@ -482,15 +583,47 @@ class Main(star.Star):
                 if identity.get("role") != "student":
                     yield event.plain_result("只有已绑定的学生账号可以保存个人记忆。")
                     return
-                added = self.state.remember(str(identity["accountId"]), " ".join(args[1:]))
-                yield event.plain_result("已记住这条偏好。" if added else "这条内容已经记过，或内容太短。")
+                content = " ".join(args[1:]).strip()
+                create_memory_method = getattr(self.client, "create_memory", None)
+                try:
+                    if not callable(create_memory_method):
+                        raise MoyinApiError("当前客户端未启用学生记忆 API")
+                    record = await create_memory_method(
+                        sender,
+                        content,
+                        memory_type="preference",
+                        source_type="explicit_command",
+                        status="active",
+                    )
+                    adapter = self._memory_adapter()
+                    if adapter is not None and adapter.enabled and record.get("id"):
+                        try:
+                            await adapter.remember(
+                                scope=self._memory_scope(str(identity["accountId"])),
+                                text=content,
+                                canonical_memory_id=str(record["id"]),
+                            )
+                        except PersistentMemoryUnavailable:
+                            logger.warning("Persistent Memory 派生索引不可用，已保留 Moyin 主库记忆")
+                    yield event.plain_result("已记住这条偏好。你可以发送 /moyin memory 查看或 /moyin forget <序号> 删除。")
+                except (MoyinApiError, AttributeError):
+                    added = self.state.remember(str(identity["accountId"]), content)
+                    yield event.plain_result("已记住这条偏好。" if added else "这条内容已经记过，或内容太短。")
                 return
             if command in {"memory", "memories", "记忆"}:
                 identity = await self.client.me(sender)
                 if identity.get("role") != "student":
                     yield event.plain_result("当前账号没有可读取的学生记忆。")
                     return
-                memories = self.state.list_memories(str(identity["accountId"]))
+                try:
+                    memories_method = getattr(self.client, "memories", None)
+                    if not callable(memories_method):
+                        raise MoyinApiError("当前客户端未启用学生记忆 API")
+                    records = await memories_method(sender, limit=24)
+                    memories = [item.get("content") for item in records]
+                except (MoyinApiError, AttributeError):
+                    records = []
+                    memories = self.state.list_memories(str(identity["accountId"]))
                 if not memories:
                     yield event.plain_result("目前还没有保存的个人记忆。")
                     return
@@ -506,7 +639,29 @@ class Main(star.Star):
                 if identity.get("role") != "student":
                     yield event.plain_result("当前账号没有可删除的学生记忆。")
                     return
-                removed = self.state.forget(str(identity["accountId"]), int(args[1]))
+                index = int(args[1]) - 1
+                try:
+                    memories_method = getattr(self.client, "memories", None)
+                    forget_memory_method = getattr(self.client, "forget_memory", None)
+                    if not callable(memories_method) or not callable(forget_memory_method):
+                        raise MoyinApiError("当前客户端未启用学生记忆 API")
+                    records = await memories_method(sender, limit=100)
+                    if index < 0 or index >= len(records):
+                        yield event.plain_result("没有找到对应的记忆序号。")
+                        return
+                    canonical_id = str(records[index]["id"])
+                    removed = await forget_memory_method(sender, canonical_id)
+                    adapter = self._memory_adapter()
+                    if removed and adapter is not None and adapter.enabled:
+                        try:
+                            await adapter.forget_canonical(
+                                scope=self._memory_scope(str(identity["accountId"])),
+                                canonical_memory_id=canonical_id,
+                            )
+                        except PersistentMemoryUnavailable:
+                            logger.warning("Persistent Memory 派生索引不可用，Moyin 主库删除已完成")
+                except (MoyinApiError, AttributeError):
+                    removed = self.state.forget(str(identity["accountId"]), int(args[1]))
                 yield event.plain_result("已删除这条个人记忆。" if removed else "没有找到对应的记忆序号。")
                 return
             if command in {"emotion", "情绪"}:
@@ -514,7 +669,14 @@ class Main(star.Star):
                 if identity.get("role") != "student":
                     yield event.plain_result("当前账号没有个人表达状态。")
                     return
-                mode = self.state.snapshot(str(identity["accountId"]))["emotion_mode"]
+                try:
+                    affect_method = getattr(self.client, "affect_state", None)
+                    if not callable(affect_method):
+                        raise MoyinApiError("当前客户端未启用表达状态 API")
+                    affect = await affect_method(sender)
+                    mode = str(affect.get("mode") or "steady")
+                except (MoyinApiError, AttributeError):
+                    mode = self.state.snapshot(str(identity["accountId"]))["emotion_mode"]
                 labels = {
                     "supportive": "关怀、先接住压力再给步骤",
                     "gentle": "温和、减少说教",

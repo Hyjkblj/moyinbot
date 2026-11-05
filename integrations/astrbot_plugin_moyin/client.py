@@ -187,6 +187,112 @@ class MoyinClient:
     async def instances(self, sender: SenderContext) -> Any:
         return await self._request("GET", "/api/bot/student/instances", sender)
 
+    async def memories(
+        self,
+        sender: SenderContext,
+        *,
+        include_proposed: bool = False,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Read canonical student memories from Moyin's signed API."""
+        bounded = max(1, min(int(limit), 100))
+        payload = await self._request(
+            "GET",
+            f"/api/bot/student/memories?includeProposed={'true' if include_proposed else 'false'}&limit={bounded}",
+            sender,
+        )
+        return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
+    async def create_memory(
+        self,
+        sender: SenderContext,
+        content: Any,
+        *,
+        memory_type: str = "preference",
+        source_type: str = "explicit_command",
+        status: str = "proposed",
+    ) -> dict[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/api/bot/student/memories",
+            sender,
+            json={
+                "content": content,
+                "memoryType": memory_type,
+                "sourceType": source_type,
+                "status": status,
+            },
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def confirm_memory(self, sender: SenderContext, memory_id: str) -> dict[str, Any]:
+        payload = await self._request(
+            "POST", f"/api/bot/student/memories/{memory_id}/confirm", sender
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def update_memory(
+        self,
+        sender: SenderContext,
+        memory_id: str,
+        content: Any,
+        *,
+        confidence: float | None = None,
+    ) -> dict[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/api/bot/student/memories/{memory_id}",
+            sender,
+            json={"content": content, "confidence": confidence},
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def forget_memory(self, sender: SenderContext, memory_id: str) -> bool:
+        payload = await self._request(
+            "DELETE", f"/api/bot/student/memories/{memory_id}", sender
+        )
+        return bool(isinstance(payload, dict) and payload.get("deleted"))
+
+    async def affect_state(self, sender: SenderContext) -> dict[str, Any]:
+        payload = await self._request("GET", "/api/bot/student/affect-state", sender)
+        return payload if isinstance(payload, dict) else {}
+
+    async def notification_preferences(self, sender: SenderContext) -> list[dict[str, Any]]:
+        payload = await self._request(
+            "GET", "/api/bot/student/notification-preferences", sender
+        )
+        return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
+    async def update_notification_preferences(
+        self, sender: SenderContext, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = await self._request(
+            "PUT", "/api/bot/student/notification-preferences", sender, json=payload
+        )
+        return result if isinstance(result, dict) else {}
+
+    async def record_personality_event(
+        self,
+        account_id: int,
+        *,
+        event_type: str,
+        source_ref: str,
+        reason: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Record a verified business event using the restricted worker identity."""
+        result = await self._request(
+            "POST",
+            "/api/bot/personality-events",
+            self.notification_sender(),
+            json={
+                "accountId": account_id,
+                "eventType": event_type,
+                "sourceRef": source_ref,
+                "reason": reason or {},
+            },
+        )
+        return result if isinstance(result, dict) else {}
+
     async def enter_flow(self, sender: SenderContext, flow_id: str) -> Any:
         return await self._request(
             "POST", f"/api/bot/student/flows/{flow_id}/enter", sender

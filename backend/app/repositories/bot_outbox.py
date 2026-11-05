@@ -12,9 +12,9 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.database import get_connection
-
 
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
@@ -69,7 +69,7 @@ def enqueue_event(
     if account_role not in {"student", "teacher"} or account_id <= 0:
         raise ValueError("通知接收账号无效")
     if not isinstance(payload, dict):
-        raise ValueError("通知正文必须是对象")
+        raise ValueError("通知正文必须是对象")  # noqa: TRY004
     if not 1 <= max_attempts <= 100:
         raise ValueError("max_attempts 超出范围")
     now = _now()
@@ -128,6 +128,76 @@ def _recover_expired_leases(conn: sqlite3.Connection, now_iso: str) -> None:
         """,
         (now_iso, now_iso),
     )
+
+
+def _notification_allowed(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    platform: str,
+    now: datetime,
+) -> bool:
+    """Apply an explicitly configured student's quiet hours and daily cap.
+
+    Existing accounts without a preference row retain the legacy business
+    notification path; once a student saves preferences, those settings become
+    authoritative for the selected channel.
+    """
+    preference = conn.execute(
+        "SELECT * FROM notification_preferences WHERE account_id = ? AND channel = ?",
+        (row["account_id"], platform),
+    ).fetchone()
+    if preference is None:
+        return True
+    if not bool(preference["enabled"]) or preference["opt_out_at"]:
+        return False
+    try:
+        event_types = json.loads(preference["event_types_json"] or "[]")
+    except (TypeError, ValueError):
+        event_types = []
+    if event_types and row["event_type"] not in event_types:
+        return False
+
+    try:
+        local_now = now.astimezone(ZoneInfo(str(preference["timezone"] or "UTC")))
+    except (ValueError, ZoneInfoNotFoundError):
+        local_now = now
+    current_minutes = local_now.hour * 60 + local_now.minute
+
+    def parse_minutes(value: object) -> int | None:
+        if not value:
+            return None
+        try:
+            hour, minute = str(value).split(":", 1)
+            hour_int, minute_int = int(hour), int(minute)
+            if not 0 <= hour_int <= 23 or not 0 <= minute_int <= 59:
+                return None
+            return hour_int * 60 + minute_int
+        except (TypeError, ValueError):
+            return None
+
+    start = parse_minutes(preference["quiet_start"])
+    end = parse_minutes(preference["quiet_end"])
+    if start is not None and end is not None:
+        in_quiet = current_minutes >= start and current_minutes < end if start < end else (
+            current_minutes >= start or current_minutes < end
+        )
+        if in_quiet:
+            return False
+
+    max_per_day = int(preference["max_per_day"])
+    if max_per_day <= 0:
+        return False
+    day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC).isoformat()
+    sent_today = conn.execute(
+        """
+        SELECT COUNT(*) FROM bot_outbox
+        WHERE account_role = 'student' AND account_id = ?
+          AND status = 'sent' AND sent_at >= ?
+        """,
+        (row["account_id"], day_start),
+    ).fetchone()[0]
+    return int(sent_today) < max_per_day
 
 
 def claim_events(
@@ -189,6 +259,10 @@ def claim_events(
         ).fetchall()
         claimed: list[dict[str, Any]] = []
         for row in rows:
+            if row["account_role"] == "student" and not _notification_allowed(
+                conn, row, platform=str(row["binding_platform"]), now=now
+            ):
+                continue
             updated = conn.execute(
                 """
                 UPDATE bot_outbox
