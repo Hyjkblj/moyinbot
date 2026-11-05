@@ -88,6 +88,33 @@ def test_progress_prompt_only_uses_student_facts(plugin):
     assert '"band"' not in prompt and '"score"' not in prompt
 
 
+def test_psychology_support_opens_student_consent_page(plugin):
+    output = invoke(plugin, FakeEvent("/moyin support"))
+    assert "自愿" in output[0] and "不保证即时响应" in output[0]
+    plugin.client.sso_url.assert_awaited_once()
+    assert plugin.client.sso_url.await_args.args[1] == "/student/support"
+
+
+def test_psychology_support_rejects_teacher_identity(plugin):
+    plugin.client.me.return_value = {"role": "teacher", "accountId": 42}
+    output = invoke(plugin, FakeEvent("/moyin support"))
+    assert "学生账号" in output[0]
+    plugin.client.sso_url.assert_not_awaited()
+
+
+def test_psychology_context_only_decorates_bound_private_student(plugin):
+    plugin.psychology_knowledge = SimpleNamespace(context_for=AsyncMock(return_value="reviewed-context"))
+    request = SimpleNamespace(extra_user_content_parts=[])
+    asyncio.run(plugin.decorate_moyin_context(FakeEvent("考试压力"), request))
+    assert request.extra_user_content_parts[-1].text == "reviewed-context"
+    plugin.psychology_knowledge.context_for.assert_awaited_once_with("考试压力")
+    plugin.psychology_knowledge.context_for.reset_mock()
+    request = SimpleNamespace(extra_user_content_parts=[])
+    asyncio.run(plugin.decorate_moyin_context(FakeEvent("考试压力", private=False), request))
+    plugin.psychology_knowledge.context_for.assert_not_awaited()
+    assert not request.extra_user_content_parts
+
+
 def assert_no_api_calls(client):
     for method in (
         "bind",

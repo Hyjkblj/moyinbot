@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes.auth import set_session_cookie, set_teacher_session_cookie
+from app.api.routes.psychology import create_student_router
 from app.core.config import settings
 from app.core.database import get_connection
 from app.domain.answer_sheet import AnswerSheetSubmissionError
@@ -290,6 +291,13 @@ def _active_account(role: str, account_id: int) -> bool:
             (account_id,),
         ).fetchone()
     return row is not None
+
+
+def _psychology_student_id(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> int:
+    return _student_id(identity)
+
+
+router.include_router(create_student_router(_psychology_student_id), prefix="/student/psychology")
 
 
 @router.post("/bind-codes")

@@ -1,4 +1,6 @@
 export type Screen =
+  | "studentSupport"
+  | "psychologySupport"
   | "profile"
   | "authForgot"
   | "authLogin"

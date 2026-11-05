@@ -559,6 +559,8 @@ def initialize_database() -> None:
         _apply_student_companion_migration(connection)
         from app.core.student_reflection_migration import migrate_student_reflection
         migrate_student_reflection(connection)
+        from app.core.psychology_migration import migrate_psychology
+        migrate_psychology(connection)
         _apply_student_progress_risk_migration(connection)
         from app.core.student_progress_migration import migrate_progress_cache
         migrate_progress_cache(connection)

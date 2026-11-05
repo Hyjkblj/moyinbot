@@ -11,6 +11,7 @@ from app.api.routes import (
     health,
     manual_reviews,
     model_connections,
+    psychology,
     sms_auth,
     student_flows,
     student_risk,
@@ -59,3 +60,5 @@ api_router.include_router(model_connections.router, prefix="/workflow-admin/mode
 
 api_router.include_router(manual_reviews.router, prefix="/workflow-admin", tags=["manual-reviews"])
 api_router.include_router(bot.router, prefix="/bot", tags=["bot-integration"])
+api_router.include_router(psychology.student_router, prefix="/student/psychology", tags=["student-psychology"])
+api_router.include_router(psychology.staff_router, prefix="/psychology-support", tags=["psychology-support"])

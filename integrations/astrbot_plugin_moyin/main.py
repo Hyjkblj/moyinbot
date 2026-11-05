@@ -23,6 +23,7 @@ from .client import MoyinApiError, MoyinClient, SenderContext
 from .companion_reflection import DIMENSIONS, SYSTEM_PROMPT
 from .notification_errors import NotificationDeliveryError
 from .notification_worker import NotificationWorker
+from .psychology_knowledge import PsychologyKnowledge
 from .student_state import StudentStateStore
 from .third_party.persistent_memory_adapter import (
     PersistentMemoryAdapter,
@@ -41,6 +42,7 @@ class Main(star.Star):
         self.config = config
         self.client = MoyinClient(config)
         data_dir = StarTools.get_data_dir("astrbot_plugin_moyin")
+        self.psychology_knowledge = PsychologyKnowledge(context, dict(config), Path(data_dir))
         self.state = StudentStateStore(
             Path(data_dir) / "student_state.json",
             max_memories=int(config.get("max_memories", 24)),
@@ -469,6 +471,11 @@ class Main(star.Star):
         req.extra_user_content_parts.append(
             TextPart(text=self._prompt_context(state, business)).mark_as_temp()
         )
+        knowledge = getattr(self, "psychology_knowledge", None)
+        if knowledge is not None and event.get_platform_name() != "cron":
+            psychology_context = await knowledge.context_for(message)
+            if psychology_context:
+                req.extra_user_content_parts.append(TextPart(text=psychology_context).mark_as_temp())
 
     async def _generate_companion_reflection(self, prompt: str, umo: str) -> str:
         provider_id = str(self.config.get("companion_reflection_provider_id", "")).strip()
@@ -565,7 +572,8 @@ class Main(star.Star):
                     "/moyin memory\n"
                     "/moyin forget <序号>\n"
                     "/moyin emotion\n"
-                    "/moyin companion [on|off]"
+                    "/moyin companion [on|off]\n"
+                    "/moyin support"
                 )
                 return
             if command in {"notify", "通知", "pair", "配对"}:
@@ -624,6 +632,28 @@ class Main(star.Star):
                 yield event.plain_result(
                     f"请打开 Moyin 页面完成账号设置或查看作业：\n{url}"
                 )
+                return
+            if command in {"support", "心理支持"}:
+                identity = await self.client.me(sender)
+                if identity.get("role") != "student":
+                    yield event.plain_result("请使用已绑定的学生账号进入心理支持页面。")
+                    return
+                url = await self.client.sso_url(sender, "/student/support")
+                yield event.plain_result(
+                    "可自愿查看自评、选择是否提交人工支持请求：\n"
+                    f"{url}\n该队列不保证即时响应；如有立即危险，请联系所在地急救服务或身边可信任的人。"
+                )
+                return
+            if command == "psych-import":
+                if not event.is_admin():
+                    yield event.plain_result("仅 AstrBot 管理员可以导入已审核心理知识。")
+                    return
+                try:
+                    count = await self.psychology_knowledge.import_reviewed()
+                except Exception:
+                    yield event.plain_result("导入未完成。请核对审核有效期、内容哈希与原生知识库 embedding 配置。")
+                    return
+                yield event.plain_result(f"已通过 AstrBot 原生知识库核验并导入 {count} 张已审核知识卡。")
                 return
             if command in {"unbind", "解绑"}:
                 if args != [command, "confirm"]:

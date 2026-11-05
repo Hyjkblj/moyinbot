@@ -6,6 +6,8 @@
 
 ## 安装与配置
 
+0.11.0 新增心理支持：普通私聊按话题使用经过审核的 AstrBot 原生知识库，`/moyin support` 打开学生自评与人工支持页面。无需安装额外 RAG 插件；随包知识及 WHO-5 都是尚不可启用的草稿。审核、独立加密配置、专门授权人员和代码复用分析见 [心理支持说明](../../docs/psychology-support.md)。
+
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。
 3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01`、`qq-main-01` 或 `wecom-main-01`）。`platform` 默认为 `weixin_oc`；QQ 选 `qq_official` 并填写 `adapter_id`；企业微信智能机器人选 `wecom_ai_bot` 并填写 AstrBot 实例 `adapter_id`。企业微信智能机器人不需要真实企业 ID，`channel_id` 就是 Moyin 内部的稳定隔离标识。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；微信普通私聊可留空 `adapter_id`，定时任务必须填写。

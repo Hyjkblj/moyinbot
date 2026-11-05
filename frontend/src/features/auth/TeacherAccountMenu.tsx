@@ -5,6 +5,7 @@ export function TeacherAccountMenu({ identity, onProfile }: {
   onProfile: () => void;
 }) {
   return <div className="teacher-account-menu">
+    <a className="teacher-profile-link" href="/psychology-support">人工支持队列</a>
     <button aria-label="打开个人中心" className="teacher-profile-link" onClick={onProfile} type="button">
       <span className="teacher-profile-initial" aria-hidden="true">{Array.from(identity.name.trim())[0] ?? "用"}</span>
       <span className="teacher-profile-label">个人中心</span>

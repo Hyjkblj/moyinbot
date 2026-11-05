@@ -1,0 +1,21 @@
+{
+  "scales": [
+    {
+      "id": "who5",
+      "version": "draft-1",
+      "title": "WHO-5 幸福感指数（待审核）",
+      "status": "draft",
+      "sourceUrl": "https://www.who.int/publications/m/item/WHO-UCN-MSD-MHE-2024.01",
+      "license": "",
+      "reviewer": "",
+      "reviewedAt": "",
+      "reviewExpiresAt": "",
+      "minAge": 18,
+      "maxAge": 120,
+      "items": [],
+      "choices": [],
+      "scoring": {"type": "sum", "multiplier": 4},
+      "reviewNote": "仅为接入元数据。正式中文题目、许可、适用年龄和专业审核均须核对后才能启用。"
+    }
+  ]
+}

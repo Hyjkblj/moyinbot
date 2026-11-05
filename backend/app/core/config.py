@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     bot_bind_code_ttl_seconds: int = 900
     bot_request_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
     bot_request_clock_skew_seconds: int = Field(default=300, ge=30, le=600)
+    psychology_catalog_path: str = ""
+    psychology_encryption_key: str = ""
+    psychology_support_staff_ids: list[int] = Field(default_factory=list)
+    psychology_support_contacts: list[dict] = Field(default_factory=list)
+    psychology_retention_days: int = Field(default=30, ge=1, le=365)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True)
 

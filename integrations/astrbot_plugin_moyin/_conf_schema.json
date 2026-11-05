@@ -23,7 +23,11 @@
   "platform": {
     "description": "接入平台：个人微信 weixin_oc、QQ 官方 qq_official 或企业微信智能机器人 wecom_ai_bot；一次仅处理所选平台",
     "type": "string",
-    "options": ["weixin_oc", "qq_official", "wecom_ai_bot"],
+    "options": [
+      "weixin_oc",
+      "qq_official",
+      "wecom_ai_bot"
+    ],
     "default": "weixin_oc"
   },
   "max_memories": {
@@ -91,7 +95,10 @@
   "notification_transport": {
     "description": "通知发送通道：AstrBot 会话（个人微信/QQ）或官方企业微信 CLI（仅 wecom_ai_bot）",
     "type": "string",
-    "options": ["astrbot_session", "wecom_cli"],
+    "options": [
+      "astrbot_session",
+      "wecom_cli"
+    ],
     "default": "astrbot_session"
   },
   "wecom_cli_path": {
@@ -158,5 +165,25 @@
     "default": 3,
     "minimum": 0,
     "maximum": 100
+  },
+  "psychology_knowledge_enabled": {
+    "description": "启用经审核的心理知识检索（原生 AstrBot 知识库）",
+    "type": "bool",
+    "default": false
+  },
+  "psychology_pack_path": {
+    "description": "经过专业审核的知识卡 JSON 绝对路径；留空为随包草稿",
+    "type": "string",
+    "default": ""
+  },
+  "psychology_kb_name": {
+    "description": "心理知识独立原生知识库名称；不要加入普通自动知识库列表",
+    "type": "string",
+    "default": "moyin-psychology"
+  },
+  "psychology_embedding_provider_id": {
+    "description": "创建心理知识库使用的 AstrBot embedding provider ID",
+    "type": "string",
+    "default": ""
   }
 }

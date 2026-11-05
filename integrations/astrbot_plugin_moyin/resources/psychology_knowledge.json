@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "cards": [
+    {
+      "id": "study-stress",
+      "version": "1.0",
+      "title": "学习压力与自我照顾",
+      "topic": "stress",
+      "sourceUrl": "https://www.nhs.uk/mental-health/feelings-symptoms-behaviours/feelings-and-symptoms/stress/",
+      "sourceCheckedAt": "2026-11-05",
+      "audience": "adult_student",
+      "status": "draft",
+      "reviewer": "",
+      "reviewedAt": "",
+      "reviewExpiresAt": "",
+      "license": "Moyin 原创中文概述；参考 NHS 公开资料，非授权量表译文",
+      "content": "压力可能影响注意力、睡眠和身体感受，单凭这些表现无法判断疾病。先询问学生最困扰的事，区分可处理的任务与暂时不能控制的事。可邀请学生选择一个小步骤、安排短暂休息，并与可信任的人交流。如果困扰持续、加重或影响日常生活，建议寻求有资质的专业人员帮助。避免把拖欠作业解释为心理疾病或缺乏责任感。",
+      "sha256": "beb8ae5d68535e709646c544b672929064f8d14d491211a189e35b5d096a5e56"
+    },
+    {
+      "id": "small-steps",
+      "version": "1.0",
+      "title": "把难开始的任务拆成小步骤",
+      "topic": "tasks",
+      "sourceUrl": "https://www.nhs.uk/every-mind-matters/mental-wellbeing-tips/self-help-cbt-techniques/tackling-your-to-do-list/",
+      "sourceCheckedAt": "2026-11-05",
+      "audience": "adult_student",
+      "status": "draft",
+      "reviewer": "",
+      "reviewedAt": "",
+      "reviewExpiresAt": "",
+      "license": "Moyin 原创中文概述；参考 NHS 公开资料，非授权量表译文",
+      "content": "面对难以开始的任务，可先问清障碍是任务不明确、疲劳、担心失败还是资源不足，再共同选择具体可行的一步，例如只打开文档并列三个要点。允许从几分钟开始，完成后再决定是否继续。平衡必要任务、日常活动和能带来愉快体验的活动。根据学生反馈调整步骤，不用责备或羞辱来催促，也不要承诺某种方法一定有效。",
+      "sha256": "611fca14d07e7023596b922916cbce2acbe3239654d3e585550875fb15b93a1a"
+    },
+    {
+      "id": "comfortable-breathing",
+      "version": "1.0",
+      "title": "舒适的缓慢呼吸练习",
+      "topic": "breathing",
+      "sourceUrl": "https://www.nhs.uk/mental-health/self-help/guides-tools-and-activities/breathing-exercises-for-stress/",
+      "sourceCheckedAt": "2026-11-05",
+      "audience": "adult_student",
+      "status": "draft",
+      "reviewer": "",
+      "reviewedAt": "",
+      "reviewExpiresAt": "",
+      "license": "Moyin 原创中文概述；参考 NHS 公开资料，非授权量表译文",
+      "content": "在学生愿意时，可邀请其找一个舒适的位置，让呼吸温和、自然地放慢，不强迫深呼吸，不要求憋气。把注意力放在舒适的吸气和呼气上，可用轻缓计数帮助保持节奏。如出现头晕、不适或更紧张，应停止练习，恢复自然呼吸。呼吸练习只是一般放松建议，不能代替医疗评估；急性胸痛、严重呼吸困难等情况应及时联系当地医疗服务。",
+      "sha256": "461a987dc83f4b17b057b2811a170886d26e4d33c8ce33b21bf25d90c01bef48"
+    },
+    {
+      "id": "human-support",
+      "version": "1.0",
+      "title": "何时寻求人工支持",
+      "topic": "support",
+      "sourceUrl": "https://www.nhs.uk/mental-health/feelings-symptoms-behaviours/feelings-and-symptoms/stress/",
+      "sourceCheckedAt": "2026-11-05",
+      "audience": "adult_student",
+      "status": "draft",
+      "reviewer": "",
+      "reviewedAt": "",
+      "reviewExpiresAt": "",
+      "license": "Moyin 原创中文概述；参考 NHS 公开资料，非授权量表译文",
+      "content": "先倾听学生的自述，再询问希望得到哪种帮助。困扰持续、加重或影响学习生活时，可建议学生联系学校心理支持人员或有资质的医疗专业人员。由学生自行决定是否提交求助，以及是否分享自评结果。站内求助队列不保证即时响应；如当前有伤害自己或他人的立即危险，应联系所在地急救服务或身边可信任的人。机器人不能替代实时救援，不应声称已联系任何人。",
+      "sha256": "9dce8c6fe7471f49aba6f5f903452a5a8faea1374bbf2565927c8bf03058f015"
+    }
+  ]
+}

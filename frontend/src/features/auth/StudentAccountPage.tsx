@@ -10,11 +10,13 @@ export function StudentAccountPage({
   onLogout,
   onOpenFlow,
   onPasswordChanged,
+  onSupport,
 }: {
   identity: AuthIdentity;
   onLogout: () => void;
   onOpenFlow: (flowId: string) => Promise<void>;
   onPasswordChanged: () => void;
+  onSupport: () => void;
 }) {
   const [flows, setFlows] = useState<StudentFlowSummary[]>([]);
   const [notice, setNotice] = useState("");
@@ -47,6 +49,7 @@ export function StudentAccountPage({
           <p>个人账户</p>
           <h1>我的填写流程</h1>
           <span>这里展示所有包含你的已发布 OA 流程。</span>
+          <button type="button" onClick={onSupport}>心理支持与自评</button>
         </div>
         {notice ? <p className="role-auth-error">{notice}</p> : null}
         <div className="student-flow-list-heading">

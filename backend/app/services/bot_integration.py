@@ -55,7 +55,7 @@ def _safe_redirect_path(path: str, account_role: str, *, super_admin: bool = Fal
     # deliberately excluded rather than relying on proxy/browser normalization.
     if account_role == "student":
         valid = (
-            path in {"/student", "/student/change-password"}
+            path in {"/student", "/student/change-password", "/student/support"}
             or re.fullmatch(r"/student/flows/[A-Za-z0-9_-]+", path) is not None
         )
     else:
