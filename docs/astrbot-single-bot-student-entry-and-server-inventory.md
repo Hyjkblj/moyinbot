@@ -108,7 +108,7 @@ AstrBot 负责收发消息、命令解析、DeepSeek 对话、记忆表达和通
 - `weixin_oc` 私聊入口和平台实例校验；
 - `channel_id + weixin_user_id` 到 Moyin 学生账号的身份隔离；
 - HMAC v2 签名、防重放和连接池；
-- `/moyin login`、`flows`、`status`、`open`、`me`、`unbind` 等命令；
+- `/moyin flows`、`status`、`me`、`unbind` 等查询与身份命令；账号设置和 OA 填写统一由 Moyin 网页承接；
 - 管理员绑定码的一次性消费、过期、撤销和审计；
 - 学生级记忆、昵称、回复风格和短期动态表达；
 - 作业发布、截止、审核通过、审核退回通知的 Outbox；

@@ -41,10 +41,8 @@ def render_notification(event: dict[str, Any]) -> str:
     name = _text_value(payload, "flowName", "nodeName", "name") or "Moyin 作业"
     deadline = _text_value(payload, "deadlineAt", "deadline", "effectiveDeadline")
     link = _text_value(payload, "url", "h5Url", "loginUrl")
-    open_command = _text_value(payload, "openCommand")
     suffix = f"\n截止时间：{deadline}" if deadline else ""
     link_suffix = f"\n打开入口：{link}" if link else ""
-    command_suffix = f"\n可发送：{open_command}" if open_command else ""
     window = _text_value(payload, "window")
     reminder_suffix = {
         "1h": "还剩约 1 小时",
@@ -53,14 +51,14 @@ def render_notification(event: dict[str, Any]) -> str:
     # Keep names aligned with the durable event types emitted by Moyin. The
     # aliases are retained for older queued events and plugin compatibility.
     templates = {
-        "published": f"有新的作业：{name}。请打开 Moyin 查看并完成。{suffix}{link_suffix}{command_suffix}",
-        "deadline_reminder": f"提醒：{name}{reminder_suffix}，请尽快打开 Moyin 完成。{suffix}{link_suffix}{command_suffix}",
-        "deadline_overdue": f"我有点着急了：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}{command_suffix}",
-        "deadline": f"提醒：{name} 还没有完成。{suffix}{link_suffix}{command_suffix}",
-        "due_soon": f"提醒：{name} 即将截止，请尽快打开 Moyin 完成。{suffix}{link_suffix}{command_suffix}",
-        "overdue": f"提醒：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}{command_suffix}",
-        "review_rejected": f"{name} 的审核已退回，请打开 Moyin 查看原因并按要求修改。{link_suffix}{command_suffix}",
-        "review_approved": f"{name} 已审核通过。{link_suffix}{command_suffix}",
+        "published": f"有新的作业：{name}。请打开 Moyin 查看并完成。{suffix}{link_suffix}",
+        "deadline_reminder": f"提醒：{name}{reminder_suffix}，请尽快打开 Moyin 完成。{suffix}{link_suffix}",
+        "deadline_overdue": f"我有点着急了：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}",
+        "deadline": f"提醒：{name} 还没有完成。{suffix}{link_suffix}",
+        "due_soon": f"提醒：{name} 即将截止，请尽快打开 Moyin 完成。{suffix}{link_suffix}",
+        "overdue": f"提醒：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}",
+        "review_rejected": f"{name} 的审核已退回，请打开 Moyin 查看原因并按要求修改。{link_suffix}",
+        "review_approved": f"{name} 已审核通过。{link_suffix}",
     }
     return templates.get(event_type, f"Moyin 有一条新的业务通知：{name}。{link_suffix}")[:4000]
 

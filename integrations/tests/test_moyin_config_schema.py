@@ -30,7 +30,7 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
         assert config[key] == value
     assert config["max_memories"] == 24
     assert config["platform"] == "weixin_oc"
-    assert config["notification_worker_enabled"] is False
+    assert config["notification_worker_enabled"] is True
     assert config["notification_worker_id"] == "worker-1"
     assert config["notification_poll_seconds"] == 15
     assert config["notification_claim_limit"] == 20
@@ -44,7 +44,7 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
             await plugin.initialize()
             assert plugin.client.channel_id == existing["channel_id"]
             assert plugin.state.path.parent.is_dir()
-            assert plugin.notification_worker._task is None
+            assert plugin.notification_worker._task is not None
         finally:
             await plugin.terminate()
 
@@ -72,7 +72,7 @@ def test_qq_config_requires_instance_and_initializes_notification_route(tmp_path
         try:
             await plugin.initialize()
             assert plugin.notification_worker.adapter_id == "moyin-qq-01"
-            assert plugin.notification_worker._task is None
+            assert plugin.notification_worker._task is not None
         finally:
             await plugin.terminate()
 

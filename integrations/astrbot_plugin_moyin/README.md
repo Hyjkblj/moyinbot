@@ -1,8 +1,8 @@
 # astrbot_plugin_moyin
 
-个人微信 / QQ 官方机器人 / 企业微信智能机器人私聊入口：绑定 Moyin 账号、查询流程/进度、获取一次性 H5 登录链接，并在普通对话中提供学生级的最小记忆、短期动态表达和 Moyin 业务上下文。复杂表单、答题卡、普通文件、扫描件及其删除/排序/替换均继续在 Moyin H5 中完成。QQ 首轮只接 WebSocket 消息列表单聊（C2C），企业微信智能机器人入站使用 `wecom_ai_bot` 统一 Webhook，主动通知可选用独立 `wecom-cli`。
+个人微信 / QQ 官方机器人 / 企业微信智能机器人私聊入口：绑定 Moyin 账号、查询流程/进度，并在普通对话中提供学生级的自动记忆、个性化表达和 Moyin 业务上下文。复杂表单、答题卡、普通文件、扫描件及其删除/排序/替换均继续在 Moyin H5 中完成。QQ 首轮只接 WebSocket 消息列表单聊（C2C），企业微信智能机器人入站使用 `wecom_ai_bot` 统一 Webhook，主动通知可选用独立 `wecom-cli`。
 
-记忆只按 Moyin 返回的 `accountId` 分区保存；模型不能决定学生身份。短期情绪状态只改变表达方式（例如先安抚压力、回答更简洁），不改变权限、业务状态，也不是心理诊断。自然语言业务上下文只用于回答“我的作业/流程/进度”等问题，实际查询、登录和打开流程仍通过现有 `/moyin` 指令。正式提交必须在 Moyin H5 内完成，使用 Moyin 原生字段校验、附件校验、截止时间、幂等和审核逻辑；插件不提供微信内填写、上传或提交作业的命令。
+记忆只按 Moyin 返回的 `accountId` 分区保存；模型不能决定学生身份。正常私聊会自动整理可长期使用的记忆和个性化表达，学生无需发送开启、保存或删除命令；可用自然语言或语音转写询问“你记得我什么”查看。自然语言业务上下文只用于回答“我的作业/流程/进度”等问题，实际查询通过现有 `/moyin` 指令。正式填写和提交必须在 Moyin 网页完成，插件不提供聊天内修改初始密码、绑定手机号或打开 OA 的命令。
 
 ## 安装与配置
 
@@ -11,7 +11,7 @@
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。
 3. 在插件配置中填写 `moyin_base_url`（容器内 `http://backend:8000`）、同一 `bot_api_key` 和唯一 `channel_id`（例如 `weixin-main-01`、`qq-main-01` 或 `wecom-main-01`）。`platform` 默认为 `weixin_oc`；QQ 选 `qq_official` 并填写 `adapter_id`；企业微信智能机器人选 `wecom_ai_bot` 并填写 AstrBot 实例 `adapter_id`。企业微信智能机器人不需要真实企业 ID，`channel_id` 就是 Moyin 内部的稳定隔离标识。QQ 官方机器人的“加好友”和消息列表单聊权限以 QQ 开放平台企业主体资质为前置条件。一个插件配置只服务一个所选平台/实例，切换平台或机器人账号时使用新渠道 ID；微信普通私聊可留空 `adapter_id`，定时任务必须填写。
-4. 个人微信或 QQ 要启用 Outbox 通知投递时，将 `notification_worker_enabled` 设为 `true`；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。企业微信智能机器人使用官方 CLI 主动私聊时，配置 `notification_transport=wecom_cli` 和独立 CLI 凭据后再开启 Worker；未配置 CLI 时保持关闭。固定 CLI 只向当前会话列表中可重新核对的单聊发送，不使用群推送 Webhook。
+4. 通知 Worker 默认启用；可按部署规模设置唯一的 `notification_worker_id`、轮询间隔和批量大小。企业微信智能机器人使用官方 CLI 主动私聊时，还必须配置 `notification_transport=wecom_cli` 和独立 CLI 凭据，并完成学生会话配对；默认开启不会绕过收件人映射。固定 CLI 只向当前会话列表中可重新核对的单聊发送，不使用群推送 Webhook。
 5. 微信选择原生 `weixin_oc` 适配器并扫码登录；QQ 选择官方 WebSocket；企业微信选择 `wecom_ai_bot` 并启用统一 Webhook。Moyin H5 的公网 HTTPS 地址仍需正常配置。企业微信智能机器人群聊只提示转私聊，不执行 Moyin 业务命令。
 6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生单独发码。普通教师目前只能用该接口为自己生成教师绑定码，教师自助发码 UI 暂未提供。
 7. 超级管理员可在 Moyin Web 的“用户管理 → 普通用户注册白名单”选择班级，预览整班后生成并下载逐人绑定码。仅为已注册且姓名匹配的正常学生发码，跳过项会说明原因。请将每条码单独分发给对应学生。
@@ -35,21 +35,15 @@
 /moyin notifications on|off
 /moyin unbind confirm
 /moyin me
-/moyin login
 /moyin flows
 /moyin status
-/moyin open <流程ID>
-/moyin remember <内容>
-/moyin memory
-/moyin forget <序号>
-/moyin emotion
 ```
 
-也可以在消息中提到 `Moyin` 并直接询问“是什么机器人”“怎么绑定”“怎么查作业”等常见问题；插件会返回固定的使用说明。其他自然语言仍交给 AstrBot 的普通对话处理，账号和作业数据不会因为关键词自动查询。
+也可以在消息中提到 `Moyin` 并直接询问“是什么机器人”“怎么绑定”“怎么查作业”等常见问题；私聊中还可以直接说“你记得我什么”“查看我的个人记忆”，插件会返回当前账号的自动记忆，语音转写使用同一入口。其他自然语言仍交给 AstrBot 的普通对话处理，账号和作业数据不会因为模糊关键词自动查询。
 
-长期记忆、表达状态和主动联系偏好以 Moyin 后端的 `student_memory`、`student_affect_state`、`personality_events` 和 `notification_preferences` 为主库；JSON 文件只作为旧版本迁移期间的兼容缓存。插件通过签名 API 读取当前绑定学生的数据，解绑/换绑时清理派生缓存，不直接访问 Moyin SQLite。可选的 Persistent Memory 派生索引复用了固定版本的 LanceDB/BM25、时间衰减和访问强化实现，默认关闭，索引故障不会绕过主库权限。插件包含 Moyin Outbox 通知 Worker：开启 `notification_worker_enabled` 后，个人微信或 QQ 会领取发布、截止和审核事件，经当前 AstrBot 平台适配器发送后确认；企业微信智能机器人只有在配置独立 `wecom-cli` 发送器并完成学生配对后才启动该 Worker；消息推送 Webhook 仍不能定向学生。文件上传和正式提交由 Moyin H5 提供，不在插件内实现。
+长期记忆、表达状态和主动联系偏好以 Moyin 后端的 `student_memory`、`student_affect_state`、`personality_events` 和 `notification_preferences` 为主库；JSON 文件只作为旧版本迁移期间的兼容缓存。插件通过签名 API 读取当前绑定学生的数据，解绑/换绑时清理派生缓存，不直接访问 Moyin SQLite。可选的 Persistent Memory 派生索引复用了固定版本的 LanceDB/BM25、时间衰减和访问强化实现，默认关闭，索引故障不会绕过主库权限。插件的通知 Worker 默认启用；个人微信或 QQ 会领取发布、截止和审核事件，经当前 AstrBot 平台适配器发送后确认；企业微信智能机器人只有在配置独立 `wecom-cli` 发送器并完成学生配对后才能定向发送，消息推送 Webhook 仍不能定向学生。文件上传和正式提交由 Moyin H5 提供，不在插件内实现。
 
-`login` 用于免登进入网页、完成初始密码修改和手机号绑定。未完成安全设置时 Bot 业务接口会拒绝查询和操作，网页仍使用 Moyin 原有权限与安全补全逻辑。SSO 链接默认 5 分钟有效；打开链接只显示确认页，点击登录才通过 POST 消费一次性 Token 并设置会话 Cookie。POST 必须携带匹配公共地址的 Origin；对于会省略 Origin 的嵌入式浏览器，仅当 Fetch Metadata 同时声明这是同源文档导航时才允许提交，跨站或无法证明同源的请求会被拒绝。个人微信必须先向 Bot 发过消息，AstrBot 才能保存该用户的上下文令牌并支持后续回复。学生收到作业提醒后，使用 `/moyin open <流程ID>` 打开 H5，在网页中填写表单、完成答题卡、上传或管理附件并点击正式提交。
+学生收到作业提醒后，请直接在 Moyin 网页中进入流程，在网页中填写表单、完成答题卡、上传或管理附件并点击正式提交。账号初始密码和手机号由 Moyin 网页的现有注册/管理员流程处理，不再通过 Bot 提供入口。
 
 `unbind confirm` 解除当前聊天身份，撤销该账号尚未使用的绑定码和 SSO 链接；不会注销已经建立的普通浏览器会话。管理员可调用 `POST /api/bot/accounts/{student|teacher}/{id}/revoke` 撤销该账号全部 Bot 绑定。误绑后应由管理员重新发码。
 

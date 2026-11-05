@@ -28,7 +28,7 @@ AstrBot 是交互层，不应直接打开 Moyin SQLite，也不应自己判断�
 - `weixin_oc` 私聊入口和平台实例校验；
 - Moyin 账号绑定、解绑和身份查询；
 - HMAC v2 服务请求签名、防重放和连接池；
-- `/moyin login`、`flows`、`status`、`open` 等业务命令；
+- `/moyin flows`、`status` 等查询命令；账号设置和 OA 填写统一由 Moyin 网页承接；
 - 学生级记忆、动态表达模式和业务上下文注入；
 - 群聊隔离、敏感记忆拒绝、缓存按学生账号隔离；
 - 作业查询、提醒和 H5 入口跳转。

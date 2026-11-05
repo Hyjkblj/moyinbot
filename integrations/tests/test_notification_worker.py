@@ -61,7 +61,7 @@ def test_render_notification_matches_backend_deadline_event_names():
         }
     )
     assert "还剩约 1 小时" in text
-    assert "/moyin open flow-1" in text
+    assert "/moyin open flow-1" not in text
 
 
 @pytest.mark.asyncio
@@ -185,7 +185,7 @@ def test_overdue_notification_uses_mild_emotional_tone_without_changing_facts():
     assert "有点着急" in text
     assert "物理作业" in text
     assert "2026-11-03T23:59:00+00:00" in text
-    assert "/moyin open flow-2" in text
+    assert "/moyin open flow-2" not in text
 
 
 @pytest.mark.asyncio

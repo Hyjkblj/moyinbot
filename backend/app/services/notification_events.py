@@ -101,7 +101,6 @@ def enqueue_published_events(
                 "flowId": flow_id,
                 "flowVersionId": flow_version_id,
                 "flowName": flow_name,
-                "openCommand": f"/moyin open {flow_id}",
             },
             connection=connection,
         )
@@ -165,7 +164,6 @@ def enqueue_review_event(
             "submissionId": row["submission_id"],
             "attemptNo": int(row["attempt_no"]),
             "status": status,
-            "openCommand": f"/moyin open {row['flow_id']}",
         },
         connection=connection,
     )
@@ -243,7 +241,6 @@ def generate_deadline_events(now: datetime | None = None) -> int:
                     "nodeKey": row["node_key"],
                     "deadlineAt": deadline,
                     "window": window,
-                    "openCommand": f"/moyin open {row['flow_id']}",
                     "observedAt": now_iso,
                 },
                 connection=connection,

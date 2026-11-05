@@ -283,63 +283,37 @@ async def test_wecom_preflight_failure_keeps_worker_stopped(plugin):
 
 
 @pytest.mark.parametrize(
-    "flow_id",
+    "command",
     [
-        "",
-        "../admin",
-        "flow/id",
-        "flow?token=secret",
-        "flow#fragment",
-        "a" * 129,
-        "作业",
-        "flow extra",
+        "login",
+        "登录",
+        "open flow-A_1",
+        "remember 用三个要点回答",
+        "memory",
+        "forget 1",
+        "emotion",
+        "companion on",
     ],
 )
-def test_invalid_flow_id_is_rejected_before_any_api_call(plugin, flow_id):
-    replies = invoke(plugin, FakeEvent(f"/moyin open {flow_id}"))
+def test_removed_student_commands_do_not_access_account_apis(plugin, command):
+    replies = invoke(plugin, FakeEvent(f"/moyin {command}"))
 
-    assert "用法：/moyin open <流程ID>" in replies[0]
+    assert "该命令已取消" in replies[0]
+    assert "https://" not in replies[0]
     assert_no_api_calls(plugin.client)
 
 
-def test_open_uses_authorized_instance_id_for_student_page(plugin):
-    replies = invoke(plugin, FakeEvent("/moyin open flow-A_1"))
+def test_memory_is_viewed_by_natural_language_and_voice_transcript(plugin):
+    plugin.client.memories = AsyncMock(return_value=[
+        {"id": "m-1", "content": "用三个要点回答", "status": "active"},
+        {"id": "m-2", "content": "已删除的内容", "status": "deleted"},
+    ])
 
-    plugin.client.enter_flow.assert_awaited_once()
-    sender, flow_id = plugin.client.enter_flow.await_args.args
-    assert flow_id == "flow-A_1"
-    assert sender.user_id == "student-user"
-    plugin.client.sso_url.assert_awaited_once_with(
-        sender, "/student/flows/instance-001"
-    )
-    assert replies == ["请打开 Moyin 完成填写：\nhttps://moyin.test/one-time-login"]
+    replies = invoke_natural_language(plugin, FakeEvent("你记得我什么"))
 
-
-@pytest.mark.parametrize("command", ["login", "登录", "login /admin"])
-def test_login_always_opens_student_account_setup_page(plugin, command):
-    replies = invoke(plugin, FakeEvent(f"/moyin {command}"))
-
-    plugin.client.sso_url.assert_awaited_once()
-    sender, redirect_path = plugin.client.sso_url.await_args.args
-    assert sender.user_id == "student-user"
-    assert redirect_path == "/student"
-    assert "完成账号设置或查看作业" in replies[0]
-    assert "https://moyin.test/one-time-login" in replies[0]
-    plugin.client.enter_flow.assert_not_awaited()
-
-
-def test_student_memory_and_expression_commands_are_account_scoped(plugin):
-    replies = invoke(plugin, FakeEvent("/moyin remember 用三个要点回答"))
-    assert replies == ["已记住这条偏好。"]
-
-    replies = invoke(plugin, FakeEvent("/moyin memory"))
-    assert "1. 用三个要点回答" in replies[0]
-
-    replies = invoke(plugin, FakeEvent("/moyin forget 1"))
-    assert replies == ["已删除这条个人记忆。"]
-
-    replies = invoke(plugin, FakeEvent("/moyin emotion"))
-    assert "当前表达模式" in replies[0]
+    assert replies == ["我记得这些关于你的内容：\n1. 用三个要点回答"]
+    plugin.client.me.assert_awaited_once()
+    plugin.client.memories.assert_awaited_once()
 
 
 def test_normal_chat_response_hook_automatically_schedules_memory(plugin):
@@ -415,7 +389,7 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
 
     async def scenario():
         replies = []
-        for command in ("help", "bind ABCD1234", "me", "flows", "open flow-A_1"):
+        for command in ("help", "bind ABCD1234", "me", "flows"):
             raw = C2CMessage(api=None, event_id="qq-event", data={
                 "id": "qq-message",
                 "author": {"user_openid": "opaque-qq-openid"},
@@ -435,12 +409,11 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
         assert "绑定成功" in replies[1]
         assert "当前已绑定" in replies[2]
         assert "当前没有可访问" in replies[3]
-        assert "https://moyin.test/one-time-login" in replies[4]
 
     asyncio.run(scenario())
     sender = plugin.client.bind.await_args.args[0]
     assert sender.user_id == "opaque-qq-openid"
-    plugin.client.sso_url.assert_awaited_once_with(sender, "/student/flows/instance-001")
+    plugin.client.sso_url.assert_not_awaited()
 
 
 def test_wecom_ai_private_event_reaches_commands_with_userid_identity(plugin):

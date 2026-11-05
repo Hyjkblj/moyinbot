@@ -78,7 +78,7 @@
     "maximum": 120
   },
   "automatic_companion_enabled": {
-    "description": "已绑定学生正常私聊后自动整理个人记忆和互动风格；学生可用 /moyin companion off 暂停",
+    "description": "已绑定学生正常私聊后默认自动整理个人记忆和互动风格；无需学生发送开启命令。",
     "type": "bool",
     "default": true
   },
@@ -88,9 +88,9 @@
     "default": ""
   },
   "notification_worker_enabled": {
-    "description": "启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API",
+    "description": "默认启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API。企业微信官方 CLI 仍需先完成收件人配对",
     "type": "bool",
-    "default": false
+    "default": true
   },
   "notification_transport": {
     "description": "通知发送通道：AstrBot 会话（个人微信/QQ）或官方企业微信 CLI（仅 wecom_ai_bot）",

@@ -130,7 +130,7 @@ AstrBot 核心仓库声明 `AGPL-3.0-or-later`。如果后续修改核心、重�
 
 - 先通过 Moyin 绑定关系解析 `accountId`，模型不能自行猜测学生身份。
 - `@filter.on_llm_request` 按学生注入状态和按需业务快照。
-- `/moyin remember`、`/moyin memory`、`/moyin forget` 提供显式记忆的增删查。
+- 正常私聊自动整理个人记忆；学生通过“你记得我什么”等自然语言或语音转写查看有效记忆，学生端不提供手动增删命令。
 - `student_state.py` 根据关键词和近期变化维护 `stress`、`warmth` 以及 `steady/gentle/supportive/focused/encouraging` 等表达模式。
 - 作业和流程类问题只读取当前业务快照；复杂表单、答题卡、文件、扫描件和正式提交仍在 Moyin H5 完成。
 
