@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-import os
 import asyncio
 import json
-import time
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+from integrations.astrbot_plugin_moyin.notification_errors import (
+    NotificationDeliveryError,
+)
 from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings
 from integrations.astrbot_plugin_moyin.wecom_pairing import WecomPairingStore
 
@@ -115,6 +117,21 @@ class FakeCliSender(WecomCliSender):
         if args[:4] == ("message", "aibot", "send", "--json"):
             return {"ok": True}
         raise AssertionError(args)
+
+
+class FakeMoyinOperatorClient:
+    def __init__(self, name: str = "学生A"):
+        self.name = name
+
+    async def operator_student(self, account_id: int | str):
+        return {
+            "accountId": int(account_id),
+            "studentNo": "20260001",
+            "name": self.name,
+        }
+
+    async def close(self):
+        return None
 
 
 @pytest.mark.asyncio
@@ -239,8 +256,9 @@ async def test_cli_large_output_is_killed_and_bounded(tmp_path: Path, monkeypatc
     assert process.killed and process.waited
 
 
-@pytest.mark.asyncio
-async def test_pair_operator_preserves_selected_chat_when_list_reorders(tmp_path: Path, monkeypatch):
+def test_pair_operator_preserves_selected_chat_when_list_reorders(
+    tmp_path: Path, monkeypatch
+):
     from deploy import wecom_cli_pair as operator
 
     sender = FakeCliSender(pairing(tmp_path))
@@ -262,12 +280,38 @@ async def test_pair_operator_preserves_selected_chat_when_list_reorders(tmp_path
     monkeypatch.setattr(sender, "_run", run)
     monkeypatch.setattr(operator, "load_config", lambda _: {})
     monkeypatch.setattr(operator, "build_sender", lambda *_: sender)
+    monkeypatch.setattr(
+        operator,
+        "build_moyin_client",
+        lambda _config: FakeMoyinOperatorClient("未匹配学生"),
+    )
     monkeypatch.setattr(operator.sys.stdin, "isatty", lambda: True)
     answers = iter(["1", "yes"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     args = operator.parser().parse_args(["pair", "--account-id", "1"])
-    await operator.run(args)
+    asyncio.run(operator.run(args))
     sent = [call for call in sender.calls if call[:4] == ("message", "aibot", "send", "--json")]
+    assert json.loads(sent[0][4])["chat_id"] == "chat-a"
+
+
+def test_pair_operator_preselects_unique_exact_name(tmp_path: Path, monkeypatch):
+    from deploy import wecom_cli_pair as operator
+
+    sender = FakeCliSender(pairing(tmp_path))
+    monkeypatch.setattr(operator, "load_config", lambda _: {})
+    monkeypatch.setattr(operator, "build_sender", lambda *_: sender)
+    monkeypatch.setattr(
+        operator,
+        "build_moyin_client",
+        lambda _config: FakeMoyinOperatorClient("学生A"),
+    )
+    args = operator.parser().parse_args(["pair", "--account-id", "1", "--yes"])
+    asyncio.run(operator.run(args))
+    sent = [
+        call
+        for call in sender.calls
+        if call[:4] == ("message", "aibot", "send", "--json")
+    ]
     assert json.loads(sent[0][4])["chat_id"] == "chat-a"
 
 

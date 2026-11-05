@@ -345,6 +345,17 @@ class MoyinClient:
             channel_id=self.channel_id,
         )
 
+    async def operator_student(self, account_id: int | str) -> dict[str, Any]:
+        """Return the minimal student display data for the CLI operator."""
+        payload = await self._request(
+            "GET",
+            f"/api/bot/operator/students/{int(account_id)}",
+            self.notification_sender(),
+        )
+        if not isinstance(payload, dict):
+            raise MoyinApiError("Moyin 返回的学生信息格式无效")
+        return payload
+
     async def claim_notifications(self, limit: int = 20) -> list[dict[str, Any]]:
         """Claim a batch of pending notifications for this Bot channel."""
         bounded = max(1, min(int(limit), 100))

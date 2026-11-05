@@ -83,6 +83,41 @@ def _request(
     return client.request(method, path, content=body, headers=headers)
 
 
+def _worker_request(
+    client: TestClient,
+    method: str,
+    path: str,
+    *,
+    payload: object = None,
+    channel_id: str = "wecom-main-01",
+    user_id: str = "worker:test",
+):
+    body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    timestamp = str(int(time.time()))
+    nonce = secrets.token_urlsafe(24)
+    headers = {
+        "X-WeCom-Corp-Id": channel_id,
+        "X-WeCom-User-Id": user_id,
+        "X-WeCom-Platform": "wecom_ai_bot",
+        "X-Moyin-Bot-Timestamp": timestamp,
+        "X-Moyin-Bot-Nonce": nonce,
+        "X-Moyin-Bot-Signature": create_bot_signature(
+            method,
+            path,
+            body,
+            channel_id,
+            user_id,
+            "wecom_ai_bot",
+            timestamp,
+            nonce,
+            TEST_BOT_KEY,
+        ),
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    return client.request(method, path, content=body, headers=headers)
+
+
 def _login(client: TestClient, *, ordinary: bool = False) -> None:
     response = client.post(
         "/api/auth/teacher/login",
@@ -122,6 +157,25 @@ def _sso_url(client: TestClient, path: str = "/student") -> str:
 def _private_response(response) -> None:
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_worker_can_read_minimal_student_display_data(bot_client: TestClient) -> None:
+    response = _worker_request(bot_client, "GET", "/api/bot/operator/students/1")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "accountId": 1,
+        "studentNo": "20260001",
+        "name": "学生",
+    }
+    assert "phone" not in response.json()
+
+    denied = _worker_request(
+        bot_client,
+        "GET",
+        "/api/bot/operator/students/1",
+        user_id="wecom-user-1",
+    )
+    assert denied.status_code == 403
 
 
 def _consume_sso(client: TestClient, url: str):

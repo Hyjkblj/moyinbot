@@ -13,17 +13,19 @@ import argparse
 import asyncio
 import json
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
-
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError  # noqa: E402
-from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings  # noqa: E402
-from integrations.astrbot_plugin_moyin.wecom_pairing import WecomPairingStore  # noqa: E402
-
+from integrations.astrbot_plugin_moyin.client import MoyinApiError, MoyinClient
+from integrations.astrbot_plugin_moyin.notification_errors import (
+    NotificationDeliveryError,
+)
+from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings
+from integrations.astrbot_plugin_moyin.wecom_pairing import WecomPairingStore
 
 DEFAULT_CONFIG = (
     Path("/AstrBot/data/config/astrbot_plugin_moyin_config.json")
@@ -69,6 +71,33 @@ def build_sender(config: dict[str, Any], config_path: Path) -> WecomCliSender:
     return WecomCliSender(settings, pairings)
 
 
+def build_moyin_client(config: dict[str, Any]) -> MoyinClient:
+    try:
+        return MoyinClient(config)
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"无法读取 Moyin 学生信息：{exc}") from None
+
+
+def normalize_display_name(value: object) -> str:
+    """Normalize names conservatively for candidate matching only."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    return " ".join(text.replace("\u3000", " ").split()).casefold()
+
+
+def matching_single_sessions(
+    sessions: list[dict[str, str]], student_name: str
+) -> list[dict[str, str]]:
+    expected = normalize_display_name(student_name)
+    if not expected:
+        return []
+    return [
+        item
+        for item in sessions
+        if item.get("chat_type") == "single"
+        and normalize_display_name(item.get("chat_name", "")) == expected
+    ]
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="配对企业微信智能机器人主动通知单聊")
     result.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
@@ -80,7 +109,14 @@ def parser() -> argparse.ArgumentParser:
     pair = sub.add_parser("pair", help="向指定当前单聊发送一次性配对码")
     pair.add_argument("--account-id", required=True, help="Moyin student_accounts.id")
     pair.add_argument("--chat-id", help="当前 sessions list 中的单聊 chat_id")
-    pair.add_argument("--yes", action="store_true", help="确认向 --chat-id 指定的会话发送配对消息")
+    pair.add_argument(
+        "--allow-name-mismatch",
+        action="store_true",
+        help="允许姓名未匹配时继续；仍需 --yes 或交互确认",
+    )
+    pair.add_argument(
+        "--yes", action="store_true", help="确认向选定的单聊发送配对消息"
+    )
 
     revoke = sub.add_parser("revoke", help="撤销本地通知配对，不发消息")
     group = revoke.add_mutually_exclusive_group(required=True)
@@ -109,6 +145,91 @@ def print_sessions(sessions: list[dict[str, str]]) -> None:
         print(f"已隐藏群聊 {groups} 个；群聊不能用于学生主动通知。")
 
 
+def print_student_match(
+    student: dict[str, Any], session: dict[str, str], *, matched: bool
+) -> None:
+    student_name = str(student.get("name") or "未命名")
+    chat_name = str(session.get("chat_name") or "未命名")
+    print(f"Moyin 学生：{student.get('studentNo', '未知')} / {student_name}")
+    print(f"企业微信单聊：{chat_name}")
+    if matched:
+        print("姓名校对：唯一精确匹配")
+    else:
+        print("姓名校对：未匹配，请管理员确认这确实是目标学生")
+
+
+async def select_pair_session(
+    *,
+    sender: WecomCliSender,
+    student: dict[str, Any],
+    chat_id: str | None,
+    allow_name_mismatch: bool,
+    confirmed: bool,
+) -> str | None:
+    """Select a single chat while retaining an explicit administrator check."""
+    sessions = await sender.list_sessions()
+    singles = [item for item in sessions if item["chat_type"] == "single"]
+    if not singles:
+        print_sessions(sessions)
+        return None
+
+    if chat_id:
+        selected = next((item for item in singles if item["chat_id"] == chat_id), None)
+        if selected is None:
+            sender._single(sessions, chat_id)
+            return None
+        matched = bool(matching_single_sessions([selected], str(student.get("name", ""))))
+        print_student_match(student, selected, matched=matched)
+        if not matched and not allow_name_mismatch:
+            raise SystemExit(
+                "姓名未匹配；如确认是昵称或备注，请追加 --allow-name-mismatch。"
+            )
+        if confirmed:
+            return selected["chat_id"]
+        if not sys.stdin.isatty():
+            raise SystemExit("配对会向真实企业微信单聊发消息；确认后追加 --yes")
+        if input("确认向此单聊发送配对消息？输入 yes：").strip() != "yes":
+            raise SystemExit("已取消，未发送消息")
+        return selected["chat_id"]
+
+    matches = matching_single_sessions(singles, str(student.get("name", "")))
+    if len(matches) == 1:
+        selected = matches[0]
+        print_student_match(student, selected, matched=True)
+        if confirmed:
+            return selected["chat_id"]
+        if not sys.stdin.isatty():
+            raise SystemExit("姓名匹配到唯一单聊；确认后追加 --yes")
+        if input("确认向此单聊发送配对消息？输入 yes：").strip() != "yes":
+            raise SystemExit("已取消，未发送消息")
+        return selected["chat_id"]
+
+    if len(matches) > 1:
+        print("姓名匹配到多个企业微信单聊，不能自动选择。")
+    else:
+        print("没有找到姓名完全匹配的企业微信单聊，请管理员手动选择。")
+    print_sessions(sessions)
+    if confirmed or not sys.stdin.isatty():
+        raise SystemExit(
+            "存在多个或没有姓名匹配候选；请使用交互终端选择，或显式提供 --chat-id。"
+        )
+    try:
+        index = int(input("选择上面本次列表的单聊序号："))
+    except (ValueError, EOFError):
+        raise SystemExit("无效选择，未发送消息") from None
+    if not 1 <= index <= len(singles):
+        raise SystemExit("序号超出本次单聊列表，未发送消息")
+    selected = singles[index - 1]
+    print_student_match(
+        student,
+        selected,
+        matched=bool(matching_single_sessions([selected], str(student.get("name", "")))),
+    )
+    if input("确认向此单聊发送配对消息？输入 yes：").strip() != "yes":
+        raise SystemExit("已取消，未发送消息")
+    return selected["chat_id"]
+
+
 async def run(args: argparse.Namespace) -> None:
     config = load_config(args.config)
     sender = build_sender(config, args.config)
@@ -127,30 +248,23 @@ async def run(args: argparse.Namespace) -> None:
         print("REVOKED：已撤销本地通知配对。")
         return
     if args.command == "pair":
-        sessions = await sender.list_sessions()
-        singles = [item for item in sessions if item["chat_type"] == "single"]
-        if args.chat_id:
-            chat_id = args.chat_id
-            sender._single(sessions, chat_id)
-            if not args.yes:
-                raise SystemExit("配对会向真实企业微信单聊发消息；确认后追加 --yes")
-        else:
-            print_sessions(sessions)
-            if not singles:
-                return
-            if args.yes or not sys.stdin.isatty():
-                raise SystemExit("请使用交互终端选择当前列表并确认，或明确提供 --chat-id 和 --yes")
+        moyin = build_moyin_client(config)
+        try:
             try:
-                index = int(input("选择上面本次列表的单聊序号："))
-            except (ValueError, EOFError):
-                raise SystemExit("无效选择，未发送消息") from None
-            if not 1 <= index <= len(singles):
-                raise SystemExit("序号超出本次单聊列表，未发送消息")
-            selected = singles[index - 1]
-            chat_id = selected["chat_id"]
-            print(f"目标：{selected.get('chat_name', '未命名')}；学生内部账号：{args.account_id}")
-            if input("确认向此单聊发送配对码？输入 yes：").strip() != "yes":
-                raise SystemExit("已取消，未发送消息")
+                student = await moyin.operator_student(args.account_id)
+            except MoyinApiError as exc:
+                raise SystemExit(f"无法读取 Moyin 学生信息：{exc}") from None
+        finally:
+            await moyin.close()
+        chat_id = await select_pair_session(
+            sender=sender,
+            student=student,
+            chat_id=args.chat_id,
+            allow_name_mismatch=args.allow_name_mismatch,
+            confirmed=args.yes,
+        )
+        if chat_id is None:
+            return
         await sender.start_pairing(chat_id, args.account_id)
         print("PAIRING_SENT：配对消息已发送。学生完成 Moyin 绑定后，请在同一私聊发送 /moyin notify <配对码>。")
         return

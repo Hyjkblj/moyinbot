@@ -84,6 +84,8 @@ docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_p
 docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_pair.py sessions
 ```
 
+`pair` 会用当前通知 Worker 的签名身份从 Moyin 读取指定学生的学号和姓名，再与企业微信当前可见的单聊名称做保守的精确匹配。匹配只用于生成候选，不把企业微信昵称当作身份凭证：唯一匹配时会预选该单聊但仍要求管理员确认；没有匹配或存在同名时必须手动选择并确认。最终保存和发送的仍是当前会话的 `chat_id`，发送前还会重新校验它仍是唯一单聊。企业微信名称可以是昵称或备注；非交互地显式指定名称不匹配的 `--chat-id --yes` 时，必须追加 `--allow-name-mismatch`。
+
 使用 Moyin 数据库中的学生内部 `student_accounts.id` 发起配对。下面的 `12` 仅为内部账号示例，不能填学号。工具在同一次交互中查询、展示单聊、选择序号并确认名称和账号，避免跨命令复用会话序号时因排序变化发错人；发送前再核对当次列表。不要按姓名自动猜测账号，也不要把企微 `from.userid` 当作 CLI 的 `chat_id`：
 
 可按学生真实学号只读查询内部账号和已有企微绑定。修改下面 `student_no` 和 `channel_id` 为当前配置值；输出的 `account_id` 用于配对，`user_id` 用于测试/撤销，不是 CLI `chat_id`：
@@ -112,6 +114,17 @@ PY
 ```bash
 docker exec -it moyin-integration-astrbot-1 \
   python /opt/moyin/app/deploy/wecom_cli_pair.py pair --account-id 12
+```
+
+也可以直接指定当前会话 ID。非交互指定的会话姓名匹配失败时，管理员必须显式允许名称差异：
+
+```bash
+docker exec -it moyin-integration-astrbot-1 \
+  python /opt/moyin/app/deploy/wecom_cli_pair.py pair \
+  --account-id 12 \
+  --chat-id '<sessions 中的单聊 chat_id>' \
+  --allow-name-mismatch \
+  --yes
 ```
 
 配对消息发出后，学生先完成 `/moyin bind <绑定码>`，再在同一个企业微信私聊中发送（两种码用途不同）：

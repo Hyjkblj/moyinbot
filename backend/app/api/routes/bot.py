@@ -732,6 +732,39 @@ def _worker_identity(service: dict[str, str]) -> tuple[str, str]:
     return channel_id, worker_id
 
 
+@router.get("/operator/students/{account_id}")
+def bot_operator_student(
+    account_id: int,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    """Return the minimal student display data needed by the CLI operator.
+
+    The operator uses this endpoint only to compare a Moyin student's real
+    name with the display name of a currently visible WeCom single chat.  It
+    is restricted to the signed notification-worker namespace and deliberately
+    excludes phone numbers, passwords, binding codes, and binding details.
+    """
+    _worker_identity(service)
+    if service.get("platform") != "wecom_ai_bot":
+        raise HTTPException(status_code=403, detail="仅企业微信机器人可以查询 CLI 学生信息")
+    with get_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT id, student_no, name
+            FROM student_accounts
+            WHERE id = ? AND status = 'active' AND account_kind = 'normal'
+            """,
+            (account_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="学生账号不存在或已停用")
+    return {
+        "accountId": int(row["id"]),
+        "studentNo": str(row["student_no"]),
+        "name": str(row["name"]),
+    }
+
+
 @router.post("/personality-events")
 def record_personality_event(
     payload: PersonalityEventRequest,

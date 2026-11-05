@@ -16,7 +16,7 @@
 6. 超级管理员以已完成安全设置的 Moyin 教师会话调用 `POST /api/bot/bind-codes` 为学生单独发码。普通教师目前只能用该接口为自己生成教师绑定码，教师自助发码 UI 暂未提供。
 7. 超级管理员可在 Moyin Web 的“用户管理 → 普通用户注册白名单”选择班级，预览整班后生成并下载逐人绑定码。仅为已注册且姓名匹配的正常学生发码，跳过项会说明原因。请将每条码单独分发给对应学生。
 8. 学生在私聊发送 `/moyin bind <绑定码>`。新码未使用前长期有效，成功绑定一次后失效；重发会使该账号旧的未使用码失效，旧版本短期码仍按原时间到期。原码仅生成时展示，关闭页面后无法恢复。代码不会在群聊返回作业、身份或登录链接。
-9. 管理员运行 `deploy/wecom_cli_pair.py` 从当前 CLI 单聊中选择学生会话并发送一次性配对码；学生完成 Moyin 绑定后，在同一私聊发送 `/moyin notify <配对码>`。配对码十分钟有效且只能使用一次。会话消失、不是单聊或 CLI 限流时，Outbox 按现有退避和死信策略处理。完整的官方 CLI 安装、授权、挂载和验收步骤见 [企业微信主动私聊通知指南](../../docs/wecom-cli-notifications.md)。
+9. 管理员运行 `deploy/wecom_cli_pair.py` 时，工具会从 Moyin 读取学生姓名并与当前 CLI 单聊名称做精确候选匹配；唯一匹配只会预选，仍需管理员确认，同名或未匹配时必须手动选择并确认。非交互指定的会话名称不一致但确认是昵称或备注时，才追加 `--allow-name-mismatch`。配对消息仍使用一次性配对码；学生完成 Moyin 绑定后，在同一私聊发送 `/moyin notify <配对码>`。配对码十分钟有效且只能使用一次。会话消失、不是单聊或 CLI 限流时，Outbox 按现有退避和死信策略处理。完整的官方 CLI 安装、授权、挂载和验收步骤见 [企业微信主动私聊通知指南](../../docs/wecom-cli-notifications.md)。
 
 如启用 `persistent_memory_enabled`，先在 AstrBot 使用的 Python 环境安装 `integrations/astrbot_plugin_moyin/requirements-persistent-memory.txt`，并把 `persistent_memory_db_path` 指向独立的 D 盘目录。该索引只保存已确认记忆的派生向量和不可信文本，不能替代 Moyin 主库或绕过签名 API。
 
