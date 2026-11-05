@@ -557,6 +557,7 @@ def initialize_database() -> None:
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
         _apply_student_companion_migration(connection)
+        _apply_student_progress_risk_migration(connection)
         bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
         if 'binding_id' not in bot_sso_columns:
             connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
@@ -718,6 +719,96 @@ def _apply_student_companion_migration(connection: sqlite3.Connection) -> None:
             PRIMARY KEY(account_id, channel)
         );
         """
+    )
+    connection.execute(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        (migration_id, datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
+
+
+def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:
+    """Persist explainable progress snapshots and reviewable risk bands."""
+    migration_id = "20261105_student_progress_risk"
+    if connection.execute(
+        "SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)
+    ).fetchone():
+        return
+
+    connection.execute("BEGIN IMMEDIATE")
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS student_progress_snapshots (
+            id TEXT PRIMARY KEY,
+            snapshot_key TEXT NOT NULL UNIQUE,
+            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+            flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
+            flow_version_id TEXT NOT NULL REFERENCES flow_versions(id) ON DELETE CASCADE,
+            as_of TEXT NOT NULL,
+            completed_required INTEGER NOT NULL CHECK(completed_required >= 0),
+            total_required INTEGER NOT NULL CHECK(total_required >= 0),
+            remaining_required INTEGER NOT NULL CHECK(remaining_required >= 0),
+            pace_7d REAL NOT NULL DEFAULT 0 CHECK(pace_7d >= 0),
+            pace_30d REAL NOT NULL DEFAULT 0 CHECK(pace_30d >= 0),
+            median_submit_hours REAL,
+            overdue_hours REAL NOT NULL DEFAULT 0 CHECK(overdue_hours >= 0),
+            rejection_rate REAL NOT NULL DEFAULT 0 CHECK(rejection_rate >= 0 AND rejection_rate <= 1),
+            last_active_at TEXT,
+            predicted_finish_at TEXT,
+            completion_probability REAL CHECK(completion_probability IS NULL OR (completion_probability >= 0 AND completion_probability <= 1)),
+            confidence_interval_json TEXT NOT NULL DEFAULT '{}',
+            model_version TEXT NOT NULL DEFAULT 'rules-v1',
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_student_progress_account_as_of
+            ON student_progress_snapshots(account_id, as_of DESC);
+        CREATE INDEX IF NOT EXISTS idx_student_progress_instance_as_of
+            ON student_progress_snapshots(flow_instance_id, as_of DESC);
+
+        CREATE TABLE IF NOT EXISTS student_risk_assessments (
+            id TEXT PRIMARY KEY,
+            assessment_key TEXT NOT NULL UNIQUE,
+            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+            scope_owner_id INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
+            as_of TEXT NOT NULL,
+            score REAL NOT NULL CHECK(score >= 0 AND score <= 1),
+            band TEXT NOT NULL CHECK(band IN ('insufficient', 'low', 'medium', 'high')),
+            factors_json TEXT NOT NULL DEFAULT '{}',
+            evidence_count INTEGER NOT NULL DEFAULT 0 CHECK(evidence_count >= 0),
+            confidence REAL NOT NULL DEFAULT 0 CHECK(confidence >= 0 AND confidence <= 1),
+            reviewer_teacher_id INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
+            review_status TEXT NOT NULL DEFAULT 'pending' CHECK(review_status IN ('pending', 'confirmed', 'dismissed')),
+            review_note TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT,
+            expires_at TEXT,
+            consent_scope TEXT NOT NULL DEFAULT 'learning_support',
+            source_model_version TEXT NOT NULL DEFAULT 'rules-v1',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_student_risk_account_as_of
+            ON student_risk_assessments(account_id, as_of DESC);
+        CREATE INDEX IF NOT EXISTS idx_student_risk_band_review
+            ON student_risk_assessments(band, review_status, as_of DESC);
+        CREATE INDEX IF NOT EXISTS idx_flow_instances_student_version_active
+            ON flow_instances(student_account_id, flow_version_id, last_active_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_node_instances_flow_status
+            ON node_instances(flow_instance_id, status);
+        CREATE INDEX IF NOT EXISTS idx_node_submissions_node_attempt_time
+            ON node_submissions(node_instance_id, attempt_no, submitted_at, status);
+        """
+    )
+    risk_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(student_risk_assessments)").fetchall()
+    }
+    if "scope_owner_id" not in risk_columns:
+        connection.execute(
+            "ALTER TABLE student_risk_assessments ADD COLUMN scope_owner_id INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL"
+        )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_risk_scope_owner ON student_risk_assessments(scope_owner_id, as_of DESC)"
     )
     connection.execute(
         "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",

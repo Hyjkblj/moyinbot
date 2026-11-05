@@ -12,6 +12,8 @@ from app.services.security import utc_now_iso
 ORDER = ['flow_import_events', 'flow_imports', 'audit_manual_feedback_context',
          'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
+         'student_risk_assessments', 'student_progress_snapshots',
+         'notification_preferences', 'personality_events', 'student_affect_state', 'student_memory',
          'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
          'flow_versions',
@@ -55,6 +57,12 @@ def scope(db, kind, account_id):
     children('flow_versions', 'flow_id', 'flows')
     children('flow_instances', 'flow_version_id', 'flow_versions')
     children('flow_instances', 'student_account_id', 'student_accounts')
+    children('student_risk_assessments', 'account_id', 'student_accounts')
+    children('student_progress_snapshots', 'account_id', 'student_accounts')
+    children('notification_preferences', 'account_id', 'student_accounts')
+    children('personality_events', 'account_id', 'student_accounts')
+    children('student_affect_state', 'account_id', 'student_accounts')
+    children('student_memory', 'account_id', 'student_accounts')
     children('flow_preview_sessions', 'flow_instance_id', 'flow_instances')
     children('node_instances', 'flow_instance_id', 'flow_instances')
     children('node_submissions', 'node_instance_id', 'node_instances')

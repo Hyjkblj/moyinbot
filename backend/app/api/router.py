@@ -2,27 +2,27 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     ai,
-    user_admin,
-    model_connections,
-    manual_reviews,
     auth,
-    sms_auth,
+    bot,
     database_admin,
+    export_jobs,
+    flow_imports,
     flow_roster,
     health,
+    manual_reviews,
+    model_connections,
+    sms_auth,
     student_flows,
+    student_risk,
     submissions,
     teacher_invitations,
     templates,
+    user_admin,
     workflow_admin,
+    workflow_blueprints,
     workflow_groups,
     workflows,
-    workflow_blueprints,
-    bot,
 )
-
-from app.api.routes import export_jobs
-from app.api.routes import flow_imports
 
 api_router = APIRouter()
 api_router.include_router(flow_imports.router, prefix="/flow-imports", tags=["flow-imports"])
@@ -51,6 +51,7 @@ api_router.include_router(
 api_router.include_router(flow_roster.router, prefix="/workflows", tags=["flow-roster"])
 api_router.include_router(student_flows.router, prefix="/student", tags=["student-flows"])
 api_router.include_router(workflow_admin.router, prefix="/workflow-admin", tags=["workflow-admin"])
+api_router.include_router(student_risk.router, prefix="/workflow-admin", tags=["student-risk"])
 
 api_router.include_router(workflow_blueprints.router, prefix="/workflow-templates", tags=["workflow-templates"])
 

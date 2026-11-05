@@ -47,6 +47,7 @@ from app.repositories.student_companion import (
     update_memory,
     upsert_notification_preferences,
 )
+from app.repositories.student_progress import list_student_progress
 from app.services.bot_class_codes import (
     ClassBindCodeError,
     issue_class_bind_codes,
@@ -373,6 +374,20 @@ def bot_student_instances(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> list[dict[str, object]]:
     return list_student_instances(_student_id(identity))
+
+
+@router.get("/student/progress")
+def bot_student_progress(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    """Return the signed-in student's explainable workflow progress.
+
+    Risk bands and internal factors stay on the teacher review API; the bot
+    receives only facts needed to explain the next learning step.
+    """
+    result = list_student_progress(_student_id(identity))
+    result.pop("risk", None)
+    return result
 
 
 @router.get("/student/memories")
