@@ -337,6 +337,8 @@ Persistent Memory 的固定源码和 MIT LICENSE 已随 Moyin 插件放在 `inte
 
 本地验收：后端相关测试共 91 项、AstrBot 插件相关测试 59 项通过；包含三个平台的签名 ASGI 调用、503 名学生分页、冻结/升级/撤权/删除、批处理恢复及离线导出/评估。目标变更文件 Ruff 通过。通过统一开发入口启动后，`127.0.0.1:9000/api/health` 与前端 `127.0.0.1:6173` 均返回 200；学生与教师接口未登录返回 401。本机 Bot 服务密钥未配置时 Bot 入口返回 503，真实平台送达和生产规模压测未在本阶段执行。
 
+截至 2026-11-07，当前实现已按业务下线决定移除 `student_risk_assessments`、`student_progress_refresh_state`、教师风险接口和后台风险刷新调度。`student_progress_snapshots` 仍作为可选进度快照读取与导出数据保留；Bot 和学生进度接口只读取 OA 实时事实或已有快照，不再生成风险评分或人工复核记录。下方关于风险表、风险接口和后台风险扫描的内容属于历史方案记录。
+
 ## P1 二阶段已落地内容（历史记录，以上述第三阶段为准）
 
 本轮已把第一版“进度事实 + 可解释流程风险 + 人工复核”接入 Moyin，仍保持第三方插件只做派生检索或设计复用：
@@ -451,8 +453,8 @@ Moyin 侧至少需要提供以下受权限保护的能力：
 | 长期记忆 | `GET/POST/DELETE /api/bot/student/memories` | 学生本人；系统按 `accountId` 过滤 |
 | 进度快照 | `GET /api/bot/student/progress` | 学生本人；教师按授权范围 |
 | 网页进度事实 | `GET /api/student/progress-summary` | 当前学生会话；不返回风险 |
-| 风险评估 | `GET /api/workflow-admin/student-risk` | 授权教师/管理员；默认不向学生展示内部评分 |
-| 人工复核 | `PUT /api/workflow-admin/student-risk/{id}/review` | 当前仍有权限的教师/管理员 |
+| 风险评估 | 已下线 | 当前不生成风险评分 |
+| 人工复核 | 已下线 | 当前不保留风险复核状态 |
 | 通知偏好 | `GET/PUT /api/bot/student/notification-preferences` | 学生本人 |
 | 通知投递 | `claim/ack/fail` | 独立 `worker:<id>` 身份 |
 
@@ -477,7 +479,7 @@ Moyin 侧至少需要提供以下受权限保护的能力：
 
 - 只选一套记忆方案，先实现学生 scope、来源、纠错、删除和检索日志。
 - 已增加 `student_progress_snapshots`，输出规则基线和证据；模型训练仍放到 P2。
-- 已增加 `student_risk_assessments`、教师复核 API 和 Bot 学生进度 API；默认只给支持性行动建议。
+- 风险评估表、教师复核 API 和后台刷新已按业务决定下线；Bot 学生进度 API 继续提供 OA 当前事实。
 - 已覆盖进度快照幂等、教师范围和复核权限；记忆召回、换绑、跨平台和多副本测试仍需继续扩展。
 
 ### P2：预测和个性化节奏（4–8 周）

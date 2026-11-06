@@ -49,15 +49,6 @@ def migrate_progress_cache(connection: sqlite3.Connection) -> None:
     connection.execute("""CREATE INDEX idx_student_progress_version_model
         ON student_progress_snapshots(account_id, flow_version_id, model_version, as_of DESC)""")
     connection.execute(
-        "ALTER TABLE student_risk_assessments ADD COLUMN source_refs_json TEXT NOT NULL DEFAULT '[]'"
-    )
-    connection.execute("""CREATE INDEX IF NOT EXISTS idx_student_risk_scope_model_account_time
-        ON student_risk_assessments(scope_owner_id, source_model_version, account_id, as_of DESC)""")
-    connection.execute("""CREATE TABLE student_progress_refresh_state (
-        id INTEGER PRIMARY KEY CHECK(id = 1), after_account_id INTEGER NOT NULL DEFAULT 0,
-        completed_at TEXT, updated_at TEXT NOT NULL
-    )""")
-    connection.execute(
         "INSERT INTO schema_migrations(id, applied_at) VALUES (?, ?)",
         (migration_id, datetime.now(UTC).isoformat()),
     )

@@ -13,7 +13,6 @@ from app.api.routes import (
     model_connections,
     sms_auth,
     student_flows,
-    student_risk,
     submissions,
     teacher_invitations,
     templates,
@@ -51,7 +50,6 @@ api_router.include_router(
 api_router.include_router(flow_roster.router, prefix="/workflows", tags=["flow-roster"])
 api_router.include_router(student_flows.router, prefix="/student", tags=["student-flows"])
 api_router.include_router(workflow_admin.router, prefix="/workflow-admin", tags=["workflow-admin"])
-api_router.include_router(student_risk.router, prefix="/workflow-admin", tags=["student-risk"])
 
 api_router.include_router(workflow_blueprints.router, prefix="/workflow-templates", tags=["workflow-templates"])
 

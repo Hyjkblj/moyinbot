@@ -10,7 +10,6 @@ from app.core.database import initialize_database
 from app.services.audit_job_worker import start_audit_worker_pool, stop_audit_worker_pool
 from app.services.export_job_worker import run_export_worker
 from app.services.notification_events import run_notification_scheduler
-from app.services.student_progress import run_progress_scheduler
 
 
 @asynccontextmanager
@@ -24,8 +23,6 @@ async def lifespan(_: FastAPI):
     export_task = asyncio.create_task(run_export_worker(export_stop))
     notification_stop = asyncio.Event()
     notification_task = asyncio.create_task(run_notification_scheduler(notification_stop))
-    progress_stop = asyncio.Event()
-    progress_task = asyncio.create_task(run_progress_scheduler(progress_stop))
     from app.services.flow_import_workspace import run_workspace_cleanup
     workspace_stop = asyncio.Event()
     workspace_task = asyncio.create_task(run_workspace_cleanup(workspace_stop))
@@ -34,11 +31,9 @@ async def lifespan(_: FastAPI):
     finally:
         workspace_stop.set()
         notification_stop.set()
-        progress_stop.set()
         cleanup_stop.set()
         export_stop.set()
         await notification_task
-        await progress_task
         await export_task
         await cleanup_task
         await workspace_task

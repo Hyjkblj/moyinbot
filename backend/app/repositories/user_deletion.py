@@ -11,7 +11,7 @@ from app.services.security import utc_now_iso
 # Order is child-first, including the RESTRICT references between assets/versions.
 ORDER = ['audit_manual_feedback_context', 'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
-         'student_risk_assessments', 'student_progress_snapshots',
+         'student_progress_snapshots',
          'notification_preferences', 'personality_events', 'student_affect_state', 'student_memory',
          'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
@@ -54,10 +54,8 @@ def scope(db, kind, account_id):
     children('flow_versions', 'flow_id', 'flows')
     children('flow_instances', 'flow_version_id', 'flow_versions')
     children('flow_instances', 'student_account_id', 'student_accounts')
-    children('student_risk_assessments', 'account_id', 'student_accounts')
     children('student_progress_snapshots', 'account_id', 'student_accounts')
     children('student_progress_snapshots', 'flow_version_id', 'flow_versions')
-    children('student_risk_assessments', 'scope_owner_id', 'teacher_accounts')
     children('notification_preferences', 'account_id', 'student_accounts')
     children('personality_events', 'account_id', 'student_accounts')
     children('student_affect_state', 'account_id', 'student_accounts')
