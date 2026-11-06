@@ -57,7 +57,6 @@ def plugin(monkeypatch, tmp_path):
         sso_url=AsyncMock(return_value="https://moyin.test/one-time-login"),
     )
     instance.state = main.StudentStateStore(tmp_path / "student_state.json")
-    instance._business_cache = {}
     instance.notification_worker = SimpleNamespace(_task=None)
     instance.wecom_cli_sender = None
     return instance
@@ -73,18 +72,24 @@ def invoke(plugin, event):
 def test_progress_prompt_only_uses_student_facts(plugin):
     from integrations.astrbot_plugin_moyin.client import SenderContext
 
+    identity = {"role": "student", "accountId": 1, "bindingId": "binding-1", "boundAt": "epoch-1"}
+    plugin.client.me.return_value = identity
     plugin.client.business_snapshot = AsyncMock(return_value={
+        **identity, "source": "oa_runtime", "asOf": "2026-11-06T00:00:00+00:00",
+        "total": 10, "hasMore": True,
         "flows": [], "instances": [],
         "progress": [{"flowName": "材料流程", "progressState": "not_started",
                       "completedRequired": 0, "totalRequired": 2, "remainingRequired": 2,
                       "calibrated": False, "accountId": 99,
                       "risk": {"band": "high", "score": .9}}],
     })
-    context = asyncio.run(plugin._business_context(SenderContext("student-user", "test-channel"), "1"))
+    context = asyncio.run(plugin._business_context(SenderContext("student-user", "test-channel"), identity))
     assert "accountId" not in context["progress"][0]
     assert "risk" not in context["progress"][0]
     prompt = plugin._prompt_context({"emotion_mode": "steady"}, context)
-    assert "not_started" in prompt and "尚未校准" in prompt
+    assert "not_started" in prompt and "OA 实时查询" in prompt
+    assert context["hasMore"] is True and context["total"] == 10
+    assert "calibrated" not in context["progress"][0]
     assert '"band"' not in prompt and '"score"' not in prompt
 
 

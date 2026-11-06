@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import json
@@ -197,18 +196,36 @@ class MoyinClient:
         return await self._request("GET", "/api/bot/me", sender)
 
     async def business_snapshot(self, sender: SenderContext) -> dict[str, Any]:
-        """Return the student's current Moyin flows and instances together."""
-        flows, instances, progress = await asyncio.gather(
-            self.flows(sender), self.instances(sender), self.progress(sender)
-        )
+        """Adapt a single authorized OA read for the bounded chat context."""
+        summary = await self.work_summary(sender, limit=8)
+        items = [item for item in summary.get("items", []) if isinstance(item, dict)]
         return {
-            "flows": flows if isinstance(flows, list) else [],
-            "instances": instances if isinstance(instances, list) else [],
-            "progress": progress.get("snapshots", []),
+            **{key: summary.get(key) for key in (
+                "accountId", "bindingId", "boundAt", "asOf", "source", "timezone",
+                "partial", "offset", "limit", "total", "hasMore",
+            )},
+            "flows": [{
+                "flowId": item["flowId"], "name": item["title"], "status": item["state"],
+                "publishedAt": item.get("publishedAt"), "lastActiveAt": item.get("lastActiveAt"),
+            } for item in items],
+            "instances": [{
+                "id": item["flowInstanceId"], "flowId": item["flowId"], "name": item["title"],
+                "status": item["state"], "lastActiveAt": item.get("lastActiveAt"),
+            } for item in items if item.get("flowInstanceId")],
+            "progress": [{
+                "flowId": item["flowId"], "flowName": item["title"], "asOf": summary.get("asOf"),
+                "progressState": item["state"], "completedRequired": item["approvedCount"],
+                "totalRequired": item["requiredTotal"], "remainingRequired": item["remainingCount"],
+                "submittedPendingCount": item["submittedPendingCount"], "nodes": item.get("nodes", []),
+            } for item in items],
         }
 
-    async def progress(self, sender: SenderContext) -> dict[str, Any]:
-        payload = await self._request("GET", "/api/bot/student/progress", sender)
+    async def progress(self, sender: SenderContext, *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        bounded_offset = max(0, min(int(offset), 10000))
+        bounded_limit = max(1, min(int(limit), 50))
+        payload = await self._request(
+            "GET", f"/api/bot/student/progress?offset={bounded_offset}&limit={bounded_limit}", sender,
+        )
         return payload if isinstance(payload, dict) else {}
 
     async def work_summary(

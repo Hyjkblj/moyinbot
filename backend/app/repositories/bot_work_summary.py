@@ -6,12 +6,32 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.database import get_connection
+from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.workflow_runtime import pending_node_status
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_instances import _audit_history, _audit_summary
-from app.repositories.flow_runtime_state import version_config, version_deadlines
-from app.repositories.student_progress import _instance_snapshot, _visible_rows
+from app.repositories.flow_runtime_state import version_config
 from app.services.bot_integration import BotBindingError
+
+
+def _visible_flows(connection: Any, account_id: int):
+    """Use the OA roster and latest publication, including unentered flows."""
+    return connection.execute(
+        """SELECT f.id AS flow_id, f.name AS flow_name, v.id AS flow_version_id,
+                  v.published_at, i.id AS instance_id, i.status AS instance_status,
+                  i.last_active_at
+           FROM student_accounts a
+           JOIN flow_roster_entries r ON r.student_no = a.student_no AND r.name = a.name
+                                     AND r.status = 'active'
+           JOIN flows f ON f.id = r.flow_id AND f.status = 'published' AND f.kind = 'normal'
+           JOIN flow_versions v ON v.flow_id = f.id AND v.status = 'published'
+               AND v.version_no = (SELECT MAX(vv.version_no) FROM flow_versions vv
+                                  WHERE vv.flow_id = f.id AND vv.status = 'published')
+           LEFT JOIN flow_instances i ON i.student_account_id = a.id AND i.flow_version_id = v.id
+           WHERE a.id = ? AND a.status = 'active' AND a.account_kind = 'normal'
+             AND NOT EXISTS (SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id = i.id)
+           ORDER BY f.id""", (account_id,),
+    ).fetchall()
 
 
 def _review_reason(connection: Any, row: Any, node: dict[str, Any], state: str) -> str | None:
@@ -36,11 +56,12 @@ def student_work_summary(
     """Read current runtime facts in one snapshot without advancing workflow state.
 
     ``get_instance`` intentionally mutates lazy runtime state and includes full
-    drafts/submissions; this projection instead shares progress and routing
+    drafts/submissions; this projection instead reads OA facts and routing
     readers and never returns those payloads, model prompts or teacher risk.
     """
     now = datetime.now(UTC)
     with get_connection() as connection:
+        connection.execute("PRAGMA query_only = ON")
         connection.execute("BEGIN")
         current = connection.execute(
             "SELECT status, bound_at, account_role, account_id FROM wecom_identity_bindings WHERE id = ?",
@@ -51,7 +72,7 @@ def student_work_summary(
                 or current["account_role"] != "student"
                 or current["account_id"] != identity["accountId"]):
             raise BotBindingError("学生绑定已变更，请重新查询")
-        rows = _visible_rows(connection, int(identity["accountId"]))
+        rows = _visible_flows(connection, int(identity["accountId"]))
         if flow_id:
             rows = [row for row in rows if row["flow_id"] == flow_id]
         if search:
@@ -59,7 +80,6 @@ def student_work_summary(
         total = len(rows)
         items = []
         for row in rows[offset:offset + limit]:
-            snapshot = _instance_snapshot(connection, row, now)
             config = version_config(connection, row["flow_version_id"])
             instance_id = row["instance_id"]
             node_rows = connection.execute(
@@ -75,7 +95,7 @@ def student_work_summary(
             skipped, ready = set(), set()
             if instance_id:
                 _, skipped, ready = resolve_routes(connection, instance_id, config)
-            deadlines = version_deadlines(connection, row["flow_version_id"])
+            deadlines = resolve_deadlines(config)
             overrides = {value["node_key"]: value["deadline_at"] for value in connection.execute(
                 "SELECT node_key, deadline_at FROM node_deadline_overrides WHERE flow_instance_id = ?",
                 (instance_id,),
@@ -101,19 +121,43 @@ def student_work_summary(
                     "requiredMaterials": {"status": "unknown"},
                     "missingMaterials": {"status": "unknown"},
                 })
+            approved = sum(node["state"] == "approved" for node in nodes)
             items.append({
-                "flowId": snapshot["flowId"], "flowVersionId": snapshot["flowVersionId"],
-                "flowInstanceId": instance_id, "title": str(snapshot["flowName"])[:300],
-                "state": snapshot["progressState"], "requiredTotal": snapshot["totalRequired"],
-                "approvedCount": snapshot["completedRequired"], "remainingCount": snapshot["remainingRequired"],
+                "flowId": row["flow_id"], "flowVersionId": row["flow_version_id"],
+                "flowInstanceId": instance_id, "title": str(row["flow_name"])[:300],
+                "publishedAt": row["published_at"], "lastActiveAt": row["last_active_at"],
+                "state": row["instance_status"] if instance_id else "not_started",
+                "requiredTotal": len(nodes), "approvedCount": approved,
+                "remainingCount": len(nodes) - approved,
                 "submittedPendingCount": sum(node["state"] == "reviewing" for node in nodes),
                 "nodes": nodes,
             })
     return {
+        "accountId": identity["accountId"],
         "bindingId": identity["bindingId"], "boundAt": identity["boundAt"],
+        "source": "oa_runtime",
         "asOf": now.isoformat(), "timezone": "Asia/Shanghai", "partial": False,
         "errors": [], "offset": offset, "limit": limit, "total": total,
         "hasMore": offset + len(items) < total, "items": items,
+    }
+
+
+def student_work_progress(identity: dict[str, object], *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """Keep the Bot progress envelope while returning only current OA facts."""
+    summary = student_work_summary(identity, offset=offset, limit=limit)
+    return {
+        **{key: summary[key] for key in (
+            "accountId", "bindingId", "boundAt", "asOf", "source", "timezone",
+            "partial", "errors", "offset", "limit", "total", "hasMore",
+        )},
+        "snapshots": [{
+            "flowId": item["flowId"], "flowVersionId": item["flowVersionId"],
+            "flowInstanceId": item["flowInstanceId"], "flowName": item["title"],
+            "asOf": summary["asOf"], "progressState": item["state"],
+            "totalRequired": item["requiredTotal"], "completedRequired": item["approvedCount"],
+            "remainingRequired": item["remainingCount"],
+            "submittedPendingCount": item["submittedPendingCount"],
+        } for item in summary["items"]],
     }
 
 

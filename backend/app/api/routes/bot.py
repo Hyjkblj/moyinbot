@@ -26,6 +26,7 @@ from app.repositories.bot_outbox import (
     claim_events,
     fail_event,
 )
+from app.repositories.bot_work_summary import student_work_progress, student_work_summary
 from app.repositories.flow_instances import (
     RuntimeConflictError,
     RuntimeDeadlineError,
@@ -36,7 +37,6 @@ from app.repositories.flow_instances import (
     save_node_draft,
     submit_node,
 )
-from app.repositories.bot_work_summary import student_work_summary
 from app.repositories.flow_roster import RosterAccessError
 from app.repositories.student_companion import (
     apply_personality_event,
@@ -45,11 +45,10 @@ from app.repositories.student_companion import (
     get_notification_preferences,
     list_memories,
     set_memory_status,
+    set_notification_enabled,
     update_memory,
     upsert_notification_preferences,
-    set_notification_enabled,
 )
-from app.repositories.student_progress import list_student_progress
 from app.repositories.student_reflection import (
     ReflectionConflictError,
     append_companion_turn,
@@ -479,15 +478,15 @@ def bot_student_instances(
 @router.get("/student/progress")
 def bot_student_progress(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
+    offset: int = Query(default=0, ge=0, le=10000),
+    limit: int = Query(default=50, ge=1, le=50),
 ) -> dict[str, object]:
-    """Return the signed-in student's explainable workflow progress.
-
-    Risk bands and internal factors stay on the teacher review API; the bot
-    receives only facts needed to explain the next learning step.
-    """
-    result = list_student_progress(_student_id(identity))
-    result.pop("risk", None)
-    return result
+    """Return paginated OA facts without progress caches, prediction or risk."""
+    _student_id(identity)
+    try:
+        return student_work_progress(identity, offset=offset, limit=limit)
+    except BotBindingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/student/work-summary")
