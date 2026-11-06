@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,44 +14,6 @@ from app.core.audit_migration import (
 from app.core.config import settings
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS flow_imports (
-    id TEXT PRIMARY KEY,
-    owner_id INTEGER NOT NULL REFERENCES teacher_accounts(id) ON DELETE CASCADE,
-    request_key TEXT NOT NULL,
-    request_hash TEXT NOT NULL,
-    model_card_id TEXT NOT NULL,
-    status TEXT NOT NULL CHECK(status IN (
-        'UPLOADED','PARSING','ANALYZING','GENERATING','VALIDATING','PENDING_REVIEW',
-        'APPROVED','REJECTED','PUBLISHING','PUBLISHED','PARSING_FAILED','ANALYZING_FAILED',
-        'GENERATING_FAILED','VALIDATING_FAILED','PUBLISHING_FAILED')),
-    documents_json TEXT NOT NULL,
-    extraction_json TEXT NOT NULL DEFAULT '{}',
-    analysis_json TEXT NOT NULL DEFAULT '{}',
-    candidate_json TEXT NOT NULL DEFAULT '{}',
-    validation_json TEXT NOT NULL DEFAULT '{}',
-    failure_json TEXT,
-    version INTEGER NOT NULL DEFAULT 0,
-    run_token TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    flow_id TEXT UNIQUE REFERENCES flows(id) ON DELETE SET NULL,
-    approved_hash TEXT,
-    reviewed_by INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
-    reviewed_at TEXT,
-    published_version_id TEXT REFERENCES flow_versions(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE(owner_id, request_key)
-);
-CREATE INDEX IF NOT EXISTS idx_flow_import_queue ON flow_imports(status, run_token, created_at);
-CREATE INDEX IF NOT EXISTS idx_flow_import_owner ON flow_imports(owner_id, created_at);
-CREATE TABLE IF NOT EXISTS flow_import_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    import_id TEXT NOT NULL REFERENCES flow_imports(id) ON DELETE CASCADE,
-    actor_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    snapshot_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS node_redo_dependencies (
     flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
     source_node_key TEXT NOT NULL,
@@ -290,6 +253,16 @@ CREATE TABLE IF NOT EXISTS flows (
     owner_id TEXT NOT NULL DEFAULT 'teacher-local',
     status TEXT NOT NULL DEFAULT 'draft',
     draft_config TEXT NOT NULL DEFAULT '{"nodes":[],"edges":[]}',
+    source_documents_json TEXT NOT NULL DEFAULT '[]',
+    authoring_meta_json TEXT NOT NULL DEFAULT '{}',
+    authoring_status TEXT NOT NULL DEFAULT 'NONE',
+    authoring_version INTEGER NOT NULL DEFAULT 0,
+    authoring_request_key TEXT,
+    authoring_request_hash TEXT,
+    authoring_approved_hash TEXT,
+    authoring_reviewed_by INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
+    authoring_reviewed_at TEXT,
+    authoring_published_version_id TEXT,
     group_id TEXT REFERENCES flow_groups(id) ON DELETE RESTRICT,
     kind TEXT NOT NULL DEFAULT 'normal' CHECK (kind IN ('normal', 'template')),
     is_shared INTEGER NOT NULL DEFAULT 0 CHECK (is_shared IN (0, 1) AND (kind = 'template' OR is_shared = 0)),
@@ -556,6 +529,91 @@ def get_connection() -> sqlite3.Connection:
     return connection
 
 
+def _apply_flow_authoring_migration(connection: sqlite3.Connection) -> None:
+    """Move document authoring metadata into the native flows table.
+
+    The browser workspace is the source of truth before save.  This migration
+    only preserves already-saved legacy imports and their audit history before
+    dropping the redundant import tables.
+    """
+    migration_id = "20261106_remove_flow_import_persistence"
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(flows)")}
+    additions = {
+        "source_documents_json": "TEXT NOT NULL DEFAULT '[]'",
+        "authoring_meta_json": "TEXT NOT NULL DEFAULT '{}'",
+        "authoring_status": "TEXT NOT NULL DEFAULT 'NONE'",
+        "authoring_version": "INTEGER NOT NULL DEFAULT 0",
+        "authoring_request_key": "TEXT",
+        "authoring_request_hash": "TEXT",
+        "authoring_approved_hash": "TEXT",
+        "authoring_reviewed_by": "INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL",
+        "authoring_reviewed_at": "TEXT",
+        "authoring_published_version_id": "TEXT",
+    }
+    for name, definition in additions.items():
+        if name not in columns:
+            connection.execute(f"ALTER TABLE flows ADD COLUMN {name} {definition}")
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flows_authoring_request "
+        "ON flows(owner_id, authoring_request_key) WHERE authoring_request_key IS NOT NULL"
+    )
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)).fetchone():
+        return
+
+    legacy = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'flow_imports'"
+    ).fetchone()
+    if legacy is not None:
+        imports = connection.execute("SELECT * FROM flow_imports ORDER BY created_at").fetchall()
+        for row in imports:
+            flow_id = row["flow_id"]
+            metadata = {
+                "modelCardId": row["model_card_id"],
+                "extraction": json.loads(row["extraction_json"] or "{}"),
+                "analysis": json.loads(row["analysis_json"] or "{}"),
+                "candidate": json.loads(row["candidate_json"] or "{}"),
+                "validation": json.loads(row["validation_json"] or "{}"),
+                "failure": json.loads(row["failure_json"] or "null"),
+                "legacyImportId": row["id"],
+            }
+            if flow_id and connection.execute("SELECT 1 FROM flows WHERE id = ?", (flow_id,)).fetchone():
+                connection.execute(
+                    """UPDATE flows SET source_documents_json = ?, authoring_meta_json = ?,
+                       authoring_status = ?, authoring_version = ?, authoring_request_key = ?,
+                       authoring_request_hash = ?, authoring_approved_hash = ?, authoring_reviewed_by = ?,
+                       authoring_reviewed_at = ?, authoring_published_version_id = ? WHERE id = ?""",
+                    (row["documents_json"], json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
+                     row["status"], row["version"], row["request_key"], row["request_hash"],
+                     row["approved_hash"], row["reviewed_by"], row["reviewed_at"],
+                     row["published_version_id"], flow_id),
+                )
+                events = connection.execute(
+                    "SELECT actor_id, action, snapshot_json, created_at FROM flow_import_events WHERE import_id = ?",
+                    (row["id"],),
+                ).fetchall()
+                for event in events:
+                    connection.execute(
+                        """INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, after_data, created_at)
+                           VALUES (?, ?, 'flow', ?, ?, ?)""",
+                        (event["actor_id"], "flow_authoring_" + str(event["action"]).lower(),
+                         flow_id, event["snapshot_json"], event["created_at"]),
+                    )
+            else:
+                connection.execute(
+                    """INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, after_data, reason, created_at)
+                       VALUES (?, 'flow_authoring_orphaned', 'flow_import', ?, ?, ?, ?)""",
+                    (str(row["owner_id"]), str(row["id"]), json.dumps(metadata, ensure_ascii=False),
+                     "legacy import had no saved OA flow", row["updated_at"]),
+                )
+        connection.execute("DROP TABLE IF EXISTS flow_import_events")
+        connection.execute("DROP TABLE IF EXISTS flow_imports")
+    connection.execute(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        (migration_id, datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
+
+
 def initialize_database() -> None:
     with get_connection() as connection:
         _apply_node_submissions_rename(connection)
@@ -567,6 +625,7 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        _apply_flow_authoring_migration(connection)
         _apply_student_companion_migration(connection)
         from app.core.student_reflection_migration import migrate_student_reflection
         migrate_student_reflection(connection)

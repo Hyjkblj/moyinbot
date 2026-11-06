@@ -193,7 +193,8 @@ def student_tasks(import_id: str, teacher: Teacher):
 def document_download(import_id: str, document_id: str, teacher: Teacher):
     with get_connection() as connection:
         row = invoke(repo.owned, connection, import_id, int(teacher["id"]))
-        document = next((d for d in json.loads(row["documents_json"]) if d["documentId"] == document_id), None)
+        document = next((d for d in json.loads(row["source_documents_json"] or "[]")
+                         if d["documentId"] == document_id), None)
     if document is None:
         raise HTTPException(404, "文档不存在")
     storage = invoke(get_object_storage)

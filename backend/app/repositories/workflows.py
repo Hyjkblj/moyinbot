@@ -960,11 +960,11 @@ def save_draft(
         if cursor.rowcount == 0:
             raise KeyError(flow_id)
         from app.repositories.flow_imports import review_hash, event as import_event
-        imported = connection.execute("SELECT * FROM flow_imports WHERE flow_id = ?", (flow_id,)).fetchone()
-        if imported and imported["approved_hash"] and imported["approved_hash"] != review_hash(connection, flow_id, config, supplied_keys):
-            connection.execute("""UPDATE flow_imports SET status = 'PENDING_REVIEW', approved_hash = NULL,
-                version = version + 1, updated_at = ? WHERE id = ?""", (now, imported["id"]))
-            import_event(connection, imported["id"], teacher_id, "APPROVAL_INVALIDATED", {"config": config})
+        imported = connection.execute("SELECT * FROM flows WHERE id = ?", (flow_id,)).fetchone()
+        if imported and imported["authoring_status"] != "NONE" and imported["authoring_approved_hash"] and imported["authoring_approved_hash"] != review_hash(connection, flow_id, config, supplied_keys):
+            connection.execute("""UPDATE flows SET authoring_status = 'PENDING_REVIEW', authoring_approved_hash = NULL,
+                authoring_version = authoring_version + 1, updated_at = ? WHERE id = ?""", (now, flow_id))
+            import_event(connection, flow_id, teacher_id, "APPROVAL_INVALIDATED", {"config": config})
     return get_flow(flow_id, teacher_id)
 
 
@@ -1624,11 +1624,14 @@ def delete_flow(flow_id: str, teacher_id: int) -> None:
     now = utc_now_iso()
     with get_connection() as connection:
         row = connection.execute(
-            "SELECT name, status FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal'",
+            "SELECT name, status, source_documents_json FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal'",
             (flow_id, str(teacher_id)),
         ).fetchone()
         if row is None:
             raise KeyError(flow_id)
+        source_keys = [str(item["storageKey"]) for item in json.loads(
+            row["source_documents_json"] or "[]"
+        ) if isinstance(item, dict) and item.get("storageKey")]
 
         version_ids = [
             version["id"]
@@ -1718,6 +1721,12 @@ def delete_flow(flow_id: str, teacher_id: int) -> None:
         )
         connection.execute("DELETE FROM flow_versions WHERE flow_id = ?", (flow_id,))
         connection.execute("DELETE FROM flows WHERE id = ?", (flow_id,))
+        if source_keys:
+            connection.execute(
+                """INSERT INTO user_deletion_jobs (id, status, keys_json, created_at)
+                   VALUES (?, 'pending', ?, ?)""",
+                (str(uuid.uuid4()), canonical_json(source_keys), now),
+            )
         connection.execute(
             """
             INSERT INTO audit_logs
