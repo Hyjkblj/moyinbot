@@ -6,7 +6,7 @@
 
 ## 安装与配置
 
-0.11.0 新增心理支持：普通私聊按话题使用经过审核的 AstrBot 原生知识库，`/moyin support` 打开学生自评与人工支持页面。无需安装额外 RAG 插件；随包知识及 WHO-5 都是尚不可启用的草稿。审核、独立加密配置、专门授权人员和代码复用分析见 [心理支持说明](../../docs/psychology-support.md)。
+0.11.1 保留普通私聊按话题检索经审核的 AstrBot 原生心理知识库；移除 Web 自评、人工支持队列及 `/moyin support` 页面入口。无需额外 RAG 插件，随包知识卡仍为待专业审核的草稿。审核、导入和数据库清理部署说明见 [心理知识说明](../../docs/psychology-support.md)。
 
 1. 后端配置至少 32 字节的随机 `BOT_API_KEY`、固定 `BOT_PUBLIC_BASE_URL`。正式环境要求 HTTPS；不得使用默认口令。
 2. 将整个插件目录复制到 AstrBot 的 `data/plugins/astrbot_plugin_moyin`，或按 [服务器部署说明](../../deploy/server-moyin-online.md) 只读挂载。

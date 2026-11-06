@@ -1,7 +1,16 @@
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Ignore only these retired dotenv keys; unrelated unknown settings remain errors.
+RETIRED_PSYCHOLOGY_SETTINGS = frozenset({
+    "psychology_catalog_path",
+    "psychology_encryption_key",
+    "psychology_support_staff_ids",
+    "psychology_support_contacts",
+    "psychology_retention_days",
+})
 
 
 class SuperAdminConfig(BaseModel):
@@ -59,11 +68,15 @@ class Settings(BaseSettings):
     bot_bind_code_ttl_seconds: int = 900
     bot_request_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
     bot_request_clock_skew_seconds: int = Field(default=300, ge=30, le=600)
-    psychology_catalog_path: str = ""
-    psychology_encryption_key: str = ""
-    psychology_support_staff_ids: list[int] = Field(default_factory=list)
-    psychology_support_contacts: list[dict] = Field(default_factory=list)
-    psychology_retention_days: int = Field(default=30, ge=1, le=365)
+    @model_validator(mode="before")
+    @classmethod
+    def discard_retired_psychology_settings(cls, values: object) -> object:
+        if isinstance(values, dict):
+            return {
+                key: value for key, value in values.items()
+                if key.casefold() not in RETIRED_PSYCHOLOGY_SETTINGS
+            }
+        return values
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True)
 

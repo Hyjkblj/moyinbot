@@ -635,8 +635,7 @@ class Main(star.Star):
                     "/moyin unbind confirm\n"
                     "/moyin me\n"
                     "/moyin flows\n"
-                    "/moyin status\n"
-                    "/moyin support"
+                    "/moyin status"
                     "\n个人记忆无需命令，可直接问“你记得我什么”（语音转写同样支持）。"
                 )
                 return
@@ -690,17 +689,6 @@ class Main(star.Star):
                     },
                 )
                 yield event.plain_result("主动通知已开启。" if enabled else "主动通知已关闭。")
-                return
-            if command in {"support", "心理支持"}:
-                identity = await self.client.me(sender)
-                if identity.get("role") != "student":
-                    yield event.plain_result("请使用已绑定的学生账号进入心理支持页面。")
-                    return
-                url = await self.client.sso_url(sender, "/student/support")
-                yield event.plain_result(
-                    "可自愿查看自评、选择是否提交人工支持请求：\n"
-                    f"{url}\n该队列不保证即时响应；如有立即危险，请联系所在地急救服务或身边可信任的人。"
-                )
                 return
             if command == "psych-import":
                 if not event.is_admin():

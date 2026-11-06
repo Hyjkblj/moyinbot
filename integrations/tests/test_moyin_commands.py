@@ -88,18 +88,17 @@ def test_progress_prompt_only_uses_student_facts(plugin):
     assert '"band"' not in prompt and '"score"' not in prompt
 
 
-def test_psychology_support_opens_student_consent_page(plugin):
-    output = invoke(plugin, FakeEvent("/moyin support"))
-    assert "自愿" in output[0] and "不保证即时响应" in output[0]
-    plugin.client.sso_url.assert_awaited_once()
-    assert plugin.client.sso_url.await_args.args[1] == "/student/support"
-
-
-def test_psychology_support_rejects_teacher_identity(plugin):
-    plugin.client.me.return_value = {"role": "teacher", "accountId": 42}
-    output = invoke(plugin, FakeEvent("/moyin support"))
-    assert "学生账号" in output[0]
+@pytest.mark.parametrize("command", ["support", "心理支持"])
+def test_retired_psychology_command_does_not_issue_sso(plugin, command):
+    output = invoke(plugin, FakeEvent(f"/moyin {command}"))
+    assert output
+    assert all("/student/support" not in text for text in output)
     plugin.client.sso_url.assert_not_awaited()
+
+
+def test_help_omits_retired_psychology_page(plugin):
+    output = invoke(plugin, FakeEvent("/moyin help"))
+    assert "/moyin support" not in output[0]
 
 
 def test_psychology_context_only_decorates_bound_private_student(plugin):

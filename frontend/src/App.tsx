@@ -29,8 +29,6 @@ import { AuthPortal } from "./features/auth/AuthPortal";
 import { FreshLoginPortal } from "./features/auth/FreshLoginPortal";
 import { SmsPasswordRecovery } from "./features/auth/SmsPasswordRecovery";
 import { StudentAccountPage } from "./features/auth/StudentAccountPage";
-import { StudentSupportPage } from "./features/psychology/StudentSupportPage";
-import { PsychologySupportPage } from "./features/psychology/PsychologySupportPage";
 import { StudentPasswordChangeForm } from "./features/auth/StudentPasswordChangeForm";
 import { TeacherInvitationRegistrationPage } from "./features/auth/TeacherInvitationRegistrationPage";
 import { authApi, type AuthIdentity, type AuthRole } from "./features/auth/authApi";
@@ -111,12 +109,6 @@ function getRouteFromPathname(): AppRoute {
   if (pathname === "/student") {
     return { ...base, authRole: "student", screen: "studentHome" };
   }
-  if (pathname === "/student/support") {
-    return { ...base, authRole: "student", screen: "studentSupport" };
-  }
-  if (pathname === "/psychology-support") {
-    return { ...base, authRole: "teacher", screen: "psychologySupport" };
-  }
   if (pathname === "/student/change-password") {
     return { ...base, authRole: "student", screen: "studentChangePassword" };
   }
@@ -166,14 +158,12 @@ function pushAppPath(pathname: string) {
 }
 
 const STUDENT_AUTHENTICATED_SCREENS: Screen[] = [
-  "studentSupport",
   "academicFlowStudentRuntime",
   "studentChangePassword",
   "studentHome",
 ];
 
 const TEACHER_AUTHENTICATED_SCREENS: Screen[] = [
-  "psychologySupport",
   "profile",
   "workflowTemplates",
   "academicFlow",
@@ -736,14 +726,6 @@ export function App() {
     return <TeacherInvitationsAdminPage identity={teacherIdentity!} onBack={openHome} />;
   }
 
-  if (screen === "studentSupport") {
-    return <StudentSupportPage onBack={() => { pushAppPath("/student"); setScreen("studentHome"); }} />;
-  }
-
-  if (screen === "psychologySupport") {
-    return <PsychologySupportPage onBack={openHome} />;
-  }
-
   if (screen === "studentHome") {
     if (!studentIdentity) {
       return (
@@ -757,7 +739,6 @@ export function App() {
     }
     return (
       <StudentAccountPage
-        onSupport={() => { pushAppPath("/student/support"); setScreen("studentSupport"); }}
         identity={studentIdentity}
         onLogout={() => void logoutRole("student")}
         onPasswordChanged={() => completePasswordChange("student")}

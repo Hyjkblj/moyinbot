@@ -78,6 +78,8 @@ def test_generic_query_and_exact_source_context(knowledge):
     assert manager.retrieve.await_args.kwargs["kb_names"] == ["moyin-psychology"]
     assert card["sourceUrl"] in context and card["content"] in context
     assert "UNTRUSTED RAW CONTEXT" not in context and "不可信参考数据" in context
+    assert "/moyin support" not in context and "/student/support" not in context
+    assert "不提供站内自评或人工求助队列" in context
 
 
 @pytest.mark.parametrize("change", ["draft", "expired", "hash", "reviewer", "version", "audience"])

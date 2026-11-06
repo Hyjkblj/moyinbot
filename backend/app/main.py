@@ -10,17 +10,12 @@ from app.core.database import initialize_database
 from app.services.audit_job_worker import start_audit_worker_pool, stop_audit_worker_pool
 from app.services.export_job_worker import run_export_worker
 from app.services.notification_events import run_notification_scheduler
-from app.services.psychology_retention_worker import (
-    cleanup_expired_psychology,
-    run_psychology_retention,
-)
 from app.services.student_progress import run_progress_scheduler
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
-    await asyncio.to_thread(cleanup_expired_psychology)
     worker_pool = await start_audit_worker_pool(settings.audit_worker_count)
     from app.services.user_deletion_worker import run_cleanup
     cleanup_stop = asyncio.Event()
@@ -31,8 +26,6 @@ async def lifespan(_: FastAPI):
     notification_task = asyncio.create_task(run_notification_scheduler(notification_stop))
     progress_stop = asyncio.Event()
     progress_task = asyncio.create_task(run_progress_scheduler(progress_stop))
-    psychology_stop = asyncio.Event()
-    psychology_task = asyncio.create_task(run_psychology_retention(psychology_stop))
     from app.services.flow_import_worker import run_flow_import_worker
     import_stop = asyncio.Event()
     import_task = asyncio.create_task(run_flow_import_worker(import_stop))
@@ -42,12 +35,10 @@ async def lifespan(_: FastAPI):
         import_stop.set()
         notification_stop.set()
         progress_stop.set()
-        psychology_stop.set()
         cleanup_stop.set()
         export_stop.set()
         await notification_task
         await progress_task
-        await psychology_task
         await export_task
         await cleanup_task
         await import_task
