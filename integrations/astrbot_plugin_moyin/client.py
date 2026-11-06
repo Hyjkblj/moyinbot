@@ -160,13 +160,38 @@ class MoyinClient:
         except ValueError as exc:
             raise MoyinApiError("Moyin 返回了无法识别的数据，请联系管理员。") from exc
 
-    async def bind(self, sender: SenderContext, code: str) -> Any:
+    async def bind(
+        self, sender: SenderContext, code: str, *, request_id: str | None = None,
+        binding_id: str | None = None, bound_at: str | None = None,
+        expected_unbound: bool | None = None,
+    ) -> Any:
+        payload: dict[str, Any] = {"code": code}
+        if request_id:
+            payload["requestId"] = request_id
+        if binding_id is not None:
+            payload["expectedBindingId"] = binding_id
+        if bound_at is not None:
+            payload["expectedBoundAt"] = bound_at
+        if expected_unbound is not None:
+            payload["expectedUnbound"] = expected_unbound
         return await self._request(
-            "POST", "/api/bot/bind/consume", sender, json={"code": code}
+            "POST", "/api/bot/bind/consume", sender, json=payload
         )
 
-    async def unbind(self, sender: SenderContext) -> Any:
-        return await self._request("POST", "/api/bot/unbind", sender)
+    async def unbind(
+        self, sender: SenderContext, *, request_id: str | None = None,
+        binding_id: str | None = None, bound_at: str | None = None,
+    ) -> Any:
+        payload: dict[str, Any] = {}
+        if request_id:
+            payload["requestId"] = request_id
+        if binding_id:
+            payload["expectedBindingId"] = binding_id
+        if bound_at:
+            payload["expectedBoundAt"] = bound_at
+        return await self._request(
+            "POST", "/api/bot/unbind", sender, json=payload or None
+        )
 
     async def me(self, sender: SenderContext) -> Any:
         return await self._request("GET", "/api/bot/me", sender)
@@ -184,6 +209,22 @@ class MoyinClient:
 
     async def progress(self, sender: SenderContext) -> dict[str, Any]:
         payload = await self._request("GET", "/api/bot/student/progress", sender)
+        return payload if isinstance(payload, dict) else {}
+
+    async def work_summary(
+        self, sender: SenderContext, *, flow_id: str | None = None,
+        offset: int = 0, limit: int = 20, search: str | None = None,
+    ) -> dict[str, Any]:
+        bounded_offset = max(0, min(int(offset), 10000))
+        bounded_limit = max(1, min(int(limit), 50))
+        query = f"offset={bounded_offset}&limit={bounded_limit}"
+        if flow_id:
+            query += "&" + str(httpx.QueryParams({"flowId": flow_id}))
+        if search:
+            query += "&" + str(httpx.QueryParams({"search": search[:160]}))
+        payload = await self._request(
+            "GET", f"/api/bot/student/work-summary?{query}", sender
+        )
         return payload if isinstance(payload, dict) else {}
 
     async def flows(self, sender: SenderContext) -> Any:
@@ -299,6 +340,19 @@ class MoyinClient:
     ) -> dict[str, Any]:
         result = await self._request(
             "PUT", "/api/bot/student/notification-preferences", sender, json=payload
+        )
+        return result if isinstance(result, dict) else {}
+
+    async def set_notifications_enabled(
+        self, sender: SenderContext, enabled: bool, *, request_id: str,
+        binding_id: str, bound_at: str,
+    ) -> dict[str, Any]:
+        result = await self._request(
+            "PATCH", "/api/bot/student/notification-preferences/enabled", sender,
+            json={
+                "enabled": bool(enabled), "requestId": request_id,
+                "expectedBindingId": binding_id, "expectedBoundAt": bound_at,
+            },
         )
         return result if isinstance(result, dict) else {}
 

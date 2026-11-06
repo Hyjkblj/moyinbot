@@ -169,7 +169,7 @@ def test_group_faq_does_not_query_student_data(plugin):
     replies = invoke_natural_language(plugin, event)
 
     assert len(replies) == 1
-    assert "转到 Moyin 私聊" in replies[0]
+    assert "转到 墨印私聊" in replies[0]
     assert_no_api_calls(plugin.client)
 
 
@@ -311,7 +311,7 @@ def test_memory_is_viewed_by_natural_language_and_voice_transcript(plugin):
     replies = invoke_natural_language(plugin, FakeEvent("你记得我什么"))
 
     assert replies == ["我记得这些关于你的内容：\n1. 用三个要点回答"]
-    plugin.client.me.assert_awaited_once()
+    assert plugin.client.me.await_count == 2  # Verify identity again before revealing memories.
     plugin.client.memories.assert_awaited_once()
 
 
@@ -390,7 +390,7 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
         replies = []
         for command in ("help", "bind ABCD1234", "me", "flows"):
             raw = C2CMessage(api=None, event_id="qq-event", data={
-                "id": "qq-message",
+                "id": f"qq-message-{command}",
                 "author": {"user_openid": "opaque-qq-openid"},
                 "content": f"/moyin {command}",
             })
@@ -404,7 +404,7 @@ def test_real_qq_c2c_events_reach_commands_with_openid_identity(plugin):
                 message.session_id, bot=None,
             )
             replies.extend([result.get_plain_text() async for result in plugin.moyin(event)])
-        assert "Moyin 指令" in replies[0]
+        assert "墨印指令" in replies[0]
         assert "绑定成功" in replies[1]
         assert "当前已绑定" in replies[2]
         assert "当前没有可访问" in replies[3]
@@ -426,7 +426,7 @@ def test_wecom_ai_private_event_reaches_commands_with_userid_identity(plugin):
             user_id="wecom-user-001",
         )
     )
-    assert "Moyin 指令" in replies[0]
+    assert "墨印指令" in replies[0]
 
 
 def test_wecom_ai_group_never_queries_accounts_or_returns_login_links(plugin):

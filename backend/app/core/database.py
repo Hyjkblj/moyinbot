@@ -204,6 +204,17 @@ CREATE TABLE IF NOT EXISTS bot_request_nonces (
 );
 CREATE INDEX IF NOT EXISTS idx_bot_request_nonces_expires ON bot_request_nonces(expires_at);
 
+CREATE TABLE IF NOT EXISTS bot_action_idempotency (
+    scope TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_action_idempotency_created
+    ON bot_action_idempotency(created_at);
+
 CREATE TABLE IF NOT EXISTS bot_outbox (
     id TEXT PRIMARY KEY,
     event_type TEXT NOT NULL,

@@ -472,6 +472,69 @@ def upsert_notification_preferences(
     return _preference_row(row)
 
 
+def set_notification_enabled(
+    account_id: int,
+    *,
+    channel: str,
+    enabled: bool,
+    binding_id: str,
+    bound_at: str,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Atomically toggle one channel while preserving all other preferences."""
+    channel = channel.strip()
+    if not channel or len(channel) > 80:
+        raise ValueError("通知渠道无效")
+    now = _now()
+    # Import locally to avoid coupling the general memory repository lifecycle
+    # to bot authentication. The idempotency row shares this write transaction.
+    from app.services.bot_integration import _hash, _idempotent_response, _save_idempotent_response
+    scope = _json(["notification_enabled", binding_id, bound_at, channel])
+    request_hash = _hash(_json({"enabled": enabled}))
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        binding = connection.execute(
+            """SELECT account_role, account_id, status, bound_at
+               FROM wecom_identity_bindings WHERE id = ?""", (binding_id,)
+        ).fetchone()
+        if (binding is None or binding["status"] != "active"
+                or binding["account_role"] != "student"
+                or int(binding["account_id"]) != account_id
+                or str(binding["bound_at"]) != bound_at):
+            raise ValueError("学生绑定已变更，请重新读取个人上下文")
+        replay = _idempotent_response(connection, scope=scope, request_id=request_id, request_hash=request_hash)
+        if replay is not None:
+            return replay
+        row = connection.execute(
+            "SELECT * FROM notification_preferences WHERE account_id = ? AND channel = ?",
+            (account_id, channel),
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                """INSERT INTO notification_preferences
+                   (account_id, channel, enabled, event_types_json, quiet_start, quiet_end,
+                    timezone, max_per_day, escalation_policy_json, opt_out_at, updated_at)
+                   VALUES (?, ?, ?, '[]', '22:00', '07:00', 'Asia/Shanghai', 3, '{}', ?, ?)""",
+                (account_id, channel, int(enabled), now if not enabled else None, now),
+            )
+        else:
+            connection.execute(
+                """UPDATE notification_preferences
+                   SET enabled = ?, opt_out_at = ?, updated_at = ?
+                   WHERE account_id = ? AND channel = ?""",
+                (int(enabled), now if not enabled else None, now, account_id, channel),
+            )
+        result = connection.execute(
+            "SELECT * FROM notification_preferences WHERE account_id = ? AND channel = ?",
+            (account_id, channel),
+        ).fetchone()
+        assert result is not None
+        response = _preference_row(result)
+        _save_idempotent_response(connection, scope=scope, request_id=request_id,
+                                  request_hash=request_hash, response=response)
+    return response
+
+
 def clear_student_companion_state(account_id: int, connection: sqlite3.Connection | None = None) -> None:
     """Delete personal state during explicit account deletion.
 

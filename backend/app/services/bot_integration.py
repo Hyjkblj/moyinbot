@@ -50,6 +50,55 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _idempotent_response(
+    connection: sqlite3.Connection,
+    *,
+    scope: str,
+    request_id: str | None,
+    request_hash: str,
+) -> dict[str, object] | None:
+    """Return a previously committed action response, if any.
+
+    The request id is scoped to the authenticated action and its payload hash is
+    checked so a caller cannot reuse an id for a different mutation.
+    """
+    if not request_id:
+        return None
+    row = connection.execute(
+        "SELECT request_hash, response_json FROM bot_action_idempotency "
+        "WHERE scope = ? AND request_id = ?",
+        (scope, request_id),
+    ).fetchone()
+    if row is None:
+        return None
+    if str(row["request_hash"]) != request_hash:
+        raise BotBindingError("请求 ID 已用于其他操作")
+    try:
+        value = json.loads(str(row["response_json"]))
+    except (TypeError, ValueError) as exc:
+        raise BotBindingError("幂等请求记录无效，请重新发起操作") from exc
+    if not isinstance(value, dict):
+        raise BotBindingError("幂等请求记录无效，请重新发起操作")
+    return value
+
+
+def _save_idempotent_response(
+    connection: sqlite3.Connection,
+    *,
+    scope: str,
+    request_id: str | None,
+    request_hash: str,
+    response: dict[str, object],
+) -> None:
+    if not request_id:
+        return
+    connection.execute(
+        "INSERT INTO bot_action_idempotency "
+        "(scope, request_id, request_hash, response_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        (scope, request_id, request_hash, json.dumps(response, ensure_ascii=False), _iso(_now())),
+    )
+
+
 def _safe_redirect_path(path: str, account_role: str, *, super_admin: bool = False) -> str:
     # Accept known frontend routes only. Encoded delimiters and dot segments are
     # deliberately excluded rather than relying on proxy/browser normalization.
@@ -222,10 +271,39 @@ def consume_bind_code(
     corp_id: str,
     platform: str,
     wecom_user_id: str,
+    request_id: str | None = None,
+    expected_binding_id: str | None = None,
+    expected_bound_at: str | None = None,
+    expected_unbound: bool | None = None,
 ) -> dict[str, object]:
     code_hash = _hash(code.strip().upper())
+    request_hash = _hash(json.dumps({
+        "code": code_hash, "expectedBindingId": expected_binding_id,
+        "expectedBoundAt": expected_bound_at, "expectedUnbound": expected_unbound,
+    }, separators=(",", ":")))
+    scope = json.dumps(["bind", corp_id, platform, wecom_user_id], separators=(",", ":"))
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        replay = _idempotent_response(
+            connection, scope=scope, request_id=request_id, request_hash=request_hash
+        )
+        existing = connection.execute(
+            "SELECT id, account_role, account_id, status, bound_at FROM wecom_identity_bindings "
+            "WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?",
+            (corp_id, platform, wecom_user_id),
+        ).fetchone()
+        if replay is not None:
+            if (existing is None or existing["status"] != "active"
+                    or str(existing["id"]) != str(replay.get("bindingId"))
+                    or str(existing["bound_at"]) != str(replay.get("boundAt"))):
+                raise BotBindingError("原绑定已变更，请重新发起绑定")
+            return replay
+        if expected_unbound is True and existing is not None and existing["status"] == "active":
+            raise BotBindingError("聊天绑定已变更，请重新发起绑定")
+        if expected_binding_id is not None or expected_bound_at is not None:
+            if (existing is None or existing["status"] != "active"
+                    or existing["id"] != expected_binding_id or existing["bound_at"] != expected_bound_at):
+                raise BotBindingError("聊天绑定已变更，请重新发起绑定")
         # A request may have waited for a rotation/revocation transaction.
         # Check expiry against the time after acquiring the write lock.
         now = _now()
@@ -307,7 +385,28 @@ def consume_bind_code(
             entity_id=f"{row['account_role']}:{row['account_id']}",
             connection=connection,
         )
-    return resolve_binding(corp_id=corp_id, platform=platform, wecom_user_id=wecom_user_id)
+        bound_row = connection.execute(
+            "SELECT id, account_role, account_id, status, bound_at FROM wecom_identity_bindings "
+            "WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?",
+            (corp_id, platform, wecom_user_id),
+        ).fetchone()
+        response = _binding_response(connection, bound_row, corp_id, platform, wecom_user_id)
+        _save_idempotent_response(
+            connection, scope=scope, request_id=request_id,
+            request_hash=request_hash, response=response,
+        )
+    return response
+
+
+def _binding_response(connection, row, corp_id: str, platform: str, user_id: str) -> dict[str, object]:
+    account = _account(connection, str(row["account_role"]), int(row["account_id"]))
+    return {
+        "role": str(row["account_role"]), "accountId": int(row["account_id"]),
+        "bindingId": str(row["id"]), "boundAt": str(row["bound_at"]),
+        "mustChangePassword": bool(account["must_change_password"]),
+        "phoneBound": bool(account["phone"]) if row["account_role"] == "student" else None,
+        "corpId": corp_id, "platform": platform, "wecomUserId": user_id,
+    }
 
 
 def resolve_binding(*, corp_id: str, platform: str, wecom_user_id: str) -> dict[str, object]:
@@ -456,13 +555,31 @@ def consume_sso_token(token: str) -> dict[str, object]:
 
 
 def revoke_bindings(
-    *, account_role: str, account_id: int, actor_id: str, binding_id: str | None = None
-) -> None:
+    *, account_role: str, account_id: int, actor_id: str, binding_id: str | None = None,
+    expected_bound_at: str | None = None, request_id: str | None = None,
+) -> dict[str, object]:
     """Revoke a binding (or all account bindings) and outstanding credentials."""
     if account_role not in {"student", "teacher"}:
         raise BotBindingError("账号角色无效")
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        scope = f"unbind:{binding_id or account_role + ':' + str(account_id)}"
+        request_hash = _hash(json.dumps({"bindingId": binding_id, "boundAt": expected_bound_at, "accountRole": account_role, "accountId": account_id}, separators=(",", ":")))
+        replay = _idempotent_response(
+            connection, scope=scope, request_id=request_id, request_hash=request_hash
+        )
+        if replay is not None:
+            return replay
+        if binding_id is not None:
+            current = connection.execute(
+                "SELECT status, account_role, account_id, bound_at FROM wecom_identity_bindings WHERE id = ?",
+                (binding_id,),
+            ).fetchone()
+            if (current is None or current["status"] != "active"
+                    or current["account_role"] != account_role
+                    or int(current["account_id"]) != account_id
+                    or (expected_bound_at is not None and str(current["bound_at"]) != expected_bound_at)):
+                raise BotBindingError("学生绑定已变更，请重新发起解绑")
         sql = "UPDATE wecom_identity_bindings SET status = 'revoked' WHERE account_role = ? AND account_id = ?"
         params: tuple[object, ...] = (account_role, account_id)
         if binding_id is not None:
@@ -493,3 +610,9 @@ def revoke_bindings(
             details={"bindingId": binding_id, "allBindings": binding_id is None},
             connection=connection,
         )
+        response = {"revoked": True, "bindingId": binding_id}
+        _save_idempotent_response(
+            connection, scope=scope, request_id=request_id,
+            request_hash=request_hash, response=response,
+        )
+    return response

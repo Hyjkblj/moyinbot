@@ -1,11 +1,11 @@
 {
   "moyin_base_url": {
-    "description": "Moyin 后端对外地址",
+    "description": "墨印后端对外地址",
     "type": "string",
     "default": "http://127.0.0.1:8000"
   },
   "bot_api_key": {
-    "description": "Moyin BOT_API_KEY",
+    "description": "墨印 BOT_API_KEY",
     "type": "string",
     "secret": true,
     "default": ""
@@ -29,6 +29,31 @@
       "wecom_ai_bot"
     ],
     "default": "weixin_oc"
+  },
+  "nl_routing_mode": {
+    "description": "墨印自然语言命令：enabled 全能力；read_only 只读；shadow 仅判定；off 关闭新路由。解绑仍需明确确认",
+    "type": "string",
+    "options": ["enabled", "read_only", "shadow", "off"],
+    "default": "enabled"
+  },
+  "nl_provider_id": {
+    "description": "歧义查询分类模型 ID；留空复用当前会话模型；明确规则不调用模型",
+    "type": "string",
+    "default": ""
+  },
+  "nl_timeout_seconds": {
+    "description": "歧义分类超时（秒）",
+    "type": "int",
+    "default": 5,
+    "minimum": 1,
+    "maximum": 15
+  },
+  "nl_session_ttl_seconds": {
+    "description": "业务焦点有效期（秒）；码引导最长五分钟，解绑确认最长两分钟",
+    "type": "int",
+    "default": 600,
+    "minimum": 60,
+    "maximum": 1800
   },
   "max_memories": {
     "description": "每个已绑定学生最多保留的明确记忆条数",

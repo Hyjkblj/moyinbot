@@ -36,6 +36,7 @@ from app.repositories.flow_instances import (
     save_node_draft,
     submit_node,
 )
+from app.repositories.bot_work_summary import student_work_summary
 from app.repositories.flow_roster import RosterAccessError
 from app.repositories.student_companion import (
     apply_personality_event,
@@ -46,6 +47,7 @@ from app.repositories.student_companion import (
     set_memory_status,
     update_memory,
     upsert_notification_preferences,
+    set_notification_enabled,
 )
 from app.repositories.student_progress import list_student_progress
 from app.repositories.student_reflection import (
@@ -114,6 +116,23 @@ class BindCodeRequest(BaseModel):
 
 class BindConsumeRequest(BaseModel):
     code: str = Field(min_length=4, max_length=32)
+    requestId: UUID | None = None
+    expectedBindingId: str | None = Field(default=None, min_length=1, max_length=100)
+    expectedBoundAt: str | None = Field(default=None, min_length=1, max_length=64)
+    expectedUnbound: bool | None = None
+
+
+class BindingMutationRequest(BaseModel):
+    requestId: UUID | None = None
+    expectedBindingId: str | None = Field(default=None, min_length=1, max_length=100)
+    expectedBoundAt: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class NotificationEnabledRequest(BaseModel):
+    enabled: bool
+    requestId: UUID | None = None
+    expectedBindingId: str = Field(min_length=1, max_length=100)
+    expectedBoundAt: str = Field(min_length=1, max_length=64)
 
 
 class ClassBindCodeRequest(BaseModel):
@@ -390,6 +409,10 @@ def consume_binding(
             corp_id=service["corpId"],
             platform=service["platform"],
             wecom_user_id=service["userId"],
+            request_id=str(payload.requestId) if payload.requestId else None,
+            expected_binding_id=payload.expectedBindingId,
+            expected_bound_at=payload.expectedBoundAt,
+            expected_unbound=payload.expectedUnbound,
         )
     except BotBindingError as exc:
         write_bot_audit(
@@ -402,14 +425,24 @@ def consume_binding(
 
 
 @router.post("/unbind")
-def unbind_self(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> dict[str, bool]:
-    revoke_bindings(
-        account_role=str(identity["role"]),
-        account_id=int(identity["accountId"]),
-        binding_id=str(identity["bindingId"]),
-        actor_id=f"binding:{identity['bindingId']}",
-    )
-    return {"revoked": True}
+def unbind_self(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+    payload: BindingMutationRequest | None = None,
+) -> dict[str, object]:
+    payload = payload or BindingMutationRequest()
+    if payload.expectedBindingId and payload.expectedBindingId != str(identity["bindingId"]):
+        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新发起解绑")
+    if payload.expectedBoundAt and payload.expectedBoundAt != str(identity["boundAt"]):
+        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新发起解绑")
+    try:
+        return revoke_bindings(
+            account_role=str(identity["role"]), account_id=int(identity["accountId"]),
+            binding_id=str(identity["bindingId"]), actor_id=f"binding:{identity['bindingId']}",
+            expected_bound_at=str(identity["boundAt"]),
+            request_id=str(payload.requestId) if payload.requestId else None,
+        )
+    except BotBindingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/accounts/{account_role}/{account_id}/revoke")
@@ -455,6 +488,21 @@ def bot_student_progress(
     result = list_student_progress(_student_id(identity))
     result.pop("risk", None)
     return result
+
+
+@router.get("/student/work-summary")
+def bot_student_work_summary(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+    flowId: str | None = Query(default=None, max_length=100),
+    offset: int = Query(default=0, ge=0, le=10000),
+    limit: int = Query(default=20, ge=1, le=50),
+    search: str | None = Query(default=None, min_length=1, max_length=160),
+) -> dict[str, object]:
+    _student_id(identity)
+    try:
+        return student_work_summary(identity, flow_id=flowId, offset=offset, limit=limit, search=search)
+    except BotBindingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/student/memories")
@@ -642,6 +690,25 @@ def bot_update_student_notification_preferences(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.patch("/student/notification-preferences/enabled")
+def bot_set_notification_enabled(
+    payload: NotificationEnabledRequest,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+) -> dict[str, object]:
+    if payload.expectedBindingId != str(identity["bindingId"]):
+        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+    if payload.expectedBoundAt != str(identity["boundAt"]):
+        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+    try:
+        return set_notification_enabled(
+            _student_id(identity), channel=str(identity["platform"]), enabled=payload.enabled,
+            binding_id=str(identity["bindingId"]), bound_at=str(identity["boundAt"]),
+            request_id=str(payload.requestId) if payload.requestId else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/student/flows/{flow_id}/enter")
