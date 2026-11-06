@@ -7,7 +7,6 @@ from urllib.parse import quote
 
 from app.core.config import Settings, settings
 
-
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -22,6 +21,19 @@ class ObjectStorageNotConfigured(ObjectStorageError):
 @dataclass(frozen=True)
 class UploadedObject:
     etag: str
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    key: str
+    size_bytes: int
+    last_modified: int
+
+
+@dataclass(frozen=True)
+class ObjectPage:
+    objects: tuple[StoredObject, ...]
+    next_marker: str | None
 
 
 class ObjectStorage:
@@ -95,6 +107,31 @@ class ObjectStorage:
         except Exception as exc:
             raise ObjectStorageError("OSS 下载失败") from exc
         _ensure_success(response, "下载")
+
+    def list_objects(self, prefix: str, *, marker: str = "", limit: int = 200) -> ObjectPage:
+        """Read one bounded OSS page; callers retain the marker between sweeps."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("OSS 列表页大小必须在 1 至 1000 之间")
+        try:
+            response = self._bucket.list_objects(prefix=prefix, marker=marker, max_keys=limit)
+            _ensure_success(response, "列举")
+            objects = tuple(
+                StoredObject(
+                    key=str(item.key), size_bytes=int(getattr(item, "size", 0)),
+                    last_modified=int(getattr(item, "last_modified", 0)),
+                )
+                for item in response.object_list
+            )
+            next_marker = None
+            if response.is_truncated:
+                next_marker = str(getattr(response, "next_marker", "") or (objects[-1].key if objects else ""))
+                if not next_marker or next_marker == marker:
+                    raise ObjectStorageError("OSS 列表分页游标无效")
+            return ObjectPage(objects=objects, next_marker=next_marker)
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            raise ObjectStorageError("OSS 列举失败") from exc
 
     def signed_download_url(self, key: str, filename: str) -> str:
         safe_name = quote(filename, safe="")

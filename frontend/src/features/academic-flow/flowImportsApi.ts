@@ -24,10 +24,18 @@ export type FlowImport = {
   candidate?: { schemaVersion?: string; title?: string; description?: string; config?: { nodes: Array<{ id: string; title: string; kind: string }>; edges: unknown[] };
     annotations?: Array<{ nodeId: string; fieldId: string | null; confidence: number; evidenceRefs: string[]; note: string }>; questions?: string[] };
   rawCandidate?: Record<string, unknown>;
-  validation?: { valid?: boolean; errors?: Array<{ path: string; message: string }>; warnings?: string[]; formSchemas?: Record<string, unknown> };
-  events?: Array<{ id: number; action: string; createdAt: string }>;
+  validation?: { valid?: boolean; manualEdit?: boolean; errors?: Array<{ path: string; message: string }>; warnings?: string[]; formSchemas?: Record<string, unknown> };
+  events?: Array<{ id: number | string; action: string; createdAt: string }>;
   draftHash?: string | null; approvalCurrent?: boolean; reviewError?: string;
 };
+export type ImportWorkspace = FlowImport & {
+  schemaVersion: "1.0";
+  ownerId: number;
+  workspaceToken: string;
+  expiresAt: string;
+  editorJson?: string;
+};
+export type WorkspaceStage = "parse" | "analyze" | "generate" | "validate";
 export type StudentTaskPlan = {
   schemaVersion: string;
   studentCount: number;
@@ -39,12 +47,23 @@ export const flowImportsApi = {
   list: () => request<FlowImport[]>(base),
   get: (id: string) => request<FlowImport>(`${base}/${encodeURIComponent(id)}`),
   byFlow: (id: string) => request<FlowImport | null>(`${base}/by-flow/${encodeURIComponent(id)}`),
-  upload: (files: File[], modelCardId: string, key: string) => {
+  upload: (files: File[], modelCardId: string, draftId: string, signal?: AbortSignal) => {
     const body = new FormData();
     files.forEach((file) => body.append("files", file));
     body.append("modelCardId", modelCardId);
-    return request<FlowImport>(base, { method: "POST", headers: { "Idempotency-Key": key }, body });
+    body.append("draftId", draftId);
+    return request<ImportWorkspace>(`${base}/workspace`, { method: "POST", body, signal });
   },
+  stage: (draft: ImportWorkspace, stage: WorkspaceStage, signal?: AbortSignal) => request<ImportWorkspace>(`${base}/workspace/stage/${stage}`, {
+    method: "POST", body: JSON.stringify({ draft }), signal,
+  }),
+  saveWorkspace: (draft: ImportWorkspace, signal?: AbortSignal) => request<{ task: FlowImport; flow: ServerFlow }>(`${base}/workspace/save-draft`, {
+    method: "POST", body: JSON.stringify({ draft }), signal,
+  }),
+  discardWorkspace: (draft: ImportWorkspace) => request<void>(`${base}/workspace`, { method: "DELETE", body: JSON.stringify({ draft }) }),
+  workspaceDocument: (draft: ImportWorkspace, documentId: string) => request<{ url: string }>(`${base}/workspace/documents/${encodeURIComponent(documentId)}`, {
+    method: "POST", body: JSON.stringify({ draft }),
+  }),
   retry: (task: FlowImport) => request<FlowImport>(`${base}/${task.id}/retry`, { method: "POST", body: JSON.stringify({ expectedVersion: task.version }) }),
   edit: (task: FlowImport, candidate: unknown) => request<FlowImport>(`${base}/${task.id}/candidate`, { method: "PUT", body: JSON.stringify({ expectedVersion: task.version, candidate }) }),
   attach: (task: FlowImport) => request<ServerFlow>(`${base}/${task.id}/save-draft`, { method: "POST", body: JSON.stringify({ expectedVersion: task.version }) }),

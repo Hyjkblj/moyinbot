@@ -82,6 +82,8 @@ def delete_import(import_id, owner):
         row = owned(connection, import_id, owner)
         if row["run_token"] is not None or row["status"] in STAGES:
             raise ImportConflict("任务正在处理中，请等待本阶段结束后再删除")
+        if row["flow_id"]:
+            raise ImportConflict("原文仍关联 OA 流程，请先在流程管理中删除该流程后再删除导入记录")
         documents = json.loads(row["documents_json"])
         keys = [item["storageKey"] for item in documents if item.get("storageKey")]
         connection.execute("DELETE FROM flow_imports WHERE id = ? AND owner_id = ?", (import_id, owner))
@@ -113,6 +115,74 @@ def create_import(import_id, owner, key, request_hash, card_id, documents):
             (import_id, owner, key, request_hash, card_id, canonical(documents), now, now))
         event(connection, import_id, owner, "UPLOADED", {"documents": documents, "modelCardId": card_id})
     return get_import(import_id, owner)
+
+
+def workspace_request(draft):
+    """Stable save identity: UI timestamps, status and validation are not authoritative."""
+    return "workspace:" + str(draft["id"]), digest({
+        name: draft.get(name) for name in
+        ("id", "modelCardId", "documents", "extraction", "analysis", "candidate")
+    })
+
+
+def saved_workspace(draft, owner):
+    from app.repositories.workflows import get_flow
+    key, request_hash = workspace_request(draft)
+    result = find_request(owner, key, request_hash)
+    if result is None:
+        return None
+    if not result["flowId"]:
+        raise ImportConflict("暂存记录的流程已删除，请重新上传文档")
+    return {"task": result, "flow": get_flow(result["flowId"], owner)}
+
+
+def save_workspace(draft, owner, documents, validation):
+    """Persist the first saved JSON and native OA draft together, without a worker."""
+    from app.domain.flow_import import runtime_config
+    from app.repositories.workflows import DuplicateFlowNameError, get_flow
+    key, request_hash = workspace_request(draft)
+    candidate = draft["candidate"]
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        previous = connection.execute(
+            "SELECT * FROM flow_imports WHERE owner_id = ? AND request_key = ?", (owner, key),
+        ).fetchone()
+        if previous is not None:
+            if previous["request_hash"] != request_hash:
+                raise ImportConflict("这份本机草稿已暂存其他版本，请从已有流程继续编辑")
+            if not previous["flow_id"]:
+                raise ImportConflict("暂存记录的流程已删除，请重新上传文档")
+            flow_id, import_id = previous["flow_id"], previous["id"]
+        else:
+            if connection.execute(
+                "SELECT 1 FROM flows WHERE owner_id = ? AND name = ? AND kind = 'normal' AND status != 'archived'",
+                (str(owner), candidate["title"]),
+            ).fetchone():
+                raise DuplicateFlowNameError("存在同名流程，请先修改候选标题")
+            now, import_id, flow_id = utc_now_iso(), str(uuid.uuid4()), str(uuid.uuid4())
+            connection.execute("""INSERT INTO flows
+                (id, name, description, owner_id, draft_config, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (flow_id, candidate["title"], candidate["description"], str(owner),
+                 canonical(runtime_config(candidate)), now, now))
+            connection.execute("""INSERT INTO flow_imports
+                (id, owner_id, request_key, request_hash, model_card_id, status, documents_json,
+                 extraction_json, analysis_json, candidate_json, validation_json, version, flow_id,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                (import_id, owner, key, request_hash, draft["modelCardId"], canonical(documents),
+                 canonical(draft["extraction"]), canonical(draft.get("analysis") or {}),
+                 canonical(candidate), canonical(validation), flow_id, now, now))
+            # Client history is descriptive data, never trusted worker/audit provenance.
+            history = [{"action": str(item.get("action", ""))[:80],
+                        "createdAt": str(item.get("createdAt", ""))[:64]}
+                       for item in (draft.get("events") or [])[-100:] if isinstance(item, dict)]
+            event(connection, import_id, owner, "WORKSPACE_SAVED", {
+                "workspaceId": draft["id"], "candidateHash": digest(candidate),
+                "clientHistory": history,
+            })
+            event(connection, import_id, owner, "DRAFT_ATTACHED", {"flowId": flow_id})
+    return {"task": get_import(import_id, owner), "flow": get_flow(flow_id, owner)}
 
 
 def recover_interrupted():

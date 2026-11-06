@@ -29,9 +29,13 @@ async def lifespan(_: FastAPI):
     from app.services.flow_import_worker import run_flow_import_worker
     import_stop = asyncio.Event()
     import_task = asyncio.create_task(run_flow_import_worker(import_stop))
+    from app.services.flow_import_workspace import run_workspace_cleanup
+    workspace_stop = asyncio.Event()
+    workspace_task = asyncio.create_task(run_workspace_cleanup(workspace_stop))
     try:
         yield
     finally:
+        workspace_stop.set()
         import_stop.set()
         notification_stop.set()
         progress_stop.set()
@@ -42,6 +46,7 @@ async def lifespan(_: FastAPI):
         await export_task
         await cleanup_task
         await import_task
+        await workspace_task
         await stop_audit_worker_pool(worker_pool)
 
 

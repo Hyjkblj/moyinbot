@@ -2,7 +2,9 @@ import { useRef, useState } from "react";
 import { flowImportsApi, type FlowImport } from "./flowImportsApi";
 import "./documentFlowImport.css";
 
-export function ImportEvidence({ task }: { task: FlowImport }) {
+export function ImportEvidence({ task, resolveDocument }: {
+  task: FlowImport; resolveDocument?: (documentId: string) => Promise<{ url: string }>;
+}) {
   const [selectedBlock, setSelectedBlock] = useState<string | null>(null);
   const blockRefs = useRef(new Map<string, HTMLElement>());
   const blocks = task.extraction?.blocks ?? [];
@@ -20,7 +22,7 @@ export function ImportEvidence({ task }: { task: FlowImport }) {
         const win = window.open("", "_blank");
         if (!win) return;
         win.opener = null;
-        flowImportsApi.document(task.id, document.documentId).then(({ url }) => { win.location.href = url; }).catch(() => {
+        (resolveDocument ? resolveDocument(document.documentId) : flowImportsApi.document(task.id, document.documentId)).then(({ url }) => { win.location.href = url; }).catch(() => {
           win.document.body.textContent = "原文读取失败，请关闭此页后重试。";
         });
       }}>{document.fileName} ↗</button>)}</div>
