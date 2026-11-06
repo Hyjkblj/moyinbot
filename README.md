@@ -242,6 +242,7 @@ FastAPI 进程内同时运行审核、导出和用户删除清理任务，无需
 - [文档转 OA 流程设计](./docs/09_document_to_oa_design.md)
 - [文档生成流程使用与实现说明](./docs/document-flow-import-usage.md)
 - [分级下发 OA 设计方案](./docs/10_hierarchical_oa_distribution_design.md)
+- [面向学生最小任务单元的 OA 设计](./docs/11_student_centric_oa_design.md)
 - [实际候选 JSON Schema](./docs/schemas/flow-import-candidate.schema.json)
 - [实际业务分析 JSON Schema](./docs/schemas/flow-import-analysis.schema.json)
 - [完整架构方案参考 Schema](./docs/schemas/document-to-oa-v1.schema.json)
