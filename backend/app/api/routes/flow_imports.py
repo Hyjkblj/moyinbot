@@ -132,6 +132,11 @@ def detail(import_id: str, teacher: Teacher):
     return invoke(repo.get_import, import_id, int(teacher["id"]))
 
 
+@router.get("/{import_id}/student-tasks")
+def student_tasks(import_id: str, teacher: Teacher):
+    return invoke(repo.student_task_plan, import_id, int(teacher["id"]))
+
+
 @router.get("/{import_id}/documents/{document_id}")
 def document_download(import_id: str, document_id: str, teacher: Teacher):
     with get_connection() as connection:
@@ -141,6 +146,12 @@ def document_download(import_id: str, document_id: str, teacher: Teacher):
         raise HTTPException(404, "文档不存在")
     storage = invoke(get_object_storage)
     return {"url": invoke(storage.signed_download_url, document["storageKey"], document["fileName"])}
+
+
+@router.delete("/{import_id}", status_code=204)
+def delete(import_id: str, teacher: Teacher):
+    keys = invoke(repo.delete_import, import_id, int(teacher["id"]))
+    schedule_cleanup(keys)
 
 
 @router.post("/{import_id}/retry", status_code=202)

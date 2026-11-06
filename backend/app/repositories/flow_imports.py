@@ -54,6 +54,40 @@ def get_import(import_id, owner):
         return result
 
 
+def student_task_plan(import_id, owner):
+    from app.domain.student_tasks import compile_student_task_plan
+    with get_connection() as connection:
+        row = owned(connection, import_id, owner)
+        if not row["flow_id"]:
+            raise ImportConflict("请先将候选保存为流程草稿")
+        flow = connection.execute(
+            "SELECT draft_config FROM flows WHERE id = ? AND owner_id = ?",
+            (row["flow_id"], str(owner)),
+        ).fetchone()
+        if flow is None:
+            raise KeyError(row["flow_id"])
+        students = [dict(item) for item in connection.execute(
+            """SELECT student_no AS studentNo, name FROM flow_roster_entries
+               WHERE flow_id = ? AND status = 'active' ORDER BY student_no""",
+            (row["flow_id"],),
+        )]
+        return compile_student_task_plan(json.loads(flow["draft_config"]), students,
+                                         source=f"flow:{row['flow_id']}")
+
+
+def delete_import(import_id, owner):
+    """Delete an owner's import history and return original object keys for cleanup."""
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = owned(connection, import_id, owner)
+        if row["run_token"] is not None or row["status"] in STAGES:
+            raise ImportConflict("任务正在处理中，请等待本阶段结束后再删除")
+        documents = json.loads(row["documents_json"])
+        keys = [item["storageKey"] for item in documents if item.get("storageKey")]
+        connection.execute("DELETE FROM flow_imports WHERE id = ? AND owner_id = ?", (import_id, owner))
+        return keys
+
+
 def list_imports(owner):
     with get_connection() as connection:
         return [serialize(row, False) for row in connection.execute(

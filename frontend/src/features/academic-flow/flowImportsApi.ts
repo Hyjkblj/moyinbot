@@ -28,6 +28,12 @@ export type FlowImport = {
   events?: Array<{ id: number; action: string; createdAt: string }>;
   draftHash?: string | null; approvalCurrent?: boolean; reviewError?: string;
 };
+export type StudentTaskPlan = {
+  schemaVersion: string;
+  studentCount: number;
+  taskCount: number;
+  students: Array<{ studentId: string; studentNo: string; name: string; tasks: Array<{ id: string; title: string; instruction: string; kind: string; status: string; deadline: string | null; reviewRequired: boolean }>; conflicts: string[]; unresolvedQuestions: string[] }>;
+};
 const base = "/api/flow-imports";
 export const flowImportsApi = {
   list: () => request<FlowImport[]>(base),
@@ -44,4 +50,6 @@ export const flowImportsApi = {
   attach: (task: FlowImport) => request<ServerFlow>(`${base}/${task.id}/save-draft`, { method: "POST", body: JSON.stringify({ expectedVersion: task.version }) }),
   review: (task: FlowImport, decision: "approve" | "reject", comment: string) => request<FlowImport>(`${base}/${task.id}/review`, { method: "POST", body: JSON.stringify({ expectedVersion: task.version, expectedDraftHash: task.draftHash, decision, comment, confirmed: true }) }),
   document: (taskId: string, documentId: string) => request<{ url: string }>(`${base}/${taskId}/documents/${documentId}`),
+  studentTasks: (taskId: string) => request<StudentTaskPlan>(`${base}/${taskId}/student-tasks`),
+  delete: (taskId: string) => request<void>(`${base}/${encodeURIComponent(taskId)}`, { method: "DELETE" }),
 };

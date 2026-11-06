@@ -16,6 +16,9 @@
 .document-import-setup select { padding: 10px; border: 1px solid #ccd6e4; border-radius: 6px; background: #fff; }
 .document-import-setup p { font-size: 13px; color: #667085; }
 .document-import-history { display: flex; width: 100%; justify-content: space-between; text-align: left; margin-bottom: 8px; gap: 20px; }
+.document-import-history-row { display: flex; gap: 8px; align-items: stretch; margin-bottom: 8px; }
+.document-import-history-row .document-import-history { margin-bottom: 0; }
+.document-import-delete { color: #a33b3b !important; white-space: nowrap; }
 .document-import-status { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 12px 0; }
 .document-import-status span, .document-import-status small { color: #667085; font-size: 12px; }
 .document-import-evidence { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin: 16px 0; }
@@ -32,6 +35,9 @@
 .document-import-json { display: grid; gap: 12px; }
 .document-import-json textarea { width: 100%; min-height: 280px; box-sizing: border-box; font: 12px/1.6 monospace; border: 1px solid #ccd6e4; border-radius: 6px; padding: 12px; }
 .document-import-dialog > footer { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-top: 18px; }
+.student-task-preview { margin-top: 16px; padding: 14px; border: 1px solid #dce4ef; border-radius: 8px; background: #fbfdff; }
+.student-task-preview article { padding: 8px 0; border-top: 1px solid #edf1f6; }
+.student-task-preview ul { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
 .document-import-checklist { border: 1px solid #dce4ef; border-radius: 6px; padding: 12px; }
 .document-import-checklist label { display: flex; gap: 8px; align-items: center; margin: 10px 0; font-size: 13px; }
 .document-import-checklist label:last-child { display: grid; }

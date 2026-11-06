@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ServerFlow } from "./api";
 import { modelCardsApi, type ModelCard } from "../admin/modelCardsApi";
-import { flowImportsApi, importStatusLabels, processingImportStates, type FlowImport } from "./flowImportsApi";
+import { flowImportsApi, importStatusLabels, processingImportStates, type FlowImport, type StudentTaskPlan } from "./flowImportsApi";
 import { ImportEvidence } from "./ImportEvidence";
 
 function errorMessage(reason: unknown) {
@@ -19,6 +19,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   const [error, setError] = useState("");
   const [json, setJson] = useState("");
   const [editing, setEditing] = useState(false);
+  const [taskPlan, setTaskPlan] = useState<StudentTaskPlan | null>(null);
   const uploadKey = useRef(crypto.randomUUID());
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -69,12 +70,13 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
         if (files.length > 3 || files.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 * 1024) throw new Error("请选择 1–3 份文件，总大小不超过 50 MB");
         setTask(await flowImportsApi.upload(files, cardId, uploadKey.current));
       })}>{busy ? "上传中…" : "上传并开始分析"}</button>
-      <h3>继续已有任务</h3>{tasks.length ? tasks.map((item) => <button className="document-import-history" type="button" key={item.id} disabled={busy} onClick={() => void perform(async () => { setTask(await flowImportsApi.get(item.id)); setEditing(false); })}><span>{item.documents.map((doc) => doc.fileName).join("、")}</span><small>{importStatusLabels[item.status]}</small></button>) : <p>暂无导入记录。</p>}
+      <h3>继续已有任务</h3>{tasks.length ? tasks.map((item) => <div className="document-import-history-row" key={item.id}><button className="document-import-history" type="button" disabled={busy} onClick={() => void perform(async () => { setTask(await flowImportsApi.get(item.id)); setEditing(false); })}><span>{item.documents.map((doc) => doc.fileName).join("、")}</span><small>{importStatusLabels[item.status]}</small></button><button type="button" className="document-import-delete" disabled={busy || processingImportStates.has(item.status)} onClick={() => void perform(async () => { if (!window.confirm("删除这条任务记录？原文也会进入清理队列。")) return; await flowImportsApi.delete(item.id); setTasks((current) => current.filter((candidate) => candidate.id !== item.id)); })}>删除</button></div>) : <p>暂无导入记录。</p>}
     </div> : <>
       <div className="document-import-status" role="status"><strong>{importStatusLabels[task.status] ?? task.status}</strong><span>候选版本 {task.version}</span>{processing ? <small>可以关闭窗口，后台会继续处理。</small> : null}</div>
       {task.failure ? <p role="alert" className="dialog-error">{task.failure.errorMessage}</p> : null}
       <ImportEvidence task={task} />
       {editing ? <label className="document-import-json">编辑候选 JSON<textarea spellCheck={false} value={json} onChange={(event) => setJson(event.target.value)} /><button type="button" disabled={busy} onClick={() => void perform(async () => { const next = await flowImportsApi.edit(task, JSON.parse(json)); setTask(next); setEditing(false); })}>保存并重新校验</button></label> : null}
+      {task.flowId ? <StudentTaskPreview taskPlan={taskPlan} onLoad={() => void perform(async () => setTaskPlan(await flowImportsApi.studentTasks(task.id)))} /> : null}
       <footer>
         <button type="button" disabled={busy} onClick={() => { setTask(null); setEditing(false); void flowImportsApi.list().then(setTasks).catch(() => {}); }}>返回任务列表</button>
         {!task.flowId && ["PENDING_REVIEW", "VALIDATING_FAILED", "REJECTED"].includes(task.status) ? <button type="button" disabled={busy} onClick={() => { setJson(JSON.stringify(task.rawCandidate ?? task.candidate, null, 2)); setEditing((value) => !value); }}>编辑候选 JSON</button> : null}
@@ -83,4 +85,11 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
       </footer>
     </>}
   </dialog>;
+}
+
+function StudentTaskPreview({ taskPlan, onLoad }: { taskPlan: StudentTaskPlan | null; onLoad: () => void }) {
+  if (!taskPlan) return <section className="student-task-preview"><h3>学生任务预览</h3><p>按当前名单计算每名学生实际需要完成的任务。</p><button type="button" onClick={onLoad}>计算学生任务</button></section>;
+  return <section className="student-task-preview"><h3>学生任务预览</h3><p>共 {taskPlan.studentCount} 名学生，{taskPlan.taskCount} 项任务。</p>
+    {taskPlan.students.slice(0, 20).map((student) => <article key={student.studentId}><strong>{student.name}（{student.studentNo}）</strong><ul>{student.tasks.map((item) => <li key={item.id}>□ {item.title}{item.deadline ? ` · 截止 ${item.deadline}` : ""}{item.reviewRequired ? " · 需审核" : ""}</li>)}</ul></article>)}
+    {taskPlan.studentCount > 20 ? <small>仅显示前 20 名，发布前可导出完整计划。</small> : null}</section>;
 }
