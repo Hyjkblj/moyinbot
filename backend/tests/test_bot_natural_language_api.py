@@ -101,7 +101,6 @@ def test_work_summary_is_read_only_and_does_not_expose_configuration(bot_client)
     assert "password" not in response.text and "risk" not in response.text
     with get_connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM flow_instances").fetchone()[0] == 0
-        assert connection.execute("SELECT COUNT(*) FROM student_progress_snapshots").fetchone()[0] == 0
     denied = _request(bot_client, "GET", "/api/bot/student/work-summary", user_id="another-user")
     assert denied.status_code == 403
     assert _request(bot_client, "GET", f"/api/bot/student/work-summary?flowId={uuid4()}").json()["items"] == []

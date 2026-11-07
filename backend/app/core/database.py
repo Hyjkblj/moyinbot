@@ -614,6 +614,38 @@ def _apply_flow_authoring_migration(connection: sqlite3.Connection) -> None:
     connection.commit()
 
 
+def _apply_flow_authoring_metadata_compaction(connection: sqlite3.Connection) -> None:
+    """Remove candidate fields duplicated by the native OA flow columns."""
+    migration_id = "20261107_compact_flow_authoring_metadata"
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)).fetchone():
+        return
+    connection.execute("BEGIN IMMEDIATE")
+    rows = connection.execute(
+        "SELECT id, authoring_meta_json FROM flows WHERE authoring_meta_json IS NOT NULL"
+    ).fetchall()
+    for row in rows:
+        try:
+            metadata = json.loads(row["authoring_meta_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        candidate = metadata.get("candidate")
+        if not isinstance(candidate, dict):
+            continue
+        metadata["candidate"] = {
+            key: value for key, value in candidate.items()
+            if key not in {"title", "description", "config"}
+        }
+        connection.execute(
+            "UPDATE flows SET authoring_meta_json = ? WHERE id = ?",
+            (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")), row["id"]),
+        )
+    connection.execute(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        (migration_id, datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
+
+
 def initialize_database() -> None:
     with get_connection() as connection:
         _apply_node_submissions_rename(connection)
@@ -626,15 +658,15 @@ def initialize_database() -> None:
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
         _apply_flow_authoring_migration(connection)
+        _apply_flow_authoring_metadata_compaction(connection)
         _apply_student_companion_migration(connection)
         from app.core.student_reflection_migration import migrate_student_reflection
         migrate_student_reflection(connection)
         from app.core.psychology_removal_migration import remove_psychology_workflows
         remove_psychology_workflows(connection)
         _apply_student_progress_risk_migration(connection)
-        from app.core.student_progress_migration import migrate_progress_cache
-        migrate_progress_cache(connection)
         _apply_student_risk_refresh_removal(connection)
+        _apply_student_progress_snapshot_removal(connection)
         bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
         if 'binding_id' not in bot_sso_columns:
             connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
@@ -805,44 +837,15 @@ def _apply_student_companion_migration(connection: sqlite3.Connection) -> None:
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:
-    """Persist explainable progress snapshots and reviewable risk bands."""
+    """Retain the historical migration marker without recreating retired tables."""
     migration_id = "20261105_student_progress_risk"
     if connection.execute(
         "SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)
     ).fetchone():
         return
-
     connection.execute("BEGIN IMMEDIATE")
     connection.executescript(
         """
-        CREATE TABLE IF NOT EXISTS student_progress_snapshots (
-            id TEXT PRIMARY KEY,
-            snapshot_key TEXT NOT NULL UNIQUE,
-            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
-            flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
-            flow_version_id TEXT NOT NULL REFERENCES flow_versions(id) ON DELETE CASCADE,
-            as_of TEXT NOT NULL,
-            completed_required INTEGER NOT NULL CHECK(completed_required >= 0),
-            total_required INTEGER NOT NULL CHECK(total_required >= 0),
-            remaining_required INTEGER NOT NULL CHECK(remaining_required >= 0),
-            pace_7d REAL NOT NULL DEFAULT 0 CHECK(pace_7d >= 0),
-            pace_30d REAL NOT NULL DEFAULT 0 CHECK(pace_30d >= 0),
-            median_submit_hours REAL,
-            overdue_hours REAL NOT NULL DEFAULT 0 CHECK(overdue_hours >= 0),
-            rejection_rate REAL NOT NULL DEFAULT 0 CHECK(rejection_rate >= 0 AND rejection_rate <= 1),
-            last_active_at TEXT,
-            predicted_finish_at TEXT,
-            completion_probability REAL CHECK(completion_probability IS NULL OR (completion_probability >= 0 AND completion_probability <= 1)),
-            confidence_interval_json TEXT NOT NULL DEFAULT '{}',
-            model_version TEXT NOT NULL DEFAULT 'rules-v1',
-            evidence_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_student_progress_account_as_of
-            ON student_progress_snapshots(account_id, as_of DESC);
-        CREATE INDEX IF NOT EXISTS idx_student_progress_instance_as_of
-            ON student_progress_snapshots(flow_instance_id, as_of DESC);
-
         CREATE INDEX IF NOT EXISTS idx_flow_instances_student_version_active
             ON flow_instances(student_account_id, flow_version_id, last_active_at DESC);
         CREATE INDEX IF NOT EXISTS idx_node_instances_flow_status
@@ -851,6 +854,20 @@ def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> No
             ON node_submissions(node_instance_id, attempt_no, submitted_at, status);
         """
     )
+    connection.execute(
+        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+        (migration_id, datetime.now(UTC).isoformat()),
+    )
+    connection.commit()
+
+
+def _apply_student_progress_snapshot_removal(connection: sqlite3.Connection) -> None:
+    """Drop the retired persisted progress snapshot cache."""
+    migration_id = "20261107_remove_student_progress_snapshots"
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)).fetchone():
+        return
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute("DROP TABLE IF EXISTS student_progress_snapshots")
     connection.execute(
         "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
         (migration_id, datetime.now(UTC).isoformat()),

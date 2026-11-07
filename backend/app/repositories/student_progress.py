@@ -1,9 +1,7 @@
-"""Current workflow facts with optional progress snapshots."""
+"""Current workflow facts calculated from the live OA runtime."""
 
 from __future__ import annotations
 
-import json
-import uuid
 from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any
@@ -15,7 +13,6 @@ from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
 
 MODEL_VERSION = "rules-v2"
-CACHE_SECONDS = 300
 # Match the student's flow list: active roster, normal account and the latest
 # published version. A LEFT JOIN retains students who have never entered.
 _VISIBLE = """
@@ -42,22 +39,6 @@ def _parse(value: object) -> datetime | None:
         return parse_datetime(str(value)) if value else None
     except (TypeError, ValueError):
         return None
-
-
-def _observation_time(value: datetime | None = None) -> datetime:
-    """Only freeze currently observable state; this is not historical replay."""
-    current = _now()
-    if value is not None and abs((_now(value) - current).total_seconds()) > 30:
-        raise ValueError("只能冻结当前业务状态，不能从实时数据库回填历史预测")
-    return current
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def _bucket(as_of: datetime) -> str:
-    return as_of.replace(minute=as_of.minute // 5 * 5, second=0, microsecond=0).isoformat()
 
 
 def _visible_rows(connection: Any, account_id: int | None = None, owner_id: int | None = None):
@@ -214,87 +195,10 @@ def _instance_snapshot(connection: Any, row: Any, as_of: datetime) -> dict[str, 
     }
 
 
-def _freeze_snapshot(connection: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
-    key = f"{snapshot['accountId']}:{snapshot['flowVersionId']}:{MODEL_VERSION}:{_bucket(_parse(snapshot['asOf']))}"
-    existing = connection.execute(
-        "SELECT id, payload_json FROM student_progress_snapshots WHERE snapshot_key = ?",
-        (key,),
-    ).fetchone()
-    if existing:
-        return json.loads(existing["payload_json"])
-    snapshot = {**snapshot, "snapshotId": str(uuid.uuid4())}
-    connection.execute(
-        """INSERT INTO student_progress_snapshots
-           (id, snapshot_key, account_id, flow_instance_id, flow_version_id, as_of,
-            completed_required, total_required, remaining_required, pace_7d, pace_30d,
-            median_submit_hours, overdue_hours, rejection_rate, last_active_at,
-            predicted_finish_at, completion_probability, confidence_interval_json,
-            model_version, evidence_json, created_at, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            snapshot["snapshotId"],
-            key,
-            snapshot["accountId"],
-            snapshot["flowInstanceId"],
-            snapshot["flowVersionId"],
-            snapshot["asOf"],
-            snapshot["completedRequired"],
-            snapshot["totalRequired"],
-            snapshot["remainingRequired"],
-            snapshot["pace7d"],
-            snapshot["pace30d"],
-            snapshot["medianSubmitHours"],
-            snapshot["overdueHours"],
-            snapshot["rejectionRate"],
-            snapshot["lastActiveAt"],
-            snapshot["predictedFinishAt"],
-            snapshot["completionProbability"],
-            _json(snapshot["confidenceInterval"]),
-            MODEL_VERSION,
-            _json(snapshot["evidence"]),
-            snapshot["asOf"],
-            _json(snapshot),
-        ),
-    )
-    return snapshot
-
-
-def refresh_student_progress(
-    account_id: int, as_of: datetime | None = None, *, owner_id: int | None = None
-) -> dict[str, Any]:
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        current = _observation_time(as_of)
-        rows = _visible_rows(connection, account_id, owner_id)
-        snapshots = [
-            _freeze_snapshot(connection, _instance_snapshot(connection, row, current))
-            for row in rows
-        ]
-        return {"accountId": account_id, "asOf": current.isoformat(), "snapshots": snapshots}
-
-
 def list_student_progress(account_id: int) -> dict[str, Any]:
-    """Read cache or calculate current facts without writing during a GET."""
+    """Calculate current OA facts without a persisted progress cache."""
     current = _now()
     with get_connection() as connection:
-        connection.execute("BEGIN")
         rows = _visible_rows(connection, account_id)
-        snapshots = []
-        for row in rows:
-            cached = connection.execute(
-                """SELECT payload_json FROM student_progress_snapshots
-                   WHERE account_id = ? AND flow_version_id = ? AND model_version = ?
-                     AND as_of <= ? ORDER BY as_of DESC LIMIT 1""",
-                (account_id, row["flow_version_id"], MODEL_VERSION, current.isoformat()),
-            ).fetchone()
-            snapshot = (
-                json.loads(cached["payload_json"]) if cached and cached["payload_json"] else None
-            )
-            if (
-                not snapshot
-                or (current - _parse(snapshot["asOf"])).total_seconds() >= CACHE_SECONDS
-                or snapshot["flowInstanceId"] != row["instance_id"]
-            ):
-                snapshot = _instance_snapshot(connection, row, current)
-            snapshots.append(snapshot)
+        snapshots = [_instance_snapshot(connection, row, current) for row in rows]
     return {"accountId": account_id, "asOf": current.isoformat(), "snapshots": snapshots}

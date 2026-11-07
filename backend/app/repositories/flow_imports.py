@@ -52,6 +52,43 @@ def _documents(row):
     return value if isinstance(value, list) else []
 
 
+def _candidate_config(row):
+    """Rebuild the authoring config from the canonical OA draft config."""
+    try:
+        config = json.loads(row["draft_config"] or "{}")
+    except (TypeError, ValueError):
+        return {"nodes": [], "edges": []}
+    if not isinstance(config, dict):
+        return {"nodes": [], "edges": []}
+    config = dict(config)
+    nodes = []
+    for raw_node in config.get("nodes", []):
+        if not isinstance(raw_node, dict):
+            continue
+        node = dict(raw_node)
+        manual_review = bool(node.get("fileReviewSteps"))
+        for key in ("x", "y", "status", "auditScriptName", "auditScriptType",
+                    "scanAuditEnabled", "fileReviewSteps"):
+            node.pop(key, None)
+        node["manualReview"] = manual_review
+        nodes.append(node)
+    config["nodes"] = nodes
+    return config
+
+
+def _candidate(row, metadata):
+    value = metadata.get("candidate")
+    candidate = dict(value) if isinstance(value, dict) else {}
+    if "config" not in candidate:
+        candidate.update({
+            "schemaVersion": "1.0",
+            "title": row["name"],
+            "description": row["description"],
+            "config": _candidate_config(row),
+        })
+    return candidate
+
+
 def serialize(row, detail=True):
     metadata = _metadata(row)
     result = {
@@ -67,7 +104,7 @@ def serialize(row, detail=True):
     }
     if detail:
         for name in ("extraction", "analysis", "candidate", "validation"):
-            result[name] = metadata.get(name, {})
+            result[name] = _candidate(row, metadata) if name == "candidate" else metadata.get(name, {})
     with get_connection() as connection:
         result["events"] = [{
             "id": item["id"],
@@ -134,11 +171,16 @@ def saved_workspace(draft, owner):
 
 
 def _authoring_metadata(draft, validation):
+    candidate = draft.get("candidate") or {}
+    compact_candidate = {
+        key: value for key, value in candidate.items()
+        if key not in {"title", "description", "config"}
+    }
     return canonical({
         "modelCardId": draft["modelCardId"],
         "extraction": draft.get("extraction") or {},
         "analysis": draft.get("analysis") or {},
-        "candidate": draft.get("candidate") or {},
+        "candidate": compact_candidate,
         "validation": validation or draft.get("validation") or {},
     })
 
