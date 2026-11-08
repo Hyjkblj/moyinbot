@@ -514,7 +514,10 @@ class JournalStore:
             if key.startswith("deletions/"):
                 continue
             related = isinstance(value, dict) and (
-                value.get("subjectKey") == subject or subject in value.get("subjects", [])
+                value.get("subjectKey") == subject or value.get("issuedBy") == subject
+                or subject in value.get("subjects", [])
+                or (isinstance(value.get("event"), dict)
+                    and value["event"].get("subjectKey") == subject)
                 or value.get("bindingId") in binding_ids
                 or (isinstance(value.get("lease"), dict) and value["lease"].get("bindingId") in binding_ids)
             )

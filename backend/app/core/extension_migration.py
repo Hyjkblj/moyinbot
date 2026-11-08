@@ -154,12 +154,17 @@ def enforce_restore_fences():
     from app.core.database import get_connection
     tx = current_state()
     disabled = 0
+    revoked_codes = 0
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         for key, tombstone in tx.scan("deletions/"):
             if tombstone["status"] != "purged":
                 continue
             subject = key[10:]
+            for code_key, code in tx.scan("bindCodes/"):
+                if code.get("subjectKey") == subject or code.get("issuedBy") == subject:
+                    tx.delete(code_key)
+                    revoked_codes += 1
             role, number = subject_identity(subject)
             row = connection.execute(f"SELECT id FROM {role}_accounts WHERE id=?", (number,)).fetchone()
             if row is None or subject_key(role, number, connection, allow_inactive=True, allow_frozen=True) != subject:
@@ -167,7 +172,7 @@ def enforce_restore_fences():
             connection.execute(f"UPDATE {role}_accounts SET status='disabled' WHERE id=?", (number,))
             connection.execute(f"DELETE FROM {role}_sessions WHERE {role}_account_id=?", (number,))
             disabled += 1
-    return {"restoredAccountsDisabled": disabled}
+    return {"restoredAccountsDisabled": disabled, "restoredBindCodesRevoked": revoked_codes}
 
 
 @command
@@ -220,12 +225,28 @@ def purge_subject(subject):
         related = isinstance(value, dict) and (
             value.get("subjectKey") == subject or value.get("issuedBy") == subject
             or subject in value.get("subjects", [])
+            or (isinstance(value.get("event"), dict)
+                and value["event"].get("subjectKey") == subject)
             or value.get("bindingId") in binding_ids
             or (isinstance(value.get("lease"), dict) and value["lease"].get("bindingId") in binding_ids)
             or any(isinstance(binding, dict) and binding.get("id") in binding_ids
                    for binding in value.get("bindings", []))
         )
         if key.startswith("subjects/" + subject + "/") or related:
+            if key.startswith("deferredAudits/"):
+                audit_id = key.rsplit("/", 1)[-1]
+                cancellation_key = "cancelledAudits/" + audit_id
+                if tx.get(cancellation_key) is None:
+                    event = value.get("event")
+                    tx.put(cancellation_key, {
+                        "auditId": int(value.get("auditId", audit_id)),
+                        "action": value.get("action"),
+                        "subjectKey": value.get("subjectKey") or (
+                            event.get("subjectKey", subject) if isinstance(event, dict) else subject
+                        ),
+                        "reason": "subject_purged",
+                        "createdAt": datetime.now(UTC).isoformat(),
+                    })
             tx.delete(key)
     tx.put("deletions/" + subject, {"status": "purged", "at": datetime.now(UTC).isoformat()})
     # The command dispatcher checkpoints after committing this entire JSON

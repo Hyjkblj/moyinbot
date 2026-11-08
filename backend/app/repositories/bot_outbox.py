@@ -13,6 +13,8 @@ from app.core.extension_state import command, current_state, subject_key, subjec
 
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
+_DEFERRED_AUDIT_PREFIX = "deferredAudits/"
+_CANCELLED_AUDIT_PREFIX = "cancelledAudits/"
 
 
 class OutboxConflictError(ValueError):
@@ -94,27 +96,110 @@ def enqueue_json_event(event_type, business_key, account_role, account_id, paylo
 def ingest_business_events(limit=300):
     tx = current_state()
     cursor = int(tx.get("control/auditCursor", 0))
+
+    def subject_state(subject: str) -> str:
+        """Return active, temporarily inactive, or permanently stale.
+
+        The generation in an audit event is the fence for its subject.  A
+        disabled account keeps that generation and can be replayed later;
+        deletion or account recreation changes the fence permanently.
+        """
+        try:
+            role, number = subject_identity(subject)
+        except (TypeError, ValueError):
+            return "permanent"
+        if tx.get("deletions/" + subject) is not None:
+            return "permanent"
+        with get_connection() as connection:
+            row = connection.execute(
+                f"SELECT status{', account_kind' if role == 'student' else ''}, created_at "
+                f"FROM {role}_accounts WHERE id = ?", (number,)
+            ).fetchone()
+            if row is None:
+                return "permanent"
+            try:
+                current = subject_key(
+                    role, number, connection=connection,
+                    allow_frozen=True, allow_inactive=True,
+                )
+            except ValueError:
+                return "permanent"
+        if current != subject:
+            return "permanent"
+        if role == "student" and row["account_kind"] != "normal":
+            return "permanent"
+        if row["status"] != "active":
+            return "inactive"
+        return "active"
+
+    def cancel_audit(audit_id: int, action: str, event: dict[str, Any], reason: str) -> None:
+        key = _CANCELLED_AUDIT_PREFIX + str(audit_id)
+        if tx.get(key) is None:
+            tx.put(key, {
+                "auditId": int(audit_id), "action": action,
+                "subjectKey": event.get("subjectKey"), "reason": reason,
+                "createdAt": _iso(_now()),
+            })
+
+    def apply_audit(audit_id: int, action: str, event: dict[str, Any]) -> bool:
+        subject = event["subjectKey"]
+        state = subject_state(subject)
+        if state == "inactive":
+            # Keep the complete event until the same account generation is
+            # active again.  The marker is durable before the global cursor
+            # advances, so one disabled account cannot block other subjects.
+            deferred_key = _DEFERRED_AUDIT_PREFIX + str(audit_id)
+            if tx.get(deferred_key) is None:
+                tx.put(deferred_key, {
+                    "auditId": int(audit_id), "action": action,
+                    "subjectKey": subject, "event": event,
+                    "deferredAt": _iso(_now()),
+                })
+            return False
+        if state == "permanent":
+            cancel_audit(audit_id, action, event, "subject_changed")
+            deferred_key = _DEFERRED_AUDIT_PREFIX + str(audit_id)
+            if tx.get(deferred_key) is not None:
+                tx.delete(deferred_key)
+            return True
+        if action == "extension.notification":
+            _insert(
+                subject, event["eventType"], event["businessKey"],
+                event["payload"], event.get("availableAt"),
+                event.get("maxAttempts", 8),
+            )
+        else:
+            from app.repositories.student_companion import apply_personality_event
+            role, number = subject_identity(subject)
+            if role == "student":
+                apply_personality_event(
+                    number, event_type=event["eventType"],
+                    source_ref=event["sourceRef"], reason=event["reason"],
+                )
+        deferred_key = _DEFERRED_AUDIT_PREFIX + str(audit_id)
+        if tx.get(deferred_key) is not None:
+            tx.delete(deferred_key)
+        return True
+
+    count = 0
+    # Replay durable per-subject deferrals before reading newer SQL rows.  The
+    # SQL cursor has already passed these IDs, so this is the only replay path.
+    for key, deferred in sorted(tx.scan(_DEFERRED_AUDIT_PREFIX), key=lambda item: item[0]):
+        event = deferred.get("event") or {}
+        if apply_audit(
+            int(deferred.get("auditId", key.rsplit("/", 1)[-1])),
+            str(deferred.get("action", "")), event,
+        ):
+            tx.delete(key)
+            count += 1
+
     with get_connection() as conn:
         rows = conn.execute("SELECT id,action,after_data FROM audit_logs WHERE id > ? ORDER BY id LIMIT ?", (cursor, max(1, min(limit, 1000)))).fetchall()
-    count = 0
     for row in rows:
         if row["action"] in {"extension.notification", "extension.affect"}:
             event = json.loads(row["after_data"])
-            subject = event["subjectKey"]
-            try:
-                validate_subject(subject)
-            except ValueError:
-                continue
-            if row["action"] == "extension.notification":
-                _insert(subject, event["eventType"], event["businessKey"], event["payload"],
-                    event.get("availableAt"), event.get("maxAttempts", 8))
-            else:
-                from app.repositories.student_companion import apply_personality_event
-                role, number = subject_identity(subject)
-                if role == "student":
-                    apply_personality_event(number, event_type=event["eventType"],
-                        source_ref=event["sourceRef"], reason=event["reason"])
-            count += 1
+            if apply_audit(row["id"], row["action"], event):
+                count += 1
     if rows:
         tx.put("control/auditCursor", rows[-1]["id"])
     return count

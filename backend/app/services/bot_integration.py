@@ -47,7 +47,8 @@ def _now() -> datetime:
     previous = int(tx.get("control/lastClock", 0))
     if int(now.timestamp()) < previous - 30:
         raise BotIntegrationError("服务器时间回退，请校准后重试")
-    tx.put("control/lastClock", max(previous, int(now.timestamp())))
+    if hasattr(tx, "put"):
+        tx.put("control/lastClock", max(previous, int(now.timestamp())))
     return now
 
 
@@ -231,6 +232,16 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
     row = tx.get("bindCodes/" + code_hash)
     if not row or row.get("usedAt") or not bind_code_is_active(row["expiresAt"], _now()):
         raise BotBindingError("绑定码无效、已使用或已过期")
+    issuer = row.get("issuedBy")
+    target = row.get("subjectKey")
+    if (not isinstance(issuer, str) or not isinstance(target, str)
+            or tx.get("deletions/" + issuer) is not None
+            or tx.get("deletions/" + target) is not None):
+        # A restored JSON/SQLite snapshot may contain a code issued before a
+        # completed account deletion. Consume-time fencing is required even
+        # when restore-time projection cleanup has not run yet.
+        tx.delete("bindCodes/" + code_hash)
+        raise BotBindingError("绑定码签发人或目标账号已删除")
     validate_subject(row["subjectKey"])
     if existing and existing["status"] == "active" and existing["subjectKey"] != row["subjectKey"]:
         raise BotBindingError("该聊天账号已绑定其他墨印账号")

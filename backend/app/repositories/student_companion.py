@@ -79,7 +79,13 @@ def _expires(value: str | None) -> str | None:
 
 
 def _check_capacity(subject: str, memory_id: str, value: dict[str, Any]) -> None:
-    items = dict(_memories(subject))
+    # Deleted and superseded memories remain as tombstones/history, but neither
+    # is part of the active memory budget. This also lets a merge retire its
+    # inputs and create the replacement in one JSON transaction.
+    items = {
+        key: row for key, row in _memories(subject)
+        if row.get("status") not in {"deleted", "superseded"}
+    }
     items[memory_id] = value
     if len(items) > MAX_MEMORY_ITEMS or sum(len(_json(row).encode("utf-8")) for row in items.values()) > MAX_MEMORY_TOTAL_BYTES:
         raise ValueError("个人记忆已达到容量上限，请整理后重试")
@@ -109,7 +115,7 @@ def create_memory(account_id: int, *, content: Any, memory_type: str = "preferen
         raise ValueError("记忆状态无效")
     content = _content(content)
     for memory_id, value in _memories(subject):
-        if value["status"] != "deleted" and value["memoryType"] == memory_type and _json(value["content"]) == _json(content):
+        if value["status"] in {"active", "proposed"} and value["memoryType"] == memory_type and _json(value["content"]) == _json(content):
             return _memory_row(memory_id, value, account_id)
     now = _now()
     value = {"memoryType": memory_type, "content": content, "sourceType": source_type,
@@ -164,7 +170,7 @@ def update_memory(account_id: int, memory_id: str, *, content: Any, confidence: 
     if old is None or old["status"] == "deleted":
         return None
     for other_id, other in _memories(subject):
-        if (other_id != memory_id and other["status"] != "deleted" and other["memoryType"] == old["memoryType"]
+        if (other_id != memory_id and other["status"] in {"active", "proposed"} and other["memoryType"] == old["memoryType"]
                 and _json(other["content"]) == _json(content)):
             raise ValueError("已存在相同的学生记忆")
     value = {**old, "content": content, "updatedAt": _now(), "version": int(old["version"]) + 1}

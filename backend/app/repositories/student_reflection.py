@@ -259,7 +259,7 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
     expires = (datetime.now(UTC) + timedelta(hours=48)).isoformat() if memory_type == "support_signal" else None
     if kind == "update":
         memory_id = targets[0]["id"]
-        if any(other_id != memory_id and row["status"] != "deleted" and row["memoryType"] == memory_type
+        if any(other_id != memory_id and row["status"] in {"active", "proposed"} and row["memoryType"] == memory_type
                and _json(row["content"]) == _json(content) for other_id, row in _memories(subject)):
             raise ValueError("已存在相同的学生记忆")
         value = {key: value for key, value in targets[0].items() if key != "id"}
@@ -269,6 +269,12 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
         _check_capacity(subject, memory_id, value)
         current_state().put(_memory_prefix(subject) + memory_id, value)
         return [memory_id], [memory_id]
+    if kind == "merge":
+        # Retire merge inputs before creating the replacement. The surrounding
+        # JSON command is atomic, so a later validation failure rolls these
+        # status changes back together with the new memory.
+        for target in targets:
+            set_memory_status(account_id, target["id"], "superseded")
     record = create_memory(account_id, content=content, memory_type=memory_type, source_type="chat_extraction",
                            source_ref=reflection_id, confidence=confidence, status=status, valid_until=expires)
     memory_id = record["id"]
@@ -278,7 +284,6 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
     if kind == "merge":
         for target in targets:
             if target["id"] != memory_id:
-                set_memory_status(account_id, target["id"], "superseded")
                 invalidated.append(target["id"])
     return invalidated, [memory_id]
 
