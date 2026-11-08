@@ -109,6 +109,7 @@ def parse_reflection(text: str, context: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {
         "sourceTurnIds": pending,
         "expectedVersion": int(context["profile"]["version"]),
+        "expectedAffectVersion": int(context["affect"]["version"]) if context.get("affect", {}).get("version") else None,
         "memoryActions": [],
     }
     actions = data.get("memoryActions", [])

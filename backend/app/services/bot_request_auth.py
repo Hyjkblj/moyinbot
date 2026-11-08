@@ -239,15 +239,9 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
     if not hmac.compare_digest(signature, expected):
         raise HTTPException(status_code=401, detail="Bot 请求签名无效")
     nonce_hash = hashlib.sha256(nonce.encode("ascii")).hexdigest()
-    try:
-        with get_connection() as connection:
-            connection.execute("DELETE FROM bot_request_nonces WHERE expires_at < ?", (now,))
-            connection.execute(
-                "INSERT INTO bot_request_nonces (nonce_hash, expires_at) VALUES (?, ?)",
-                (nonce_hash, int(timestamp) + skew),
-            )
-    except sqlite3.IntegrityError as exc:
-        raise HTTPException(status_code=409, detail="Bot 请求已处理，请勿重复发送") from exc
+    from app.core.extension_state import reserve_nonce
+    if not reserve_nonce(nonce_hash, int(timestamp) + skew, now):
+        raise HTTPException(status_code=409, detail="Bot 请求已处理，请勿重复发送")
     if use_compact:
         # Keep the internal binding route compatible while the database migrates
         # away from enterprise-WeChat-specific column names.

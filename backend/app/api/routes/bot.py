@@ -25,6 +25,7 @@ from app.repositories.bot_outbox import (
     ack_event,
     claim_events,
     fail_event,
+    validate_delivery,
 )
 from app.repositories.bot_work_summary import student_work_progress, student_work_summary
 from app.repositories.flow_instances import (
@@ -233,6 +234,7 @@ class CompanionProfile(BaseModel):
 class CompanionReflectionRequest(CompanionBoundRequest):
     sourceTurnIds: list[str] = Field(min_length=1, max_length=24)
     expectedVersion: int = Field(ge=1)
+    expectedAffectVersion: int | None = Field(default=None, ge=1)
     memoryActions: list[CompanionMemoryAction] = Field(default_factory=list, max_length=12)
     affect: CompanionAffect | None = None
     profile: CompanionProfile | None = None
@@ -511,7 +513,7 @@ def bot_student_memories(
     limit: int = Query(default=50, ge=1, le=100),
 ) -> list[dict[str, object]]:
     """Return only memories belonging to the signed-in student binding."""
-    return list_memories(_student_id(identity), include_proposed=includeProposed, limit=limit)
+    return list_memories(_student_id(identity), _authorization=identity, include_proposed=includeProposed, limit=limit)
 
 
 def _companion_binding(identity: dict[str, object], payload: CompanionBoundRequest | None = None) -> tuple[int, str]:
@@ -529,7 +531,7 @@ def bot_student_companion(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     try:
-        return get_companion_context(*_companion_binding(identity))
+        return get_companion_context(*_companion_binding(identity), _authorization=identity)
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -543,7 +545,7 @@ def bot_append_companion_turn(
         return append_companion_turn(
             *_companion_binding(identity, payload), source_ref=payload.sourceRef,
             user_text=payload.userText, assistant_text=payload.assistantText,
-            expected_bound_at=payload.expectedBoundAt,
+            expected_bound_at=payload.expectedBoundAt, _authorization=identity,
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -560,10 +562,11 @@ def bot_apply_companion_reflection(
         return apply_chat_reflection(
             *_companion_binding(identity, payload), source_turn_ids=payload.sourceTurnIds,
             expected_version=payload.expectedVersion,
+            expected_affect_version=payload.expectedAffectVersion,
             memory_actions=[item.model_dump() for item in payload.memoryActions],
             affect=payload.affect.model_dump() if payload.affect is not None else None,
             profile=payload.profile.model_dump() if payload.profile is not None else None,
-            expected_bound_at=payload.expectedBoundAt,
+            expected_bound_at=payload.expectedBoundAt, _authorization=identity,
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -579,7 +582,7 @@ def bot_companion_preferences(
     try:
         return set_companion_enabled(
             *_companion_binding(identity, payload), enabled=payload.enabled,
-            expected_bound_at=payload.expectedBoundAt,
+            expected_bound_at=payload.expectedBoundAt, _authorization=identity,
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -600,7 +603,7 @@ def bot_create_student_memory(
             confidence=payload.confidence,
             status=payload.status,
             consent_scope=payload.consentScope,
-            valid_until=payload.validUntil,
+            valid_until=payload.validUntil, _authorization=identity,
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -611,7 +614,7 @@ def bot_confirm_student_memory(
     memory_id: str,
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
-    memory = set_memory_status(_student_id(identity), memory_id, "active")
+    memory = set_memory_status(_student_id(identity), memory_id, "active", _authorization=identity)
     if memory is None:
         raise HTTPException(status_code=404, detail="记忆不存在或已删除")
     return memory
@@ -628,7 +631,7 @@ def bot_update_student_memory(
             _student_id(identity),
             memory_id,
             content=payload.content,
-            confidence=payload.confidence,
+            confidence=payload.confidence, _authorization=identity,
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -642,7 +645,7 @@ def bot_delete_student_memory(
     memory_id: str,
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, bool]:
-    deleted = set_memory_status(_student_id(identity), memory_id, "deleted")
+    deleted = set_memory_status(_student_id(identity), memory_id, "deleted", _authorization=identity)
     if deleted is None:
         raise HTTPException(status_code=404, detail="记忆不存在或已删除")
     return {"deleted": True}
@@ -652,7 +655,7 @@ def bot_delete_student_memory(
 def bot_student_affect_state(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
-    state = get_affect_state(_student_id(identity))
+    state = get_affect_state(_student_id(identity), _authorization=identity)
     # Internal reason/event ids are intentionally omitted from the student UI.
     return {
         "mode": state["mode"],
@@ -667,7 +670,7 @@ def bot_student_affect_state(
 def bot_student_notification_preferences(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> list[dict[str, object]]:
-    return get_notification_preferences(_student_id(identity))
+    return get_notification_preferences(_student_id(identity), _authorization=identity)
 
 
 @router.put("/student/notification-preferences")
@@ -685,7 +688,7 @@ def bot_update_student_notification_preferences(
             quiet_end=payload.quietEnd,
             timezone=payload.timezone,
             max_per_day=payload.maxPerDay,
-            escalation_policy=payload.escalationPolicy,
+            escalation_policy=payload.escalationPolicy, _authorization=identity,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -905,6 +908,18 @@ def acknowledge_notification(
     return {"event": _notification_response(result)}
 
 
+@router.post("/notifications/{event_id}/validate")
+def validate_notification_delivery(
+    event_id: str,
+    service: Annotated[dict[str, str], Depends(_service_identity)],
+) -> dict[str, object]:
+    _, worker_id = _worker_identity(service)
+    try:
+        return validate_delivery(event_id, worker_id)
+    except (OutboxConflictError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/notifications/{event_id}/fail")
 def fail_notification(
     event_id: str,
@@ -973,7 +988,7 @@ def bot_sso_url(
             account_role=str(identity["role"]),
             account_id=int(identity["accountId"]),
             binding_id=str(identity["bindingId"]),
-            redirect_path=redirect_path,
+            redirect_path=redirect_path, _authorization=identity,
         )
     except BotSsoError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1048,7 +1063,7 @@ def consume_sso(
         raise HTTPException(status_code=401, detail="Moyin 账号已停用")
     redirect = RedirectResponse(identity["redirectPath"], status_code=303)
     if identity["role"] == "student":
-        set_session_cookie(redirect, create_session(int(identity["accountId"])))
+        set_session_cookie(redirect, str(identity["sessionToken"]))
     else:
-        set_teacher_session_cookie(redirect, create_teacher_session(int(identity["accountId"])))
+        set_teacher_session_cookie(redirect, str(identity["sessionToken"]))
     return redirect

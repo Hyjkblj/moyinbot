@@ -1,6 +1,6 @@
 """Create durable Moyin notification events at business state boundaries.
 
-This module only records facts in ``bot_outbox``.  It never sends messages and
+This module records facts in the original audit log for JSON ingestion.  It never sends messages and
 does not read AstrBot state.  Delivery is handled by the AstrBot worker.
 """
 
@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 from app.core.database import get_connection
 from app.repositories.bot_outbox import enqueue_event
 from app.repositories.flow_runtime_state import effective_deadline
-from app.repositories.student_companion import apply_personality_event
 
 logger = logging.getLogger(__name__)
 
@@ -41,16 +42,21 @@ def _apply_affect_best_effort(
     Notification creation remains the transaction of record.  A failed state
     projection is logged and can be replayed from the idempotent event key.
     """
-    try:
-        apply_personality_event(
-            account_id,
-            event_type=event_type,
-            source_ref=source_ref,
-            reason=reason,
-            connection=connection,
-        )
-    except Exception:
-        logger.exception("Student affect projection failed for %s/%s", account_id, source_ref)
+    from app.core.extension_state import subject_key
+    def append(conn):
+        subject = subject_key("student", account_id, conn)
+        key = hashlib.sha256(json.dumps([subject,event_type,source_ref]).encode()).hexdigest()
+        if conn.execute("SELECT 1 FROM audit_logs WHERE action='extension.affect' AND entity_type='bot_event' AND entity_id=?", (key,)).fetchone():
+            return
+        value = {"subjectKey": subject, "eventType": event_type, "sourceRef": source_ref, "reason": reason}
+        conn.execute("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) VALUES ('system','extension.affect','bot_event',?,?,?)",
+            (key, json.dumps(value, ensure_ascii=False), datetime.now(UTC).isoformat()))
+    if connection is not None:
+        append(connection)
+    else:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            append(conn)
 
 
 def _parse_datetime(value: object) -> datetime | None:
@@ -104,7 +110,7 @@ def enqueue_published_events(
             },
             connection=connection,
         )
-        if event.get("created_at") == event.get("updated_at"):
+        if event.get("created"):
             created += 1
         _apply_affect_best_effort(
             account_id,
@@ -187,7 +193,6 @@ def generate_deadline_events(now: datetime | None = None) -> int:
     current = (now or datetime.now(UTC)).astimezone(UTC)
     now_iso = current.isoformat()
     created = 0
-    projections: list[tuple[int, str, str, dict[str, Any]]] = []
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         rows = connection.execute(
@@ -229,7 +234,7 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             event_type = "deadline_overdue" if window == "overdue" else "deadline_reminder"
             event = enqueue_event(
                 event_type,
-                f"deadline:{row['node_instance_id']}:{window}",
+                f"deadline:{row['node_instance_id']}:{deadline}:{window}",
                 "student",
                 int(row["student_account_id"]),
                 {
@@ -245,28 +250,16 @@ def generate_deadline_events(now: datetime | None = None) -> int:
                 },
                 connection=connection,
             )
-            if event.get("created_at") == event.get("updated_at"):
+            if event.get("created"):
                 created += 1
-            projections.append(
-                (
-                    int(row["student_account_id"]),
-                    "overdue" if window == "overdue" else "due_soon",
-                    f"deadline:{row['node_instance_id']}:{window}",
-                    {
-                        "nodeInstanceId": row["node_instance_id"],
-                        "deadlineAt": deadline,
-                        "window": window,
-                        "overdueHours": max(0.0, -remaining / 3600.0),
-                    },
-                )
+            _apply_affect_best_effort(
+                int(row["student_account_id"]),
+                event_type="overdue" if window == "overdue" else "due_soon",
+                source_ref=f"deadline:{row['node_instance_id']}:{deadline}:{window}",
+                reason={"nodeInstanceId": row["node_instance_id"], "deadlineAt": deadline,
+                        "window": window, "overdueHours": max(0.0, -remaining / 3600.0)},
+                connection=connection,
             )
-    for account_id, affect_event, source_ref, reason in projections:
-        _apply_affect_best_effort(
-            account_id,
-            event_type=affect_event,
-            source_ref=source_ref,
-            reason=reason,
-        )
     return created
 
 

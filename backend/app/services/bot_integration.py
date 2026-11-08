@@ -17,7 +17,7 @@ from typing import TypedDict
 
 from app.core.config import settings
 from app.core.database import get_connection
-from app.repositories.bot_outbox import cancel_account_events
+from app.core.extension_state import command, current_state, subject_key, subject_identity, validate_subject
 
 
 class BotIntegrationError(ValueError):
@@ -39,7 +39,16 @@ class IssuedBindCode(TypedDict):
 
 
 def _now() -> datetime:
-    return datetime.now(UTC)
+    now = datetime.now(UTC)
+    try:
+        tx = current_state()
+    except RuntimeError:
+        return now
+    previous = int(tx.get("control/lastClock", 0))
+    if int(now.timestamp()) < previous - 30:
+        raise BotIntegrationError("服务器时间回退，请校准后重试")
+    tx.put("control/lastClock", max(previous, int(now.timestamp())))
+    return now
 
 
 def _iso(value: datetime) -> str:
@@ -48,55 +57,6 @@ def _iso(value: datetime) -> str:
 
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _idempotent_response(
-    connection: sqlite3.Connection,
-    *,
-    scope: str,
-    request_id: str | None,
-    request_hash: str,
-) -> dict[str, object] | None:
-    """Return a previously committed action response, if any.
-
-    The request id is scoped to the authenticated action and its payload hash is
-    checked so a caller cannot reuse an id for a different mutation.
-    """
-    if not request_id:
-        return None
-    row = connection.execute(
-        "SELECT request_hash, response_json FROM bot_action_idempotency "
-        "WHERE scope = ? AND request_id = ?",
-        (scope, request_id),
-    ).fetchone()
-    if row is None:
-        return None
-    if str(row["request_hash"]) != request_hash:
-        raise BotBindingError("请求 ID 已用于其他操作")
-    try:
-        value = json.loads(str(row["response_json"]))
-    except (TypeError, ValueError) as exc:
-        raise BotBindingError("幂等请求记录无效，请重新发起操作") from exc
-    if not isinstance(value, dict):
-        raise BotBindingError("幂等请求记录无效，请重新发起操作")
-    return value
-
-
-def _save_idempotent_response(
-    connection: sqlite3.Connection,
-    *,
-    scope: str,
-    request_id: str | None,
-    request_hash: str,
-    response: dict[str, object],
-) -> None:
-    if not request_id:
-        return
-    connection.execute(
-        "INSERT INTO bot_action_idempotency "
-        "(scope, request_id, request_hash, response_json, created_at) VALUES (?, ?, ?, ?, ?)",
-        (scope, request_id, request_hash, json.dumps(response, ensure_ascii=False), _iso(_now())),
-    )
 
 
 def _safe_redirect_path(path: str, account_role: str, *, super_admin: bool = False) -> str:
@@ -159,30 +119,24 @@ def write_bot_audit(
     sql = """INSERT INTO audit_logs
              (actor_id, action, entity_type, entity_id, after_data, reason, created_at)
              VALUES (?, ?, 'bot_integration', ?, ?, '企业微信集成', ?)"""
-    if connection is not None:
+    try:
+        tx = current_state()
+    except RuntimeError:
+        tx = None
+    if tx is not None:
+        audit = {"actorId": actor_id, "action": action, "entityId": entity_id,
+                 "details": details or {}, "at": _iso(_now())}
+        if re.fullmatch(r"(?:student|teacher):[0-9]+:[a-f0-9]{24}", entity_id):
+            audit["subjectKey"] = entity_id
+        elif re.fullmatch(r"(?:student|teacher):[0-9]+", entity_id):
+            role, number = entity_id.split(":")
+            audit["subjectKey"] = subject_key(role, int(number), allow_frozen=True, allow_inactive=True)
+        tx.put("pendingAudits/" + uuid.uuid4().hex, audit)
+    elif connection is not None:
         connection.execute(sql, values)
     else:
         with get_connection() as audit_connection:
             audit_connection.execute(sql, values)
-
-
-def create_bind_code(
-    *,
-    account_role: str,
-    account_id: int,
-    created_by_teacher_id: int,
-    ttl_seconds: int | None = None,
-) -> tuple[str, str | None]:
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        result = issue_bind_code_in_connection(
-            connection,
-            account_role=account_role,
-            account_id=account_id,
-            created_by_teacher_id=created_by_teacher_id,
-            ttl_seconds=ttl_seconds,
-        )
-    return result["code"], result["expiresAt"]
 
 
 NEVER_EXPIRES = "never"
@@ -190,7 +144,6 @@ BIND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def bind_code_is_active(value: str, now: datetime) -> bool:
-    """Interpret legacy ISO timestamps and the explicit long-lived marker."""
     if value == NEVER_EXPIRES:
         return True
     try:
@@ -200,419 +153,259 @@ def bind_code_is_active(value: str, now: datetime) -> bool:
         return False
 
 
-def expire_unused_bind_codes(
-    connection: sqlite3.Connection, *, account_role: str, account_id: int, now: datetime
-) -> int:
-    rows = connection.execute(
-        "SELECT id, expires_at FROM bot_bind_codes "
-        "WHERE account_role = ? AND account_id = ? AND used_at IS NULL",
-        (account_role, account_id),
-    ).fetchall()
-    ids = [row["id"] for row in rows if bind_code_is_active(row["expires_at"], now)]
-    connection.executemany(
-        "UPDATE bot_bind_codes SET expires_at = ? WHERE id = ? AND used_at IS NULL",
-        [(_iso(now), code_id) for code_id in ids],
-    )
-    return len(ids)
+def _binding_response(binding_id, binding):
+    try:
+        role, account_id = validate_subject(binding["subjectKey"])
+    except ValueError as exc:
+        raise BotBindingError(str(exc)) from exc
+    with get_connection() as conn:
+        account = _account(conn, role, account_id)
+    return {"role": role, "accountId": account_id, "bindingId": binding_id,
+        "boundAt": binding["boundAt"], "bindingGeneration": binding["generation"],
+        "mustChangePassword": bool(account["must_change_password"]),
+        "phoneBound": bool(account["phone"]) if role == "student" else None,
+        "corpId": binding["channelId"], "platform": binding["platform"],
+        "wecomUserId": binding["externalUserId"]}
 
 
-def issue_bind_code_in_connection(
-    connection: sqlite3.Connection,
-    *,
-    account_role: str,
-    account_id: int,
-    created_by_teacher_id: int,
-    ttl_seconds: int | None = None,
-) -> IssuedBindCode:
-    """Caller owns the transaction: rotation, insertion and audit are atomic."""
-    if account_role not in {"student", "teacher"}:
-        raise BotIntegrationError("账号角色无效")
+def _find_binding(corp_id, platform, user_id):
+    return next(((key[9:], value) for key, value in current_state().scan("bindings/")
+        if (value["channelId"], value["platform"], value["externalUserId"]) == (corp_id, platform, user_id)), (None, None))
+
+
+@command
+def issue_code_hash(*, account_role, account_id, created_by_teacher_id, code_hash, ttl_seconds=None):
     if ttl_seconds is not None and ttl_seconds <= 0:
         raise BotIntegrationError("绑定码有效期必须大于零")
+    tx = current_state()
+    subject = subject_key(account_role, account_id)
+    issuer = subject_key("teacher", created_by_teacher_id)
     now = _now()
-    expires_at = _iso(now + timedelta(seconds=ttl_seconds)) if ttl_seconds is not None else None
-    _account(connection, account_role, account_id)
-    expired = expire_unused_bind_codes(
-        connection, account_role=account_role, account_id=account_id, now=now
-    )
+    for key, row in tx.scan("bindCodes/"):
+        if row["subjectKey"] == subject and not row.get("usedAt"):
+            tx.delete(key)
     code_id = str(uuid.uuid4())
-    for _ in range(8):
-        code = "".join(secrets.choice(BIND_CODE_ALPHABET) for _ in range(16))
-        code_hash = _hash(code)
-        try:
-            connection.execute(
-                """INSERT INTO bot_bind_codes
-                   (id, code_hash, account_role, account_id, created_by_teacher_id,
-                    expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (code_id, code_hash, account_role, account_id, created_by_teacher_id,
-                 expires_at or NEVER_EXPIRES, _iso(now)),
-            )
-            break
-        except sqlite3.IntegrityError:
-            if connection.execute(
-                "SELECT 1 FROM bot_bind_codes WHERE code_hash = ?", (code_hash,)
-            ).fetchone() is None:
-                raise
-    else:
-        raise BotIntegrationError("绑定码生成冲突，请重新操作")
-    write_bot_audit(
-        "bot.bind_code.created",
-        actor_id=f"teacher:{created_by_teacher_id}",
-        entity_id=f"{account_role}:{account_id}",
-        details={"codeId": code_id, "expiredUnusedCount": expired},
-        connection=connection,
-    )
-    return {"codeId": code_id, "code": code, "expiresAt": expires_at}
+    if tx.get("bindCodes/" + code_hash) is not None:
+        raise BotIntegrationError("绑定码生成冲突，请重试")
+    expires_at = _iso(now + timedelta(seconds=ttl_seconds)) if ttl_seconds is not None else None
+    tx.put("bindCodes/" + code_hash, {"codeId": code_id, "subjectKey": subject,
+        "issuedBy": issuer, "expiresAt": expires_at or NEVER_EXPIRES, "createdAt": _iso(now)})
+    write_bot_audit("bot.bind_code.created", actor_id=f"teacher:{created_by_teacher_id}",
+        entity_id=f"{account_role}:{account_id}", details={"codeId": code_id})
+    return {"codeId": code_id, "expiresAt": expires_at}
 
 
-def consume_bind_code(
-    *,
-    code: str,
-    corp_id: str,
-    platform: str,
-    wecom_user_id: str,
-    request_id: str | None = None,
-    expected_binding_id: str | None = None,
-    expected_bound_at: str | None = None,
-    expected_unbound: bool | None = None,
-) -> dict[str, object]:
-    code_hash = _hash(code.strip().upper())
-    request_hash = _hash(json.dumps({
-        "code": code_hash, "expectedBindingId": expected_binding_id,
-        "expectedBoundAt": expected_bound_at, "expectedUnbound": expected_unbound,
-    }, separators=(",", ":")))
-    scope = json.dumps(["bind", corp_id, platform, wecom_user_id], separators=(",", ":"))
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        replay = _idempotent_response(
-            connection, scope=scope, request_id=request_id, request_hash=request_hash
-        )
-        existing = connection.execute(
-            "SELECT id, account_role, account_id, status, bound_at FROM wecom_identity_bindings "
-            "WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?",
-            (corp_id, platform, wecom_user_id),
-        ).fetchone()
-        if replay is not None:
-            if (existing is None or existing["status"] != "active"
-                    or str(existing["id"]) != str(replay.get("bindingId"))
-                    or str(existing["bound_at"]) != str(replay.get("boundAt"))):
-                raise BotBindingError("原绑定已变更，请重新发起绑定")
-            return replay
-        if expected_unbound is True and existing is not None and existing["status"] == "active":
+def create_bind_code(*, account_role, account_id, created_by_teacher_id, ttl_seconds=None):
+    code = "".join(secrets.choice(BIND_CODE_ALPHABET) for _ in range(16))
+    result = issue_code_hash(account_role=account_role, account_id=account_id,
+        created_by_teacher_id=created_by_teacher_id, code_hash=_hash(code), ttl_seconds=ttl_seconds)
+    return code, result["expiresAt"]
+
+
+def consume_bind_code(*, code, corp_id, platform, wecom_user_id, request_id=None,
+                      expected_binding_id=None, expected_bound_at=None, expected_unbound=None):
+    return consume_code_hash(code_hash=_hash(code.strip().upper()), corp_id=corp_id, platform=platform,
+        wecom_user_id=wecom_user_id, request_id=request_id, expected_binding_id=expected_binding_id,
+        expected_bound_at=expected_bound_at, expected_unbound=expected_unbound)
+
+
+@command
+def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id=None,
+                      expected_binding_id=None, expected_bound_at=None, expected_unbound=None):
+    tx = current_state()
+    binding_id, existing = _find_binding(corp_id, platform, wecom_user_id)
+    request_hash = _hash(json.dumps([code_hash, expected_binding_id, expected_bound_at, expected_unbound]))
+    request_key = "requests/bind/" + _hash(json.dumps([corp_id, platform, wecom_user_id, request_id]))
+    prior = tx.get(request_key) if request_id else None
+    if prior:
+        if prior["requestHash"] != request_hash:
+            raise BotBindingError("请求 ID 已用于其他操作")
+        if not existing or existing["status"] != "active" or existing["generation"] != prior["generation"]:
+            raise BotBindingError("原绑定已变更，请重新发起绑定")
+        return _binding_response(binding_id, existing)
+    if expected_unbound is True and existing and existing["status"] == "active":
+        raise BotBindingError("聊天绑定已变更，请重新发起绑定")
+    if expected_binding_id is not None or expected_bound_at is not None:
+        if not existing or existing["status"] != "active" or binding_id != expected_binding_id or existing["boundAt"] != expected_bound_at:
             raise BotBindingError("聊天绑定已变更，请重新发起绑定")
-        if expected_binding_id is not None or expected_bound_at is not None:
-            if (existing is None or existing["status"] != "active"
-                    or existing["id"] != expected_binding_id or existing["bound_at"] != expected_bound_at):
-                raise BotBindingError("聊天绑定已变更，请重新发起绑定")
-        # A request may have waited for a rotation/revocation transaction.
-        # Check expiry against the time after acquiring the write lock.
-        now = _now()
-        row = connection.execute(
-            """
-            SELECT id, account_role, account_id, expires_at, used_at
-            FROM bot_bind_codes
-            WHERE code_hash = ?
-            """,
-            (code_hash,),
-        ).fetchone()
-        if row is None or row["used_at"] is not None:
-            raise BotBindingError("绑定码无效或已使用")
-        if not bind_code_is_active(row["expires_at"], now):
-            raise BotBindingError("绑定码已过期或失效")
-        _account(connection, str(row["account_role"]), int(row["account_id"]))
-
-        existing = connection.execute(
-            """
-            SELECT id, account_role, account_id, status, bound_at
-            FROM wecom_identity_bindings
-            WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
-            """,
-            (corp_id, platform, wecom_user_id),
-        ).fetchone()
-        if (
-            existing is not None
-            and existing["status"] == "active"
-            and (
-                existing["account_role"] != row["account_role"]
-                or int(existing["account_id"]) != int(row["account_id"])
-            )
-        ):
-            raise BotBindingError("该聊天账号已绑定其他 Moyin 账号")
-
-        connection.execute(
-            "UPDATE bot_bind_codes SET used_at = ? WHERE id = ?",
-            (_iso(now), row["id"]),
-        )
-        if existing is None:
-            connection.execute(
-                """
-                INSERT INTO wecom_identity_bindings
-                    (id, corp_id, platform, wecom_user_id, account_role, account_id,
-                     bound_at, last_seen_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    corp_id,
-                    platform,
-                    wecom_user_id,
-                    row["account_role"],
-                    row["account_id"],
-                    _iso(now),
-                    _iso(now),
-                ),
-            )
-        else:
-            connection.execute(
-                """
-                UPDATE wecom_identity_bindings
-                SET status = 'active', account_role = ?, account_id = ?, bound_at = ?, last_seen_at = ?
-                WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
-                """,
-                (
-                    row["account_role"],
-                    row["account_id"],
-                    _iso(now),
-                    _iso(now),
-                    corp_id,
-                    platform,
-                    wecom_user_id,
-                ),
-            )
-        write_bot_audit(
-            "bot.binding.consumed",
-            actor_id=f"wecom:{corp_id}:{platform}:{wecom_user_id}",
-            entity_id=f"{row['account_role']}:{row['account_id']}",
-            connection=connection,
-        )
-        bound_row = connection.execute(
-            "SELECT id, account_role, account_id, status, bound_at FROM wecom_identity_bindings "
-            "WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?",
-            (corp_id, platform, wecom_user_id),
-        ).fetchone()
-        response = _binding_response(connection, bound_row, corp_id, platform, wecom_user_id)
-        _save_idempotent_response(
-            connection, scope=scope, request_id=request_id,
-            request_hash=request_hash, response=response,
-        )
-    return response
-
-
-def _binding_response(connection, row, corp_id: str, platform: str, user_id: str) -> dict[str, object]:
-    account = _account(connection, str(row["account_role"]), int(row["account_id"]))
-    return {
-        "role": str(row["account_role"]), "accountId": int(row["account_id"]),
-        "bindingId": str(row["id"]), "boundAt": str(row["bound_at"]),
-        "mustChangePassword": bool(account["must_change_password"]),
-        "phoneBound": bool(account["phone"]) if row["account_role"] == "student" else None,
-        "corpId": corp_id, "platform": platform, "wecomUserId": user_id,
-    }
-
-
-def resolve_binding(*, corp_id: str, platform: str, wecom_user_id: str) -> dict[str, object]:
+    row = tx.get("bindCodes/" + code_hash)
+    if not row or row.get("usedAt") or not bind_code_is_active(row["expiresAt"], _now()):
+        raise BotBindingError("绑定码无效、已使用或已过期")
+    validate_subject(row["subjectKey"])
+    if existing and existing["status"] == "active" and existing["subjectKey"] != row["subjectKey"]:
+        raise BotBindingError("该聊天账号已绑定其他墨印账号")
     now = _iso(_now())
-    with get_connection() as connection:
-        row = connection.execute(
-            """
-            SELECT id, account_role, account_id, status, bound_at
-            FROM wecom_identity_bindings
-            WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
-            """,
-            (corp_id, platform, wecom_user_id),
-        ).fetchone()
-        if row is None or row["status"] != "active":
-            raise BotBindingError("聊天账号尚未绑定 Moyin 账号，请先发送 /moyin bind <绑定码>")
-        account = _account(connection, str(row["account_role"]), int(row["account_id"]))
-        connection.execute(
-            """
-            UPDATE wecom_identity_bindings
-            SET last_seen_at = ?
-            WHERE corp_id = ? AND platform = ? AND wecom_user_id = ?
-            """,
-            (now, corp_id, platform, wecom_user_id),
-        )
-    return {
-        "role": str(row["account_role"]),
-        "accountId": int(row["account_id"]),
-        "bindingId": str(row["id"]),
-        "boundAt": str(row["bound_at"]),
-        "mustChangePassword": bool(account["must_change_password"]),
-        "phoneBound": bool(account["phone"]) if row["account_role"] == "student" else None,
-        "corpId": corp_id,
-        "platform": platform,
-        "wecomUserId": wecom_user_id,
-    }
+    if existing and now <= existing["boundAt"]:
+        now = _iso(datetime.fromisoformat(existing["boundAt"]) + timedelta(microseconds=1))
+    binding_id = binding_id or str(uuid.uuid4())
+    binding = {"platform": platform, "channelId": corp_id, "externalUserId": wecom_user_id,
+        "subjectKey": row["subjectKey"], "generation": uuid.uuid4().hex, "status": "active",
+        "boundAt": now, "lastSeenAt": now}
+    row["usedAt"] = now
+    tx.put("bindCodes/" + code_hash, row)
+    tx.put("bindings/" + binding_id, binding)
+    if request_id:
+        tx.put(request_key, {"subjectKey": row["subjectKey"], "requestHash": request_hash,
+            "generation": binding["generation"], "expiresAt": _iso(_now() + timedelta(days=1))})
+    write_bot_audit("bot.binding.consumed", actor_id="binding:" + binding_id, entity_id=row["subjectKey"])
+    return _binding_response(binding_id, binding)
 
 
-def create_sso_token(
-    *,
-    account_role: str,
-    account_id: int,
-    binding_id: str,
-    redirect_path: str,
-    ttl_seconds: int | None = None,
-) -> tuple[str, str]:
-    if account_role not in {"student", "teacher"}:
-        raise BotSsoError("账号角色无效")
+@command
+def resolve_binding(*, corp_id, platform, wecom_user_id):
+    binding_id, binding = _find_binding(corp_id, platform, wecom_user_id)
+    if not binding or binding["status"] != "active":
+        raise BotBindingError("聊天账号尚未绑定墨印账号，请先发送 /moyin bind <绑定码>")
+    result = _binding_response(binding_id, binding)
+    # Avoid a durable write per read-only workflow query.
     now = _now()
-    expires_at = now + timedelta(seconds=ttl_seconds or settings.bot_sso_ttl_seconds)
+    if (now - datetime.fromisoformat(binding["lastSeenAt"])).total_seconds() >= 300:
+        binding["lastSeenAt"] = _iso(now)
+        current_state().put("bindings/" + binding_id, binding)
+    return result
+
+
+@command
+def check_binding(binding_id, account_role, account_id, expected_bound_at=None):
+    tx = current_state()
+    binding = tx.get("bindings/" + binding_id)
+    subject = subject_key(account_role, account_id)
+    if not binding or binding["status"] != "active" or binding["subjectKey"] != subject or (
+            expected_bound_at is not None and binding["boundAt"] != expected_bound_at):
+        raise BotBindingError("账号绑定已变更，请重新读取上下文")
+    return _binding_response(binding_id, binding)
+
+
+def create_sso_token(*, account_role, account_id, binding_id, redirect_path, ttl_seconds=None, _authorization=None):
     token = secrets.token_urlsafe(32)
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        try:
-            account = _account(connection, account_role, account_id)
-        except BotBindingError as exc:
-            raise BotSsoError(str(exc)) from exc
-        binding = connection.execute(
-            "SELECT 1 FROM wecom_identity_bindings WHERE id = ? AND status = 'active' AND account_role = ? AND account_id = ?",
-            (binding_id, account_role, account_id),
-        ).fetchone()
-        if binding is None:
-            raise BotSsoError("机器人账号绑定已失效")
-        redirect_path = _safe_redirect_path(
-            redirect_path,
-            account_role,
-            super_admin=account_role == "teacher" and account["role"] == "super_admin",
-        )
-        connection.execute(
-            """
-            INSERT INTO bot_sso_tokens
-                (id, token_hash, account_role, account_id, binding_id, redirect_path, expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(uuid.uuid4()),
-                _hash(token),
-                account_role,
-                account_id,
-                binding_id,
-                redirect_path,
-                _iso(expires_at),
-                _iso(now),
-            ),
-        )
-        write_bot_audit(
-            "bot.sso.issued",
-            actor_id=f"binding:{binding_id}",
-            entity_id=f"{account_role}:{account_id}",
-            connection=connection,
-        )
-    return token, _iso(expires_at)
+    expires = issue_sso_hash(token_hash=_hash(token), account_role=account_role,
+        account_id=account_id, binding_id=binding_id, redirect_path=redirect_path, ttl_seconds=ttl_seconds,
+        _authorization=_authorization)
+    return token, expires
 
 
-def consume_sso_token(token: str) -> dict[str, object]:
-    now = _now()
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            """
-            SELECT id, account_role, account_id, binding_id, redirect_path, expires_at, used_at
-            FROM bot_sso_tokens
-            WHERE token_hash = ?
-            """,
-            (_hash(token),),
-        ).fetchone()
-        if row is None or row["used_at"] is not None:
-            raise BotSsoError("SSO 链接无效或已使用")
-        try:
-            expires_at = datetime.fromisoformat(str(row["expires_at"]))
-        except ValueError as exc:
-            raise BotSsoError("SSO 链接已失效") from exc
-        if expires_at <= now:
-            raise BotSsoError("SSO 链接已过期")
-        binding = connection.execute(
-            "SELECT 1 FROM wecom_identity_bindings WHERE id = ? AND status = 'active' AND account_role = ? AND account_id = ?",
-            (row["binding_id"], row["account_role"], row["account_id"]),
-        ).fetchone()
-        if binding is None:
-            raise BotSsoError("机器人账号绑定已失效")
-        try:
-            account = _account(connection, str(row["account_role"]), int(row["account_id"]))
-        except BotBindingError as exc:
-            raise BotSsoError(str(exc)) from exc
-        redirect_path = _safe_redirect_path(
-            str(row["redirect_path"]),
-            str(row["account_role"]),
-            super_admin=row["account_role"] == "teacher" and account["role"] == "super_admin",
-        )
-        connection.execute(
-            "UPDATE bot_sso_tokens SET used_at = ? WHERE id = ?",
-            (_iso(now), row["id"]),
-        )
-        write_bot_audit(
-            "bot.sso.consumed",
-            actor_id=f"binding:{row['binding_id']}",
-            entity_id=f"{row['account_role']}:{row['account_id']}",
-            connection=connection,
-        )
-    return {
-        "role": str(row["account_role"]),
-        "accountId": int(row["account_id"]),
-        "redirectPath": "/student/change-password"
-        if row["account_role"] == "student" and account["must_change_password"]
-        else redirect_path,
-    }
+@command
+def issue_sso_hash(*, token_hash, account_role, account_id, binding_id, redirect_path, ttl_seconds=None):
+    tx = current_state()
+    check_binding(binding_id, account_role, account_id)
+    binding = tx.get("bindings/" + binding_id)
+    with get_connection() as conn:
+        account = _account(conn, account_role, account_id)
+    redirect_path = _safe_redirect_path(redirect_path, account_role,
+        super_admin=account_role == "teacher" and account["role"] == "super_admin")
+    ttl = settings.bot_sso_ttl_seconds if ttl_seconds is None else int(ttl_seconds)
+    if ttl <= 0 or ttl > 3600:
+        raise BotSsoError("SSO 有效期无效")
+    expires = _iso(_now() + timedelta(seconds=ttl))
+    tx.put("sso/" + token_hash, {"bindingId": binding_id, "bindingGeneration": binding["generation"],
+        "redirectPath": redirect_path, "expiresAt": expires})
+    return expires
 
 
-def revoke_bindings(
-    *, account_role: str, account_id: int, actor_id: str, binding_id: str | None = None,
-    expected_bound_at: str | None = None, request_id: str | None = None,
-) -> dict[str, object]:
-    """Revoke a binding (or all account bindings) and outstanding credentials."""
-    if account_role not in {"student", "teacher"}:
-        raise BotBindingError("账号角色无效")
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        scope = f"unbind:{binding_id or account_role + ':' + str(account_id)}"
-        request_hash = _hash(json.dumps({"bindingId": binding_id, "boundAt": expected_bound_at, "accountRole": account_role, "accountId": account_id}, separators=(",", ":")))
-        replay = _idempotent_response(
-            connection, scope=scope, request_id=request_id, request_hash=request_hash
-        )
-        if replay is not None:
-            return replay
-        if binding_id is not None:
-            current = connection.execute(
-                "SELECT status, account_role, account_id, bound_at FROM wecom_identity_bindings WHERE id = ?",
-                (binding_id,),
-            ).fetchone()
-            if (current is None or current["status"] != "active"
-                    or current["account_role"] != account_role
-                    or int(current["account_id"]) != account_id
-                    or (expected_bound_at is not None and str(current["bound_at"]) != expected_bound_at)):
-                raise BotBindingError("学生绑定已变更，请重新发起解绑")
-        sql = "UPDATE wecom_identity_bindings SET status = 'revoked' WHERE account_role = ? AND account_id = ?"
-        params: tuple[object, ...] = (account_role, account_id)
-        if binding_id is not None:
-            sql += " AND id = ?"
-            params += (binding_id,)
-        connection.execute(sql, params)
-        if account_role == "student":
-            from app.repositories.student_reflection import clear_binding_turns
-            clear_binding_turns(connection, account_id, binding_id)
-        connection.execute(
-            "DELETE FROM bot_sso_tokens WHERE account_role = ? AND account_id = ?",
-            (account_role, account_id),
-        )
-        connection.execute(
-            "DELETE FROM bot_bind_codes WHERE account_role = ? AND account_id = ? AND used_at IS NULL",
-            (account_role, account_id),
-        )
-        cancel_account_events(
-            account_role,
-            account_id,
-            reason="account_revoked",
-            connection=connection,
-        )
-        write_bot_audit(
-            "bot.binding.revoked",
-            actor_id=actor_id,
-            entity_id=f"{account_role}:{account_id}",
-            details={"bindingId": binding_id, "allBindings": binding_id is None},
-            connection=connection,
-        )
-        response = {"revoked": True, "bindingId": binding_id}
-        _save_idempotent_response(
-            connection, scope=scope, request_id=request_id,
-            request_hash=request_hash, response=response,
-        )
-    return response
+@command
+def consume_sso_hash(token_hash, session_hash=None):
+    tx = current_state()
+    key = "sso/" + token_hash
+    value = tx.get(key)
+    if not value or value.get("usedAt") or value["expiresAt"] <= _iso(_now()):
+        raise BotSsoError("SSO 链接无效、已使用或已过期")
+    binding = tx.get("bindings/" + value["bindingId"])
+    if not binding or binding["status"] != "active" or binding["generation"] != value["bindingGeneration"]:
+        raise BotSsoError("机器人账号绑定已失效")
+    response = _binding_response(value["bindingId"], binding)
+    redirect = _safe_redirect_path(value["redirectPath"], response["role"],
+        super_admin=response["role"] == "teacher" and _teacher_is_admin(response["accountId"]))
+    value["usedAt"] = _iso(_now())
+    tx.put(key, value)
+    if session_hash:
+        tx.put("sessionIntents/" + session_hash, {"subjectKey": binding["subjectKey"],
+            "bindingId": value["bindingId"], "bindingGeneration": binding["generation"],
+            "status": "pending", "leaseUntil": _iso(_now() + timedelta(seconds=60)),
+            "expiresAt": _iso(_now() + timedelta(days=30))})
+    return {"role": response["role"], "accountId": response["accountId"],
+        "subjectKey": binding["subjectKey"], "redirectPath": "/student/change-password"
+        if response["role"] == "student" and response["mustChangePassword"] else redirect}
+
+
+def _teacher_is_admin(account_id):
+    with get_connection() as conn:
+        return _account(conn, "teacher", account_id)["role"] == "super_admin"
+
+
+@command
+def confirm_session_intent(session_hash):
+    tx = current_state()
+    key = "sessionIntents/" + session_hash
+    value = tx.get(key)
+    if not value or value["status"] != "pending" or value["leaseUntil"] <= _iso(_now()):
+        raise BotSsoError("登录签发已中止，请重新获取链接")
+    validate_subject(value["subjectKey"])
+    binding = tx.get("bindings/" + value["bindingId"])
+    if not binding or binding["status"] != "active" or binding["generation"] != value["bindingGeneration"]:
+        raise BotSsoError("登录期间绑定已变更，请重新获取链接")
+    value["status"] = "confirmed"
+    tx.put(key, value)
+    return True
+
+
+def consume_sso_token(token):
+    """Consume once; the existing browser route uses the prepared OA session."""
+    from app.services.security import SESSION_DAYS
+    session = secrets.token_urlsafe(32)
+    session_hash = _hash(session)
+    identity = consume_sso_hash(_hash(token), session_hash)
+    role, account_id = identity["role"], identity["accountId"]
+    try:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if subject_key(role, account_id, conn) != identity["subjectKey"]:
+                raise BotSsoError("账号代次已变更")
+            now = _now()
+            conn.execute(f"INSERT INTO {role}_sessions ({role}_account_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                (account_id, session_hash, _iso(now + timedelta(days=SESSION_DAYS)), _iso(now)))
+        confirm_session_intent(session_hash)
+    except Exception:
+        with get_connection() as conn:
+            conn.execute(f"DELETE FROM {role}_sessions WHERE token_hash = ?", (session_hash,))
+        raise
+    return {**identity, "sessionToken": session}
+
+
+@command
+def revoke_bindings(*, account_role, account_id, actor_id, binding_id=None,
+                    expected_bound_at=None, request_id=None):
+    tx = current_state()
+    subject = subject_key(account_role, account_id)
+    request_key = "requests/unbind/" + _hash(json.dumps([subject, actor_id, binding_id, expected_bound_at, request_id]))
+    prior = tx.get(request_key) if request_id else None
+    if prior:
+        for key, generation in prior["generations"].items():
+            current = tx.get(key)
+            if not current or current["generation"] != generation or current["status"] != "revoked":
+                raise BotBindingError("原绑定已变更，请重新发起解绑")
+        return {"revoked": True, "bindingId": binding_id}
+    selected = [(key, row) for key, row in tx.scan("bindings/") if row["subjectKey"] == subject
+        and (binding_id is None or key == "bindings/" + binding_id)]
+    for key, row in selected:
+        if expected_bound_at is not None and row["boundAt"] != expected_bound_at:
+            raise BotBindingError("学生绑定已变更，请重新发起解绑")
+        row["status"] = "revoked"
+        row["generation"] = uuid.uuid4().hex
+        tx.put(key, row)
+    if binding_id and not selected:
+        raise BotBindingError("账号绑定不存在")
+    for key, row in tx.scan("bindCodes/"):
+        if row["subjectKey"] == subject:
+            tx.delete(key)
+    for key, row in tx.scan("turns/"):
+        if row["subjectKey"] == subject and (binding_id is None or row["bindingId"] == binding_id):
+            tx.delete(key)
+    from app.repositories.bot_outbox import cancel_subject_events
+    cancel_subject_events(subject, "account_revoked")
+    write_bot_audit("bot.binding.revoked", actor_id=actor_id, entity_id=subject,
+        details={"bindingId": binding_id})
+    if request_id:
+        tx.put(request_key, {"subjectKey": subject,
+            "generations": {key: tx.get(key)["generation"] for key, row in selected},
+            "expiresAt": _iso(_now() + timedelta(days=1))})
+    return {"revoked": True, "bindingId": binding_id}

@@ -11,7 +11,6 @@ from app.services.security import utc_now_iso
 # Order is child-first, including the RESTRICT references between assets/versions.
 ORDER = ['audit_manual_feedback_context', 'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
-         'notification_preferences', 'personality_events', 'student_affect_state', 'student_memory',
          'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
          'flow_versions',
@@ -53,10 +52,6 @@ def scope(db, kind, account_id):
     children('flow_versions', 'flow_id', 'flows')
     children('flow_instances', 'flow_version_id', 'flow_versions')
     children('flow_instances', 'student_account_id', 'student_accounts')
-    children('notification_preferences', 'account_id', 'student_accounts')
-    children('personality_events', 'account_id', 'student_accounts')
-    children('student_affect_state', 'account_id', 'student_accounts')
-    children('student_memory', 'account_id', 'student_accounts')
     children('flow_preview_sessions', 'flow_instance_id', 'flow_instances')
     children('node_instances', 'flow_instance_id', 'flow_instances')
     children('node_submissions', 'node_instance_id', 'node_instances')
@@ -147,33 +142,63 @@ def summarize(account, data, kind):
             'affectedStudents': len({r['student_account_id'] for r in data.get('flow_instances', {}).values()}), 'keys': keys}
 
 
+def _combined_digest(sql_digest, json_digest):
+    return hashlib.sha256((sql_digest + ":" + json_digest).encode()).hexdigest()
+
+
 def preview(kind, account_id):
+    from app.core.extension_migration import deletion_summary
     with get_connection() as db:
         db.execute('BEGIN')
         account, data = scope(db, kind, account_id)
         result = summarize(account, data, kind)
-        result.pop('keys')
-        return result
+    extension = deletion_summary(kind, account_id)
+    result['digest'] = _combined_digest(result['digest'], extension['digest'])
+    result['extensionCounts'] = extension['counts']
+    result.pop('keys')
+    return result
 
 
 def start(kind, account_id, confirmation, digest, remove_allowlist):
+    from app.core.extension_migration import deletion_summary, freeze_subject, purge_subject
+    from app.core.extension_state import checkpoint_state
     with get_connection() as db:
-        db.execute('BEGIN IMMEDIATE')
+        db.execute('BEGIN')
         account, data = scope(db, kind, account_id)
         summary = summarize(account, data, kind)
-        if confirmation != summary['account'] or digest != summary['digest']:
-            raise HTTPException(409, detail='确认账号不匹配或关联数据已变化，请重新预览')
-        # Unknown or shared RESTRICT references abort the entire transaction.
-        # No account or resource disappears on such a failure.
+    extension = deletion_summary(kind, account_id)
+    if confirmation != summary['account'] or digest != _combined_digest(summary['digest'], extension['digest']):
+        raise HTTPException(409, detail='确认账号不匹配或关联数据已变化，请重新预览')
+    spec = {'sqlDigest': summary['digest'], 'removeAllowlist': bool(remove_allowlist), 'jobId': str(uuid.uuid4())}
+    subject = freeze_subject(kind, account_id, spec)
+    result = delete_frozen_sql(subject, spec)
+    purge_subject(subject)
+    checkpoint_state(compact_deleted=True)
+    return result
+
+
+def delete_frozen_sql(subject, spec):
+    from app.core.extension_state import subject_identity, subject_key
+    kind, account_id = subject_identity(subject)
+    with get_connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        existing = db.execute(f'SELECT id FROM {kind}_accounts WHERE id=?', (account_id,)).fetchone()
+        if existing is None:
+            return {'id': spec['jobId'], 'status': 'pending'}
+        if subject_key(kind, account_id, db, allow_frozen=True, allow_inactive=True) != subject:
+            raise HTTPException(409, detail='原账号代次已改变，拒绝删除新账号')
+        account, data = scope(db, kind, account_id)
+        summary = summarize(account, data, kind)
+        if summary['digest'] != spec['sqlDigest']:
+            raise HTTPException(409, detail='关联数据已变化，账号已冻结，请重新预览后确认删除')
         if kind == 'teacher':
-            db.execute('UPDATE audit_script_runtime_states SET updated_by = NULL WHERE updated_by = ?', (account_id,))
+            db.execute('UPDATE audit_script_runtime_states SET updated_by=NULL WHERE updated_by=?', (account_id,))
         for table in ORDER:
             rows = data.get(table, {})
             if rows:
-                db.executemany(f'DELETE FROM {table} WHERE rowid = ?', [(i,) for i in rows])
-        if remove_allowlist and kind == 'student':
-            db.execute('DELETE FROM registration_allowlist WHERE student_no = ?', (summary['account'],))
-        job_id = str(uuid.uuid4())
-        db.execute('INSERT INTO user_deletion_jobs (id, status, keys_json, created_at) VALUES (?, ?, ?, ?)',
-                   (job_id, 'pending', json.dumps(summary['keys']), utc_now_iso()))
-        return {'id': job_id, 'status': 'pending'}
+                db.executemany(f'DELETE FROM {table} WHERE rowid=?', [(i,) for i in rows])
+        if spec['removeAllowlist'] and kind == 'student':
+            db.execute('DELETE FROM registration_allowlist WHERE student_no=?', (summary['account'],))
+        db.execute('INSERT INTO user_deletion_jobs(id,status,keys_json,created_at) VALUES (?,?,?,?)',
+            (spec['jobId'], 'pending', json.dumps(summary['keys']), utc_now_iso()))
+    return {'id': spec['jobId'], 'status': 'pending'}

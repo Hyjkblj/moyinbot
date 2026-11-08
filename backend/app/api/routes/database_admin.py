@@ -2,6 +2,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse
 
 from app.repositories.database_admin import (
     DatabaseAdminError,
@@ -16,6 +17,20 @@ from app.services.security import get_current_super_admin
 
 
 router = APIRouter(dependencies=[Depends(get_current_super_admin)])
+
+
+@router.get("/extensions/status")
+def extension_status():
+    from app.core.extension_state import status
+    return status()
+
+
+@router.post("/backup")
+def application_backup():
+    from app.core.extension_migration import backup_application_state
+    from pathlib import Path
+    result = backup_application_state()
+    return FileResponse(result["path"], filename=Path(result["path"]).name, media_type="application/zip")
 
 
 class UpdateRowRequest(BaseModel):

@@ -119,90 +119,6 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS bot_bind_codes (
-    id TEXT PRIMARY KEY,
-    code_hash TEXT NOT NULL UNIQUE,
-    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
-    account_id INTEGER NOT NULL,
-    created_by_teacher_id INTEGER NOT NULL REFERENCES teacher_accounts(id) ON DELETE CASCADE,
-    expires_at TEXT NOT NULL,
-    used_at TEXT,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_bot_bind_codes_active
-    ON bot_bind_codes(code_hash, expires_at, used_at);
-
-CREATE TABLE IF NOT EXISTS wecom_identity_bindings (
-    id TEXT PRIMARY KEY,
-    corp_id TEXT NOT NULL,
-    platform TEXT NOT NULL DEFAULT 'wecom',
-    wecom_user_id TEXT NOT NULL,
-    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
-    account_id INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
-    bound_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL,
-    UNIQUE(corp_id, platform, wecom_user_id)
-);
-CREATE INDEX IF NOT EXISTS idx_wecom_bindings_account
-    ON wecom_identity_bindings(account_role, account_id, status);
-
-CREATE TABLE IF NOT EXISTS bot_sso_tokens (
-    id TEXT PRIMARY KEY,
-    token_hash TEXT NOT NULL UNIQUE,
-    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
-    account_id INTEGER NOT NULL,
-    binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE,
-    redirect_path TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    used_at TEXT,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_bot_sso_tokens_active
-    ON bot_sso_tokens(token_hash, expires_at, used_at);
-
-CREATE TABLE IF NOT EXISTS bot_request_nonces (
-    nonce_hash TEXT PRIMARY KEY,
-    expires_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_bot_request_nonces_expires ON bot_request_nonces(expires_at);
-
-CREATE TABLE IF NOT EXISTS bot_action_idempotency (
-    scope TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    request_hash TEXT NOT NULL,
-    response_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (scope, request_id)
-);
-CREATE INDEX IF NOT EXISTS idx_bot_action_idempotency_created
-    ON bot_action_idempotency(created_at);
-
-CREATE TABLE IF NOT EXISTS bot_outbox (
-    id TEXT PRIMARY KEY,
-    event_type TEXT NOT NULL,
-    business_key TEXT NOT NULL,
-    account_role TEXT NOT NULL CHECK (account_role IN ('student', 'teacher')),
-    account_id INTEGER NOT NULL,
-    payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'leased', 'sent', 'dead_letter', 'cancelled')),
-    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    max_attempts INTEGER NOT NULL DEFAULT 8 CHECK (max_attempts BETWEEN 1 AND 100),
-    next_attempt_at TEXT NOT NULL,
-    lease_owner TEXT,
-    lease_until TEXT,
-    sent_at TEXT,
-    last_error TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (event_type, business_key, account_role, account_id)
-);
-CREATE INDEX IF NOT EXISTS idx_bot_outbox_claim
-    ON bot_outbox(status, next_attempt_at, lease_until, created_at);
-CREATE INDEX IF NOT EXISTS idx_bot_outbox_account
-    ON bot_outbox(account_role, account_id, status, created_at);
-
 CREATE TABLE IF NOT EXISTS teacher_invitations (
     id TEXT PRIMARY KEY,
     employee_no TEXT NOT NULL
@@ -659,19 +575,11 @@ def initialize_database() -> None:
         connection.executescript(SCHEMA)
         _apply_flow_authoring_migration(connection)
         _apply_flow_authoring_metadata_compaction(connection)
-        _apply_student_companion_migration(connection)
-        from app.core.student_reflection_migration import migrate_student_reflection
-        migrate_student_reflection(connection)
         from app.core.psychology_removal_migration import remove_psychology_workflows
         remove_psychology_workflows(connection)
         _apply_student_progress_risk_migration(connection)
         _apply_student_risk_refresh_removal(connection)
         _apply_student_progress_snapshot_removal(connection)
-        bot_sso_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bot_sso_tokens)')}
-        if 'binding_id' not in bot_sso_columns:
-            connection.execute('ALTER TABLE bot_sso_tokens ADD COLUMN binding_id TEXT REFERENCES wecom_identity_bindings(id) ON DELETE CASCADE')
-            connection.execute('DELETE FROM bot_sso_tokens')
-            connection.commit()
         _apply_registration_allowlist_migration(connection)
         from app.services.sms_recovery import initialize_sms_schema
         initialize_sms_schema(connection)
@@ -723,117 +631,16 @@ def initialize_database() -> None:
     from app.core.flow_asset_reference_migration import migrate_flow_asset_references
     with get_connection() as connection:
         migrate_flow_asset_references(connection)
+    from app.core.extension_migration import migrate_extensions_to_json
+    migrate_extensions_to_json()
+    from app.core.extension_migration import enforce_restore_fences
+    enforce_restore_fences()
     with get_connection() as connection:
         migrate_audit_jobs(connection)
     with get_connection() as connection:
         remove_manual_source_reviews(connection)
     with get_connection() as connection:
         remove_manual_node_rejections(connection)
-
-
-def _apply_student_companion_migration(connection: sqlite3.Connection) -> None:
-    """Create the student companion contract used by AstrBot integrations.
-
-    The tables are deliberately kept in Moyin's primary SQLite database.  A
-    memory plugin may build a derived vector index, but it cannot become the
-    source of identity, consent, affect state, or notification preferences.
-    """
-    migration_id = "20261105_student_companion_state"
-    if connection.execute(
-        "SELECT 1 FROM schema_migrations WHERE id = ?", (migration_id,)
-    ).fetchone():
-        return
-
-    connection.execute("BEGIN IMMEDIATE")
-    connection.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS student_memory (
-            id TEXT PRIMARY KEY,
-            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
-            memory_type TEXT NOT NULL CHECK(memory_type IN (
-                'preference', 'fact', 'learning_event', 'goal', 'support_signal'
-            )),
-            content_json TEXT NOT NULL,
-            source_type TEXT NOT NULL CHECK(source_type IN (
-                'explicit_command', 'confirmed_chat', 'business_event', 'manual', 'legacy_json'
-            )),
-            source_ref TEXT,
-            confidence REAL NOT NULL DEFAULT 1.0 CHECK(confidence >= 0 AND confidence <= 1),
-            status TEXT NOT NULL DEFAULT 'proposed' CHECK(status IN (
-                'proposed', 'active', 'superseded', 'deleted'
-            )),
-            valid_from TEXT NOT NULL,
-            valid_until TEXT,
-            consent_scope TEXT NOT NULL DEFAULT 'assistant_context',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            deleted_at TEXT,
-            version INTEGER NOT NULL DEFAULT 1
-        );
-        CREATE INDEX IF NOT EXISTS idx_student_memory_account_status
-            ON student_memory(account_id, status, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_student_memory_valid_until
-            ON student_memory(account_id, valid_until);
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_student_memory_dedupe
-            ON student_memory(account_id, memory_type, content_json)
-            WHERE status <> 'deleted';
-
-        CREATE TABLE IF NOT EXISTS student_affect_state (
-            account_id INTEGER PRIMARY KEY REFERENCES student_accounts(id) ON DELETE CASCADE,
-            mode TEXT NOT NULL DEFAULT 'steady' CHECK(mode IN (
-                'steady', 'focused', 'supportive', 'concerned', 'firm'
-            )),
-            intensity REAL NOT NULL DEFAULT 0 CHECK(intensity >= 0 AND intensity <= 1),
-            reason_event_id TEXT,
-            last_transition_at TEXT NOT NULL,
-            expires_at TEXT,
-            cooldown_until TEXT,
-            manual_override INTEGER NOT NULL DEFAULT 0 CHECK(manual_override IN (0, 1)),
-            version INTEGER NOT NULL DEFAULT 1,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS personality_events (
-            id TEXT PRIMARY KEY,
-            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
-            event_type TEXT NOT NULL CHECK(event_type IN (
-                'published', 'due_soon', 'overdue', 'submitted', 'review_rejected',
-                'approved', 'student_feedback', 'manual_reset'
-            )),
-            source_ref TEXT,
-            from_mode TEXT NOT NULL,
-            to_mode TEXT NOT NULL,
-            intensity_before REAL NOT NULL CHECK(intensity_before >= 0 AND intensity_before <= 1),
-            intensity_after REAL NOT NULL CHECK(intensity_after >= 0 AND intensity_after <= 1),
-            reason_json TEXT NOT NULL DEFAULT '{}',
-            actor_type TEXT NOT NULL CHECK(actor_type IN ('moyin_rule', 'student', 'teacher', 'operator')),
-            created_at TEXT NOT NULL,
-            UNIQUE(account_id, event_type, source_ref)
-        );
-        CREATE INDEX IF NOT EXISTS idx_personality_events_account_created
-            ON personality_events(account_id, created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS notification_preferences (
-            account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
-            channel TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
-            event_types_json TEXT NOT NULL DEFAULT '[]',
-            quiet_start TEXT,
-            quiet_end TEXT,
-            timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
-            max_per_day INTEGER NOT NULL DEFAULT 3 CHECK(max_per_day >= 0 AND max_per_day <= 100),
-            escalation_policy_json TEXT NOT NULL DEFAULT '{}',
-            opt_out_at TEXT,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY(account_id, channel)
-        );
-        """
-    )
-    connection.execute(
-        "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
-        (migration_id, datetime.now(UTC).isoformat()),
-    )
-    connection.commit()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:

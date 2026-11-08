@@ -1,383 +1,332 @@
-"""Persistent notification outbox for AstrBot delivery workers.
-
-Moyin owns notification facts and delivery state.  AstrBot only claims an
-event, sends it through its configured adapter, and acknowledges or fails the
-claim.  No caller should read the SQLite database directly.
-"""
-
+"""Durable JSON notification queue with transactional SQLite event ingestion."""
 from __future__ import annotations
 
+import hashlib
 import json
-import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.database import get_connection
+from app.core.extension_state import command, current_state, subject_key, subject_identity, validate_subject
 
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
 
 
 class OutboxConflictError(ValueError):
-    """Raised when a claim acknowledgement is no longer owned by the worker."""
+    pass
 
 
-def _now() -> datetime:
+def _now():
     return datetime.now(UTC)
 
 
-def _iso(value: datetime) -> str:
+def _iso(value):
     return value.astimezone(UTC).isoformat()
 
 
-def _payload(value: dict[str, Any]) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+def _event_key(subject, event_type, business_key):
+    return hashlib.sha256(json.dumps([subject, event_type, business_key], separators=(",", ":")).encode()).hexdigest()
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    item = dict(row)
-    raw = item.pop("payload_json", "{}")
-    try:
-        item["payload"] = json.loads(raw)
-    except (TypeError, ValueError):
-        item["payload"] = {}
-    return item
+def _public(event_id, value):
+    role, number = subject_identity(value["subjectKey"])
+    lease = value.get("lease", {})
+    return {"id": event_id, "event_type": value["eventType"], "business_key": value["businessKey"],
+        "account_role": role, "account_id": number, "payload": value["payload"], "status": value["status"],
+        "attempts": value["attempts"], "max_attempts": value.get("maxAttempts", 8),
+        "next_attempt_at": value["nextAttemptAt"], "lease_owner": lease.get("workerId"),
+        "lease_until": lease.get("until"), "sent_at": value.get("sentAt"), "last_error": value.get("lastError"),
+        "created_at": value["createdAt"], "updated_at": value["updatedAt"]}
 
 
-def enqueue_event(
-    event_type: str,
-    business_key: str,
-    account_role: str,
-    account_id: int,
-    payload: dict[str, Any],
-    *,
-    available_at: datetime | None = None,
-    max_attempts: int = 8,
-    connection: sqlite3.Connection | None = None,
-) -> dict[str, Any]:
-    """Insert one idempotent event and return its current representation.
-
-    When a transaction connection is provided, the caller controls commit and
-    can write the event atomically with its business state change.
-    """
-    if not event_type or len(event_type) > 100:
-        raise ValueError("event_type 无效")
-    if not business_key or len(business_key) > 240:
-        raise ValueError("business_key 无效")
-    if account_role not in {"student", "teacher"} or account_id <= 0:
-        raise ValueError("通知接收账号无效")
-    if not isinstance(payload, dict):
-        raise ValueError("通知正文必须是对象")  # noqa: TRY004
-    if not 1 <= max_attempts <= 100:
-        raise ValueError("max_attempts 超出范围")
-    now = _now()
-    next_attempt_at = _iso(available_at or now)
-    values = (
-        str(uuid.uuid4()),
-        event_type,
-        business_key,
-        account_role,
-        account_id,
-        _payload(payload),
-        max_attempts,
-        next_attempt_at,
-        _iso(now),
-        _iso(now),
-    )
-
-    def _insert(conn: sqlite3.Connection) -> dict[str, Any]:
-        conn.execute(
-            """
-            INSERT INTO bot_outbox
-                (id, event_type, business_key, account_role, account_id,
-                 payload_json, max_attempts, next_attempt_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(event_type, business_key, account_role, account_id) DO NOTHING
-            """,
-            values,
-        )
-        row = conn.execute(
-            """
-            SELECT id, event_type, business_key, account_role, account_id,
-                   payload_json, status, attempts, max_attempts, next_attempt_at,
-                   lease_owner, lease_until, sent_at, last_error, created_at, updated_at
-            FROM bot_outbox
-            WHERE event_type = ? AND business_key = ?
-              AND account_role = ? AND account_id = ?
-            """,
-            (event_type, business_key, account_role, account_id),
-        ).fetchone()
-        if row is None:
-            raise RuntimeError("通知事件写入失败")
-        return _row_to_dict(row)
-
+def enqueue_event(event_type, business_key, account_role, account_id, payload, *,
+                  available_at=None, max_attempts=8, connection=None):
+    if not event_type or len(event_type) > 100 or not business_key or len(business_key) > 300:
+        raise ValueError("通知事件标识无效")
+    if not isinstance(payload, dict) or not 1 <= int(max_attempts) <= 100:
+        raise ValueError("通知内容或重试配置无效")
     if connection is not None:
-        return _insert(connection)
+        subject = subject_key(account_role, account_id, connection)
+        key = _event_key(subject, event_type, business_key)
+        now = _iso(_now())
+        existing = connection.execute("SELECT id FROM audit_logs WHERE action = 'extension.notification' AND entity_type = 'bot_event' AND entity_id = ? LIMIT 1", (key,)).fetchone()
+        if existing is None:
+            event = {"subjectKey": subject, "eventType": event_type, "businessKey": business_key,
+                "payload": payload, "availableAt": _iso(available_at or _now()), "maxAttempts": max_attempts}
+            connection.execute("INSERT INTO audit_logs (actor_id,action,entity_type,entity_id,after_data,created_at) VALUES ('system','extension.notification','bot_event',?,?,?)",
+                (key, json.dumps(event, ensure_ascii=False, separators=(",", ":")), now))
+        return {"id": key, "created_at": now, "updated_at": now, "created": existing is None}
+    return enqueue_json_event(event_type, business_key, account_role, account_id, payload,
+        available_at=_iso(available_at) if available_at else None, max_attempts=max_attempts)
+
+
+def _insert(subject, event_type, business_key, payload, available_at=None, max_attempts=8, event_id=None):
+    tx = current_state()
+    validate_subject(subject)
+    dedupe = _event_key(subject, event_type, business_key)
+    archived = tx.get("outboxDedupe/" + dedupe)
+    if archived:
+        return {"id": archived["eventId"], "status": archived["status"], "created": False, "archived": True}
+    old = next(((key, row) for key, row in tx.scan("outbox/") if
+        row["subjectKey"] == subject and row["eventType"] == event_type and row["businessKey"] == business_key), None)
+    if old:
+        return {**_public(old[0][7:], old[1]), "created": False}
+    now = _iso(_now())
+    event_id = event_id or dedupe
+    value = {"subjectKey": subject, "eventType": event_type, "businessKey": business_key,
+        "payload": payload, "status": "pending", "attempts": 0,
+        "nextAttemptAt": available_at or now, "createdAt": now, "updatedAt": now}
+    if max_attempts != 8:
+        value["maxAttempts"] = max_attempts
+    tx.put("outbox/" + event_id, value)
+    return {**_public(event_id, value), "created": True}
+
+
+@command
+def enqueue_json_event(event_type, business_key, account_role, account_id, payload, *, available_at=None, max_attempts=8):
+    return _insert(subject_key(account_role, account_id), event_type, business_key, payload, available_at, max_attempts)
+
+
+@command
+def ingest_business_events(limit=300):
+    tx = current_state()
+    cursor = int(tx.get("control/auditCursor", 0))
     with get_connection() as conn:
-        return _insert(conn)
+        rows = conn.execute("SELECT id,action,after_data FROM audit_logs WHERE id > ? ORDER BY id LIMIT ?", (cursor, max(1, min(limit, 1000)))).fetchall()
+    count = 0
+    for row in rows:
+        if row["action"] in {"extension.notification", "extension.affect"}:
+            event = json.loads(row["after_data"])
+            subject = event["subjectKey"]
+            try:
+                validate_subject(subject)
+            except ValueError:
+                continue
+            if row["action"] == "extension.notification":
+                _insert(subject, event["eventType"], event["businessKey"], event["payload"],
+                    event.get("availableAt"), event.get("maxAttempts", 8))
+            else:
+                from app.repositories.student_companion import apply_personality_event
+                role, number = subject_identity(subject)
+                if role == "student":
+                    apply_personality_event(number, event_type=event["eventType"],
+                        source_ref=event["sourceRef"], reason=event["reason"])
+            count += 1
+    if rows:
+        tx.put("control/auditCursor", rows[-1]["id"])
+    return count
 
 
-def _recover_expired_leases(conn: sqlite3.Connection, now_iso: str) -> None:
-    conn.execute(
-        """
-        UPDATE bot_outbox
-        SET status = 'pending', lease_owner = NULL, lease_until = NULL, updated_at = ?
-        WHERE status = 'leased' AND lease_until IS NOT NULL AND lease_until <= ?
-        """,
-        (now_iso, now_iso),
-    )
-
-
-def _notification_allowed(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    *,
-    platform: str,
-    now: datetime,
-) -> bool:
-    """Apply an explicitly configured student's quiet hours and daily cap.
-
-    Existing accounts without a preference row retain the legacy business
-    notification path; once a student saves preferences, those settings become
-    authoritative for the selected channel.
-    """
-    preference = conn.execute(
-        "SELECT * FROM notification_preferences WHERE account_id = ? AND channel = ?",
-        (row["account_id"], platform),
-    ).fetchone()
-    if preference is None:
+def _reminder_current(value):
+    payload = value["payload"]
+    if value["eventType"] == "published":
+        with get_connection() as conn:
+            return conn.execute("SELECT 1 FROM flows f JOIN flow_versions v ON v.flow_id=f.id WHERE f.id=? AND v.id=? AND f.status='published' AND v.status='published'", (payload.get("flowId"), payload.get("flowVersionId"))).fetchone() is not None
+    if value["eventType"] in {"review_approved", "review_rejected"}:
+        with get_connection() as conn:
+            return conn.execute("SELECT 1 FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id WHERE s.id=? AND s.attempt_no=n.attempt_no AND s.status=?", (payload.get("submissionId"), payload.get("status"))).fetchone() is not None
+    if value["eventType"] not in {"deadline_reminder", "deadline_overdue"}:
         return True
-    if not bool(preference["enabled"]) or preference["opt_out_at"]:
-        return False
-    try:
-        event_types = json.loads(preference["event_types_json"] or "[]")
-    except (TypeError, ValueError):
-        event_types = []
-    if event_types and row["event_type"] not in event_types:
-        return False
+    from app.repositories.flow_runtime_state import effective_deadline
+    with get_connection() as conn:
+        row = conn.execute("SELECT n.status, n.node_key, i.id AS instance_id, i.flow_version_id, i.student_account_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id WHERE n.id=? AND v.status='published' AND f.status='published'", (payload.get("nodeInstanceId"),)).fetchone()
+        if row is None or row["status"] not in {"available", "draft", "in_progress", "rejected", "audit_error", "scheduled"}:
+            return False
+        if subject_key("student", row["student_account_id"], conn) != value["subjectKey"]:
+            return False
+        deadline = effective_deadline(conn, row["instance_id"], row["flow_version_id"], row["node_key"])
+        if deadline != payload.get("deadlineAt"):
+            return False
+        if not deadline:
+            return False
+        due = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+        return due > _now() if value["eventType"] == "deadline_reminder" else due <= _now()
 
+
+def _allowed(event_id, value, platform, now):
+    tx = current_state()
+    preference = tx.get("subjects/" + value["subjectKey"] + "/notifications/" + platform)
+    if not preference:
+        return True
+    if not preference["enabled"] or preference.get("optOutAt"):
+        return False
+    if preference["eventTypes"] and value["eventType"] not in preference["eventTypes"]:
+        return False
+    if int(preference["maxPerDay"]) <= 0:
+        return False
     try:
-        local_now = now.astimezone(ZoneInfo(str(preference["timezone"] or "UTC")))
+        local = now.astimezone(ZoneInfo(preference.get("timezone") or "UTC"))
     except (ValueError, ZoneInfoNotFoundError):
-        local_now = now
-    current_minutes = local_now.hour * 60 + local_now.minute
-
-    def parse_minutes(value: object) -> int | None:
-        if not value:
+        return False
+    def minutes(text):
+        if not text:
             return None
         try:
-            hour, minute = str(value).split(":", 1)
-            hour_int, minute_int = int(hour), int(minute)
-            if not 0 <= hour_int <= 23 or not 0 <= minute_int <= 59:
-                return None
-            return hour_int * 60 + minute_int
+            hour, minute = map(int, text.split(":"))
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return hour * 60 + minute
         except (TypeError, ValueError):
-            return None
-
-    start = parse_minutes(preference["quiet_start"])
-    end = parse_minutes(preference["quiet_end"])
-    if start is not None and end is not None:
-        in_quiet = current_minutes >= start and current_minutes < end if start < end else (
-            current_minutes >= start or current_minutes < end
-        )
-        if in_quiet:
-            return False
-
-    max_per_day = int(preference["max_per_day"])
-    if max_per_day <= 0:
+            pass
+        return None
+    start, end = minutes(preference.get("quietStart")), minutes(preference.get("quietEnd"))
+    if (preference.get("quietStart") and start is None) or (preference.get("quietEnd") and end is None):
         return False
-    day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC).isoformat()
-    sent_today = conn.execute(
-        """
-        SELECT COUNT(*) FROM bot_outbox
-        WHERE account_role = 'student' AND account_id = ?
-          AND status = 'sent' AND sent_at >= ?
-        """,
-        (row["account_id"], day_start),
-    ).fetchone()[0]
-    return int(sent_today) < max_per_day
+    if start is not None and end is not None:
+        current = local.hour * 60 + local.minute
+        if (start <= current < end) if start < end else (current >= start or current < end):
+            return False
+    key = "quotas/" + value["subjectKey"] + "/" + platform + "/" + local.date().isoformat()
+    quota = tx.get(key)
+    if quota is None:
+        day_start = _iso(local.replace(hour=0, minute=0, second=0, microsecond=0))
+        baseline = [old_key[7:] for old_key, old in tx.scan("outbox/") if old["subjectKey"] == value["subjectKey"]
+            and (old.get("sentAt", "") >= day_start or old.get("migrationInFlightAt", "") >= day_start)]
+        quota = {"subjectKey": value["subjectKey"], "events": sorted(set(baseline)),
+                 "expiresAt": _iso(now + timedelta(days=3))}
+    if event_id not in quota["events"]:
+        if len(quota["events"]) >= int(preference["maxPerDay"]):
+            return False
+        quota["events"].append(event_id)
+        tx.put(key, quota)
+    return True
 
 
-def claim_events(
-    *,
-    channel_id: str,
-    worker_id: str,
-    platform: str | None = None,
-    limit: int = 20,
-    lease_seconds: int = 120,
-) -> list[dict[str, Any]]:
-    """Atomically lease pending events for one Bot channel.
-
-    Events without an active identity binding are left pending so binding a
-    student later can deliver an unexpired publish/reminder event.
-    """
-    if not channel_id or not worker_id:
-        raise ValueError("通知 Worker 标识不能为空")
-    limit = max(1, min(int(limit), 100))
-    lease_seconds = max(15, min(int(lease_seconds), 900))
+@command
+def claim_events(*, channel_id, worker_id, platform=None, limit=20, lease_seconds=120):
+    tx = current_state()
     now = _now()
-    now_iso = _iso(now)
-    lease_until = _iso(now + timedelta(seconds=lease_seconds))
-    with get_connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        _recover_expired_leases(conn, now_iso)
-        rows = conn.execute(
-            """
-            SELECT o.id, o.event_type, o.business_key, o.account_role, o.account_id,
-                   o.payload_json, o.status, o.attempts, o.max_attempts,
-                   o.next_attempt_at, o.lease_owner, o.lease_until, o.sent_at,
-                   o.last_error, o.created_at, o.updated_at,
-                   b.id AS binding_id, b.platform AS binding_platform,
-                   b.corp_id AS channel_id, b.wecom_user_id AS user_id
-            FROM bot_outbox AS o
-            JOIN wecom_identity_bindings AS b
-              ON b.account_role = o.account_role
-             AND b.account_id = o.account_id
-             AND b.status = 'active'
-             AND b.corp_id = ?
-             AND (? IS NULL OR b.platform = ?)
-            WHERE o.status = 'pending' AND o.next_attempt_at <= ?
-              AND (
-                    (o.account_role = 'student' AND EXISTS (
-                        SELECT 1 FROM student_accounts sa
-                        WHERE sa.id = o.account_id
-                          AND sa.status = 'active'
-                          AND sa.account_kind = 'normal'
-                    ))
-                 OR (o.account_role = 'teacher' AND EXISTS (
-                        SELECT 1 FROM teacher_accounts ta
-                        WHERE ta.id = o.account_id
-                          AND ta.status = 'active'
-                    ))
-              )
-            ORDER BY o.next_attempt_at, o.created_at, o.id
-            LIMIT ?
-            """,
-            (channel_id, platform, platform, now_iso, limit),
-        ).fetchall()
-        claimed: list[dict[str, Any]] = []
-        for row in rows:
-            if row["account_role"] == "student" and not _notification_allowed(
-                conn, row, platform=str(row["binding_platform"]), now=now
-            ):
-                continue
-            updated = conn.execute(
-                """
-                UPDATE bot_outbox
-                SET status = 'leased', attempts = attempts + 1,
-                    lease_owner = ?, lease_until = ?, updated_at = ?
-                WHERE id = ? AND status = 'pending' AND next_attempt_at <= ?
-                """,
-                (worker_id, lease_until, now_iso, row["id"], now_iso),
-            )
-            if updated.rowcount != 1:
-                continue
-            item = _row_to_dict(row)
-            item.update(
-                {
-                    "status": "leased",
-                    "attempts": int(row["attempts"]) + 1,
-                    "lease_owner": worker_id,
-                    "lease_until": lease_until,
-                    "bindingId": row["binding_id"],
-                    "platform": row["binding_platform"],
-                    "channelId": row["channel_id"],
-                    "userId": row["user_id"],
-                }
-            )
-            claimed.append(item)
-        return claimed
+    result = []
+    events = sorted(tx.scan("outbox/"), key=lambda item: (item[1]["nextAttemptAt"], item[1]["createdAt"], item[0]))
+    for key, row in events:
+        lease = row.get("lease", {})
+        if row["status"] == "leased" and lease.get("until", "") <= _iso(now):
+            row["status"] = "pending"
+            row.pop("lease", None)
+            tx.put(key, row)
+        if row["status"] != "pending" or row["nextAttemptAt"] > _iso(now):
+            continue
+        try:
+            role, number = subject_identity(row["subjectKey"])
+            same = subject_key(role, number, allow_frozen=True, allow_inactive=True) == row["subjectKey"]
+            if not same or tx.get("deletions/" + row["subjectKey"]):
+                current = False
+            else:
+                try:
+                    validate_subject(row["subjectKey"])
+                except ValueError:
+                    continue  # Disabled accounts retain their queue and memories.
+                current = _reminder_current(row)
+        except ValueError:
+            current = False
+        if not current:
+            row.update(status="cancelled", lastError="source_changed", updatedAt=_iso(now))
+            tx.put(key, row)
+            continue
+        if row["attempts"] >= row.get("maxAttempts", 8):
+            row.update(status="dead_letter", lastError="max_attempts_exceeded", updatedAt=_iso(now))
+            tx.put(key, row)
+            continue
+        binding = next(((bk[9:], b) for bk, b in tx.scan("bindings/") if
+            b["subjectKey"] == row["subjectKey"] and b["status"] == "active" and b["channelId"] == channel_id
+            and (platform is None or b["platform"] == platform)), None)
+        if not binding:
+            continue
+        binding_id, bound = binding
+        if not _allowed(key[7:], row, bound["platform"], now):
+            continue
+        token = uuid.uuid4().hex
+        row.update(status="leased", attempts=row["attempts"] + 1, updatedAt=_iso(now))
+        row["lease"] = {"workerId": worker_id, "token": token, "until": _iso(now + timedelta(seconds=max(15, min(int(lease_seconds), 900)))),
+            "bindingId": binding_id, "bindingGeneration": bound["generation"]}
+        tx.put(key, row)
+        # The opaque transport id fences every claim, including old clients.
+        item = _public(key[7:] + "." + token, row)
+        item.update(eventKey=key[7:], leaseToken=token, bindingId=binding_id, platform=bound["platform"],
+            channelId=channel_id, userId=bound["externalUserId"])
+        result.append(item)
+        if len(result) >= max(1, min(int(limit), 100)):
+            break
+    return result
 
 
-def ack_event(event_id: str, worker_id: str) -> dict[str, Any]:
-    now_iso = _iso(_now())
-    with get_connection() as conn:
-        row = conn.execute(
-            "SELECT * FROM bot_outbox WHERE id = ? AND status = 'leased' AND lease_owner = ?",
-            (event_id, worker_id),
-        ).fetchone()
-        if row is None:
-            raise OutboxConflictError("通知租约已失效或不属于当前 Worker")
-        conn.execute(
-            """
-            UPDATE bot_outbox
-            SET status = 'sent', sent_at = ?, lease_owner = NULL, lease_until = NULL,
-                last_error = NULL, updated_at = ?
-            WHERE id = ? AND status = 'leased' AND lease_owner = ?
-            """,
-            (now_iso, now_iso, event_id, worker_id),
-        )
-        result = conn.execute("SELECT * FROM bot_outbox WHERE id = ?", (event_id,)).fetchone()
-        return _row_to_dict(result) if result is not None else {"id": event_id, "status": "sent"}
+def _leased(handle, worker_id):
+    event_id, dot, token = handle.rpartition(".")
+    row = current_state().get("outbox/" + event_id)
+    lease = (row or {}).get("lease", {})
+    binding = current_state().get("bindings/" + lease.get("bindingId", ""))
+    if not dot or not row or row["status"] != "leased" or lease.get("workerId") != worker_id or lease.get("token") != token or lease["until"] <= _iso(_now()) or not binding or binding["status"] != "active" or binding["generation"] != lease["bindingGeneration"]:
+        raise OutboxConflictError("通知租约已失效或不属于当前领取")
+    validate_subject(row["subjectKey"])
+    return event_id, row
 
 
-def fail_event(
-    event_id: str,
-    worker_id: str,
-    error: str,
-    *,
-    retryable: bool = True,
-) -> dict[str, Any]:
-    now = _now()
-    now_iso = _iso(now)
-    with get_connection() as conn:
-        row = conn.execute(
-            "SELECT * FROM bot_outbox WHERE id = ? AND status = 'leased' AND lease_owner = ?",
-            (event_id, worker_id),
-        ).fetchone()
-        if row is None:
-            raise OutboxConflictError("通知租约已失效或不属于当前 Worker")
-        attempts = int(row["attempts"])
-        should_retry = retryable and attempts < int(row["max_attempts"])
-        if should_retry:
-            delay = min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * (2 ** min(attempts - 1, 12)))
-            next_at = _iso(now + timedelta(seconds=delay))
-            status = "pending"
-        else:
-            next_at = str(row["next_attempt_at"])
-            status = "dead_letter"
-        conn.execute(
-            """
-            UPDATE bot_outbox
-            SET status = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL,
-                last_error = ?, updated_at = ?
-            WHERE id = ? AND status = 'leased' AND lease_owner = ?
-            """,
-            (status, next_at, str(error)[:1000], now_iso, event_id, worker_id),
-        )
-        result = conn.execute("SELECT * FROM bot_outbox WHERE id = ?", (event_id,)).fetchone()
-        return _row_to_dict(result) if result is not None else {"id": event_id, "status": status}
+@command
+def validate_delivery(event_id, worker_id):
+    key, value = _leased(event_id, worker_id)
+    if not _reminder_current(value):
+        raise OutboxConflictError("通知来源已变化")
+    binding = current_state().get("bindings/" + value["lease"]["bindingId"])
+    if not _allowed(key, value, binding["platform"], _now()):
+        raise OutboxConflictError("通知偏好或静默时段已变化")
+    return {"valid": True, "eventKey": key}
 
 
-def cancel_account_events(
-    account_role: str,
-    account_id: int,
-    *,
-    reason: str = "account_revoked",
-    connection: sqlite3.Connection | None = None,
-) -> int:
-    """Cancel events that must not be delivered after unbind/revocation."""
-    sql = """
-        UPDATE bot_outbox
-        SET status = 'cancelled', lease_owner = NULL, lease_until = NULL,
-            last_error = ?, updated_at = ?
-        WHERE account_role = ? AND account_id = ?
-          AND status IN ('pending', 'leased')
-    """
-    params = (str(reason)[:1000], _iso(_now()), account_role, account_id)
-    if connection is not None:
-        return int(connection.execute(sql, params).rowcount)
-    with get_connection() as conn:
-        return int(conn.execute(sql, params).rowcount)
+@command
+def ack_event(event_id, worker_id):
+    event_id, value = _leased(event_id, worker_id)
+    value.update(status="sent", sentAt=_iso(_now()), updatedAt=_iso(_now()))
+    value.pop("lease", None)
+    value.pop("lastError", None)
+    current_state().put("outbox/" + event_id, value)
+    return _public(event_id, value)
 
 
-def list_events(*, account_role: str, account_id: int, limit: int = 50) -> list[dict[str, Any]]:
-    limit = max(1, min(int(limit), 200))
-    with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM bot_outbox WHERE account_role = ? AND account_id = ? ORDER BY created_at DESC LIMIT ?",
-            (account_role, account_id, limit),
-        ).fetchall()
-        return [_row_to_dict(row) for row in rows]
+@command
+def fail_event(event_id, worker_id, error, *, retryable=True):
+    event_id, value = _leased(event_id, worker_id)
+    retry = retryable and value["attempts"] < value.get("maxAttempts", 8)
+    value.update(status="pending" if retry else "dead_letter", lastError=str(error)[:500], updatedAt=_iso(_now()))
+    if retry:
+        value["nextAttemptAt"] = _iso(_now() + timedelta(seconds=min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** min(value["attempts"] - 1, 12))))
+    value.pop("lease", None)
+    current_state().put("outbox/" + event_id, value)
+    return _public(event_id, value)
+
+
+def cancel_subject_events(subject, reason):
+    tx = current_state()
+    count = 0
+    for key, value in tx.scan("outbox/"):
+        if value["subjectKey"] == subject and value["status"] in {"pending", "leased"}:
+            value.update(status="cancelled", lastError=reason, updatedAt=_iso(_now()))
+            value.pop("lease", None)
+            tx.put(key, value)
+            count += 1
+    return count
+
+
+def prune_completed_events():
+    tx = current_state()
+    cutoff = _iso(_now() - timedelta(days=30))
+    for key, value in tx.scan("outbox/"):
+        if value["status"] not in {"sent", "cancelled", "dead_letter"} or value["updatedAt"] >= cutoff:
+            continue
+        dedupe = _event_key(value["subjectKey"], value["eventType"], value["businessKey"])
+        tx.put("outboxDedupe/" + dedupe, {"subjectKey": value["subjectKey"], "eventId": key[7:],
+                                       "status": value["status"]})
+        tx.delete(key)
+
+
+@command
+def cancel_account_events(account_role, account_id, *, reason="account_revoked", connection=None):
+    return cancel_subject_events(subject_key(account_role, account_id, allow_frozen=True), reason)
+
+
+@command
+def list_events(*, account_role, account_id, limit=50):
+    subject = subject_key(account_role, account_id)
+    values = [(key, row) for key, row in current_state().scan("outbox/") if row["subjectKey"] == subject]
+    return [_public(key[7:], row) for key, row in sorted(values, key=lambda item: item[1]["createdAt"], reverse=True)[:max(1, min(limit, 200))]]

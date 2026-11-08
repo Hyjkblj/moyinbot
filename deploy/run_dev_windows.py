@@ -23,6 +23,13 @@ def main():
                 raise SystemExit(f"Port {port} is already in use; no existing process was stopped.") from None
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "VITE_API_PROXY_TARGET": "http://127.0.0.1:9000"}
     env["PATH"] = str(NODE.parent) + os.pathsep + env.get("PATH", "")
+    def stop_json_owner():
+        subprocess.run([sys.executable, "-B", "-c",
+                        "from app.core.extension_state import shutdown_existing; shutdown_existing()"],
+                       cwd=ROOT / "backend", env=env, timeout=40, check=False,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+    stop_json_owner()
     children = []
 
     def stop(_signum, _frame):
@@ -52,6 +59,7 @@ def main():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        stop_json_owner()
 
 
 if __name__ == "__main__":

@@ -444,6 +444,10 @@ class MoyinClient:
         events = payload.get("events", [])
         return [item for item in events if isinstance(item, dict)]
 
+    async def validate_notification(self, event_id: str) -> Any:
+        return await self._request("POST", f"/api/bot/notifications/{event_id}/validate",
+            self.notification_sender(), json={})
+
     async def ack_notification(self, event_id: str) -> Any:
         return await self._request(
             "POST",

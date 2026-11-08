@@ -151,6 +151,7 @@ class NotificationWorker:
             return
         text = render_notification(event)
         try:
+            await self.client.validate_notification(event_id)
             delivered = (
                 await self._send_event(event, text)
                 if self._send_event is not None

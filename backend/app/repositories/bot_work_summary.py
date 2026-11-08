@@ -63,15 +63,8 @@ def student_work_summary(
     with get_connection() as connection:
         connection.execute("PRAGMA query_only = ON")
         connection.execute("BEGIN")
-        current = connection.execute(
-            "SELECT status, bound_at, account_role, account_id FROM wecom_identity_bindings WHERE id = ?",
-            (identity["bindingId"],),
-        ).fetchone()
-        if (current is None or current["status"] != "active"
-                or current["bound_at"] != identity["boundAt"]
-                or current["account_role"] != "student"
-                or current["account_id"] != identity["accountId"]):
-            raise BotBindingError("学生绑定已变更，请重新查询")
+        from app.services.bot_integration import check_binding
+        check_binding(str(identity["bindingId"]), "student", int(identity["accountId"]), str(identity["boundAt"]))
         rows = _visible_flows(connection, int(identity["accountId"]))
         if flow_id:
             rows = [row for row in rows if row["flow_id"] == flow_id]

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
 from app.core.config import settings
@@ -23,6 +24,9 @@ async def lifespan(_: FastAPI):
     export_task = asyncio.create_task(run_export_worker(export_stop))
     notification_stop = asyncio.Event()
     notification_task = asyncio.create_task(run_notification_scheduler(notification_stop))
+    from app.services.extension_worker import run_extension_worker
+    extension_stop = asyncio.Event()
+    extension_task = asyncio.create_task(run_extension_worker(extension_stop))
     from app.services.flow_import_workspace import run_workspace_cleanup
     workspace_stop = asyncio.Event()
     workspace_task = asyncio.create_task(run_workspace_cleanup(workspace_stop))
@@ -30,6 +34,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         workspace_stop.set()
+        extension_stop.set()
         notification_stop.set()
         cleanup_stop.set()
         export_stop.set()
@@ -37,11 +42,21 @@ async def lifespan(_: FastAPI):
         await export_task
         await cleanup_task
         await workspace_task
+        await extension_task
         await stop_audit_worker_pool(worker_pool)
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
+    from app.core.extension_state import StateUnavailable, StateConflict
+
+    @app.exception_handler(StateUnavailable)
+    async def extension_unavailable(_request, _exception):
+        return JSONResponse(status_code=503, content={"detail": "机器人状态服务暂不可用，请稍后重试"})
+
+    @app.exception_handler(StateConflict)
+    async def extension_conflict(_request, exception):
+        return JSONResponse(status_code=409, content={"detail": str(exception)})
 
     app.add_middleware(
         CORSMiddleware,

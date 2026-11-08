@@ -1,12 +1,9 @@
 import json
 import sqlite3
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
-from app.core.config import settings
 from app.core.database import get_connection
 from app.services.security import hash_password, utc_now_iso
 
@@ -38,7 +35,7 @@ TABLE_POLICIES: dict[str, TablePolicy] = {
         deletable=True,
     ),
     "student_accounts": TablePolicy(
-        frozenset({"student_no", "name", "status"}), deletable=True
+        frozenset({"student_no", "name", "status"})
     ),
     "node_deadline_overrides": TablePolicy(
         frozenset({"deadline_at", "reason"}), deletable=True
@@ -46,7 +43,7 @@ TABLE_POLICIES: dict[str, TablePolicy] = {
     "student_sessions": TablePolicy(deletable=True),
     "node_submissions": TablePolicy(frozenset({"status"}), deletable=True),
     "teacher_accounts": TablePolicy(
-        frozenset({"employee_no", "name", "status"}), deletable=True
+        frozenset({"employee_no", "name", "status"})
     ),
     "teacher_sessions": TablePolicy(deletable=True),
 }
@@ -201,6 +198,8 @@ def delete_admin_row(
     reason: str,
     actor_id: int,
 ) -> dict[str, object]:
+    if table in {"student_accounts", "teacher_accounts"}:
+        raise DatabaseAdminError("请在用户管理中预览并确认删除账号")
     with get_connection() as connection:
         policy = _policy(connection, table)
         if not policy.deletable:
@@ -212,6 +211,12 @@ def delete_admin_row(
         raise DatabaseAdminError("请填写删除原因")
 
     _backup_database()
+    # Read before opening the SQL write transaction: the JSON owner may itself
+    # need SQLite. A stale cursor only makes this check more conservative.
+    audit_cursor = None
+    if table == "audit_logs":
+        from app.core.extension_state import status
+        audit_cursor = status()["auditCursor"]
     where_clause = " AND ".join(
         f"{_quoted_identifier(column)} = ?" for column in primary_keys
     )
@@ -227,6 +232,9 @@ def delete_admin_row(
             ).fetchone()
             if before is None:
                 raise KeyError(table)
+            if (audit_cursor is not None and before["action"] in {"extension.notification", "extension.affect"}
+                    and before["id"] > audit_cursor):
+                raise DatabaseAdminError("该事件尚未同步完成，请稍后再删除审计记录")
             if table == 'flows' and before['kind'] == 'template':
                 raise DatabaseAdminError('请从模板库归档模板，不能直接删除固定模板记录')
             redacted_before = _redact_row(dict(before))
@@ -362,10 +370,5 @@ def _redact_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _backup_database() -> None:
-    source_path = Path(settings.database_path)
-    backup_root = source_path.parent / "admin-backups"
-    backup_root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    destination_path = backup_root / f"app-{timestamp}-{uuid.uuid4().hex[:8]}.db"
-    with get_connection() as source, sqlite3.connect(destination_path) as destination:
-        source.backup(destination)
+    from app.core.extension_migration import backup_application_state
+    backup_application_state()

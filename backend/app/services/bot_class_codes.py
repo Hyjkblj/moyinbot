@@ -5,13 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import secrets
 from collections import defaultdict
 from datetime import UTC, datetime
 
 from app.core.database import get_connection
+from app.core.extension_state import command, current_state, subject_key, subject_identity, validate_subject
 from app.services.bot_integration import (
     bind_code_is_active,
-    issue_bind_code_in_connection,
+    issue_code_hash,
+    BIND_CODE_ALPHABET,
     write_bot_audit,
 )
 
@@ -43,23 +46,18 @@ def _preview(connection: sqlite3.Connection, class_name: str) -> dict[str, objec
     now = datetime.now(UTC)
     codes: dict[int, list[str]] = defaultdict(list)
     bindings: dict[int, list[str]] = defaultdict(list)
-    for row in connection.execute(
-        """SELECT c.id, c.account_id, c.expires_at
-           FROM bot_bind_codes c JOIN student_accounts a ON a.id = c.account_id
-           JOIN registration_allowlist r ON r.student_no = a.student_no
-           WHERE r.class_name = ? AND c.account_role = 'student' AND c.used_at IS NULL""",
-        (class_name,),
-    ):
-        if bind_code_is_active(row["expires_at"], now):
-            codes[row["account_id"]].append(row["id"])
-    for row in connection.execute(
-        """SELECT b.id, b.account_id FROM wecom_identity_bindings b
-           JOIN student_accounts a ON a.id = b.account_id
-           JOIN registration_allowlist r ON r.student_no = a.student_no
-           WHERE r.class_name = ? AND b.account_role = 'student' AND b.status = 'active'""",
-        (class_name,),
-    ):
-        bindings[row["account_id"]].append(row["id"])
+    tx = current_state()
+    members = {row["account_id"] for row in rows if row["account_id"] is not None}
+    for key, row in tx.scan("bindCodes/"):
+        role, number = subject_identity(row["subjectKey"])
+        if role == "student" and number in members and not row.get("usedAt") and bind_code_is_active(row["expiresAt"], now):
+            if subject_key(role, number, connection, allow_inactive=True) == row["subjectKey"]:
+                codes[number].append(row["codeId"])
+    for key, row in tx.scan("bindings/"):
+        role, number = subject_identity(row["subjectKey"])
+        if role == "student" and number in members and row["status"] == "active":
+            if subject_key(role, number, connection, allow_inactive=True) == row["subjectKey"]:
+                bindings[number].append(key[9:] + ":" + row["generation"])
 
     items = []
     snapshot = []
@@ -98,6 +96,7 @@ def _preview(connection: sqlite3.Connection, class_name: str) -> dict[str, objec
     }
 
 
+@command
 def preview_class_bind_codes(class_name: str) -> dict[str, object]:
     with get_connection() as connection:
         # One consistent snapshot across roster, credentials and bindings.
@@ -105,66 +104,59 @@ def preview_class_bind_codes(class_name: str) -> dict[str, object]:
         return _preview(connection, class_name)
 
 
-def issue_class_bind_codes(
-    class_name: str, *, digest: str, request_id: str, teacher_id: int
-) -> dict[str, object]:
+def issue_class_bind_codes(class_name: str, *, digest: str, request_id: str, teacher_id: int):
+    preview = preview_class_bind_codes(class_name)
+    raw_codes = {str(item["accountId"]): "".join(secrets.choice(BIND_CODE_ALPHABET) for _ in range(16))
+                 for item in preview["items"] if item["eligible"]}
+    result = issue_class_hashes(class_name, digest=digest, request_id=request_id, teacher_id=teacher_id,
+        hashes={key: hashlib.sha256(value.encode()).hexdigest() for key, value in raw_codes.items()})
+    for item in result["items"]:
+        item["code"] = raw_codes[str(item["accountId"])]
+        item["command"] = "/moyin bind " + item["code"]
+    return result
+
+
+@command
+def issue_class_hashes(class_name, *, digest, request_id, teacher_id, hashes):
+    tx = current_state()
+    issuer = subject_key("teacher", teacher_id)
+    request_key = "classRequests/" + hashlib.sha256((issuer + ":" + request_id).encode()).hexdigest()
+    if tx.get(request_key):
+        raise ClassBindCodeError("该发码请求已完成，原码无法再次读取；请重新预览后生成新码")
     with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        if connection.execute(
-            "SELECT 1 FROM audit_logs WHERE action = 'bot.bind_codes.class_created' "
-            "AND entity_type = 'bot_integration' AND entity_id = ?", (request_id,),
-        ).fetchone():
-            raise ClassBindCodeError("该发码请求已完成，原码无法再次读取；请重新预览后生成新码")
         preview = _preview(connection, class_name)
-        if preview["digest"] != digest:
-            raise ClassBindCodeError("该班级名单、账号或绑定码状态已变化，请重新预览并确认")
-        if not preview["eligibleCount"]:
-            raise ClassBindCodeError("该班级暂无符合条件的已注册学生")
-        items, skipped = [], []
-        for item in preview["items"]:
-            if not item["eligible"]:
-                skipped.append(item)
-                continue
-            result = issue_bind_code_in_connection(
-                connection, account_role="student", account_id=item["accountId"],
-                created_by_teacher_id=teacher_id,
-            )
-            items.append({
-                **result, "accountId": item["accountId"],
-                "studentNo": item["studentNo"], "name": item["name"],
-                "command": f"/moyin bind {result['code']}",
-            })
-        write_bot_audit(
-            "bot.bind_codes.class_created", actor_id=f"teacher:{teacher_id}",
-            entity_id=request_id,
-            details={"className": class_name, "issuedCount": len(items),
-                     "skippedCount": len(skipped), "codeIds": [item["codeId"] for item in items]},
-            connection=connection,
-        )
-        return {
-            "requestId": request_id, "className": class_name, "total": preview["total"],
-            "issuedCount": len(items), "skippedCount": len(skipped),
-            "items": items, "skipped": skipped,
-        }
+    if preview["digest"] != digest:
+        raise ClassBindCodeError("该班级名单、账号或绑定码状态已变化，请重新预览并确认")
+    if not preview["eligibleCount"]:
+        raise ClassBindCodeError("该班级暂无符合条件的已注册学生")
+    items, skipped = [], []
+    for item in preview["items"]:
+        if not item["eligible"]:
+            skipped.append(item)
+            continue
+        code_hash = hashes.get(str(item["accountId"]))
+        if not code_hash or len(code_hash) != 64:
+            raise ClassBindCodeError("发码数据不完整，请重新预览")
+        result = issue_code_hash(account_role="student", account_id=item["accountId"],
+            created_by_teacher_id=teacher_id, code_hash=code_hash)
+        items.append({**result, "accountId": item["accountId"], "studentNo": item["studentNo"], "name": item["name"]})
+    tx.put(request_key, {"subjectKey": issuer, "at": datetime.now(UTC).isoformat()})
+    write_bot_audit("bot.bind_codes.class_created", actor_id=f"teacher:{teacher_id}", entity_id=request_id,
+        details={"className": class_name, "issuedCount": len(items), "codeIds": [i["codeId"] for i in items]})
+    return {"requestId": request_id, "className": class_name, "total": preview["total"],
+        "issuedCount": len(items), "skippedCount": len(skipped), "items": items, "skipped": skipped}
 
 
+@command
 def revoke_unused_codes(code_ids: list[str], *, teacher_id: int) -> int:
-    ids = sorted(set(code_ids))
-    with get_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        now = datetime.now(UTC)
-        rows = connection.execute(
-            f"SELECT id, expires_at FROM bot_bind_codes WHERE id IN ({','.join('?' for _ in ids)}) "
-            "AND account_role = 'student' AND used_at IS NULL", ids,
-        ).fetchall()
-        active_ids = [row["id"] for row in rows if bind_code_is_active(row["expires_at"], now)]
-        connection.executemany(
-            "UPDATE bot_bind_codes SET expires_at = ? WHERE id = ? AND used_at IS NULL",
-            [(now.isoformat(), code_id) for code_id in active_ids],
-        )
-        write_bot_audit(
-            "bot.bind_codes.revoked", actor_id=f"teacher:{teacher_id}",
-            entity_id="unused-codes", details={"codeIds": active_ids, "revokedCount": len(active_ids)},
-            connection=connection,
-        )
-        return len(active_ids)
+    subject_key("teacher", teacher_id)
+    tx = current_state()
+    ids = set(code_ids)
+    count = 0
+    for key, value in tx.scan("bindCodes/"):
+        if value["codeId"] in ids and not value.get("usedAt"):
+            tx.delete(key)
+            count += 1
+    write_bot_audit("bot.bind_codes.revoked", actor_id=f"teacher:{teacher_id}", entity_id="unused-codes",
+        details={"revokedCount": count})
+    return count

@@ -4,6 +4,8 @@ set -e
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd -- "$script_dir/.." && pwd)"
 export PATH="$project_dir/.local/node/bin:$PATH"
+export PYTHONNOUSERSITE=1
+export PYTHONDONTWRITEBYTECODE=1
 
 # Keep the same entry point on Windows while using the isolated D: Python environment.
 case "$(uname -s)" in
@@ -30,11 +32,21 @@ case "$(uname -r)" in
     ;;
 esac
 
+stop_json_owner() {
+  (
+    cd "$project_dir/backend"
+    ./.venv/bin/python -B -c 'from app.core.extension_state import shutdown_existing; shutdown_existing()'
+  ) || true
+}
+
 cleanup() {
   trap - EXIT INT TERM
   kill "$backend_pid" "$frontend_pid" 2>/dev/null || true
   wait "$backend_pid" "$frontend_pid" 2>/dev/null || true
+  stop_json_owner
 }
+
+stop_json_owner
 
 (
   cd "$project_dir/backend"
