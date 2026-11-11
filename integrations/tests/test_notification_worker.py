@@ -28,6 +28,9 @@ class FakeClient:
     async def ack_notification(self, event_id: str):
         self.acks.append(event_id)
 
+    async def validate_notification(self, event_id: str):
+        return {"valid": True, "eventKey": event_id}
+
     async def fail_notification(self, event_id: str, error: str, *, retryable: bool = True):
         self.failures.append((event_id, error, retryable))
 
@@ -78,6 +81,22 @@ async def test_worker_acknowledges_after_successful_delivery():
     assert sent and sent[0][0] == "wx-1"
     assert client.acks == ["evt-1"]
     assert client.failures == []
+
+
+@pytest.mark.asyncio
+async def test_worker_does_not_send_or_ack_when_backend_validation_fails():
+    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    client = FakeClient()
+    sent = []
+    async def invalid(_event_id):
+        raise NotificationDeliveryError("绑定已撤销", retryable=False)
+    async def send(user_id, text):
+        sent.append((user_id, text))
+    client.validate_notification = invalid
+    worker = NotificationWorker(client, send_message=send)
+    await worker.deliver({"id": "revoked-event", "userId": "wx-1"})
+    assert not sent and not client.acks
+    assert client.failures == [("revoked-event", "绑定已撤销", False)]
 
 
 @pytest.mark.asyncio

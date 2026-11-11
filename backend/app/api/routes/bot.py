@@ -65,11 +65,13 @@ from app.services.bot_class_codes import (
 )
 from app.services.bot_integration import (
     BotBindingError,
+    BotOperatorBindingError,
     BotSsoError,
     consume_bind_code,
     consume_sso_token,
     create_bind_code,
     create_sso_token,
+    get_operator_student_binding,
     resolve_binding,
     revoke_bindings,
     write_bot_audit,
@@ -791,6 +793,19 @@ def _worker_identity(service: dict[str, str]) -> tuple[str, str]:
     if not channel_id or not worker_id or not worker_id.startswith("worker:"):
         raise HTTPException(status_code=403, detail="通知 Worker 身份无效")
     return channel_id, worker_id
+
+
+@router.get("/operator/students/{account_id}/binding")
+def bot_operator_student_binding(
+    account_id: int,
+    channel_id: Annotated[str, Query(min_length=1, max_length=256)],
+    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+) -> dict[str, object]:
+    """Let an authenticated administrator inspect one current notification binding."""
+    try:
+        return get_operator_student_binding(account_id=account_id, channel_id=channel_id)
+    except BotOperatorBindingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.get("/operator/students/{account_id}")

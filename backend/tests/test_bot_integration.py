@@ -16,6 +16,7 @@ from app.services.bot_integration import (
     BotSsoError,
     consume_bind_code,
     consume_sso_token,
+    revoke_bindings,
 )
 from app.services.bot_request_auth import create_bot_signature
 from app.services.security import hash_password
@@ -176,6 +177,203 @@ def test_worker_can_read_minimal_student_display_data(bot_client: TestClient) ->
         user_id="wecom-user-1",
     )
     assert denied.status_code == 403
+
+
+def _operator_student_binding(
+    client: TestClient,
+    *,
+    user_id: str = "student-wecom-1",
+    channel_id: str = "wecom-main-01",
+    platform: str = "wecom_ai_bot",
+) -> dict[str, object]:
+    return consume_bind_code(
+        code=_issue(client),
+        corp_id=channel_id,
+        platform=platform,
+        wecom_user_id=user_id,
+    )
+
+
+def test_super_admin_reads_only_current_scoped_student_binding(bot_client: TestClient) -> None:
+    _login(bot_client)
+    _operator_student_binding(bot_client, channel_id="other-channel")
+    _operator_student_binding(bot_client, platform="wecom")
+    consume_bind_code(
+        code=_issue(bot_client, role="teacher", account="00001", name="管理员"),
+        corp_id="wecom-main-01",
+        platform="wecom_ai_bot",
+        wecom_user_id="teacher-wecom-1",
+    )
+    binding = _operator_student_binding(bot_client)
+
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding", params={"channel_id": "wecom-main-01"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "accountId": 1,
+        "studentNo": "20260001",
+        "name": "学生",
+        "platform": "wecom_ai_bot",
+        "channelId": "wecom-main-01",
+        "userId": "student-wecom-1",
+        "bindingId": binding["bindingId"],
+        "boundAt": binding["boundAt"],
+        "bindingGeneration": binding["bindingGeneration"],
+    }
+    assert isinstance(response.json()["bindingGeneration"], str)
+    _private_response(response)
+
+
+@pytest.mark.parametrize(
+    ("identity", "status_code"),
+    [("anonymous", 401), ("worker", 401), ("student", 401), ("teacher", 403)],
+)
+def test_operator_binding_query_requires_super_admin_session(
+    bot_client: TestClient, identity: str, status_code: int
+) -> None:
+    path = "/api/bot/operator/students/1/binding"
+    if identity == "student":
+        login = bot_client.post(
+            "/api/auth/student/login",
+            json={"studentNo": "20260001", "name": "学生", "password": "Pass1234"},
+        )
+        assert login.status_code == 200
+    elif identity == "teacher":
+        _login(bot_client, ordinary=True)
+    if identity == "worker":
+        response = _worker_request(bot_client, "GET", path + "?channel_id=wecom-main-01")
+    else:
+        response = bot_client.get(path, params={"channel_id": "wecom-main-01"})
+    assert response.status_code == status_code
+    _private_response(response)
+
+
+def test_super_admin_cookie_does_not_authorize_worker_student_query(bot_client: TestClient) -> None:
+    _login(bot_client)
+    response = bot_client.get("/api/bot/operator/students/1")
+    assert response.status_code == 401
+    _private_response(response)
+    assert _worker_request(bot_client, "GET", "/api/bot/operator/students/1").json() == {
+        "accountId": 1,
+        "studentNo": "20260001",
+        "name": "学生",
+    }
+
+
+@pytest.mark.parametrize("state", ["none", "wrong_channel", "wrong_platform", "multiple"])
+def test_operator_binding_query_rejects_missing_or_ambiguous_binding(
+    bot_client: TestClient, state: str
+) -> None:
+    _login(bot_client)
+    if state == "wrong_channel":
+        _operator_student_binding(bot_client, channel_id="other-channel")
+    elif state == "wrong_platform":
+        _operator_student_binding(bot_client, platform="wecom")
+    elif state == "multiple":
+        _operator_student_binding(bot_client, user_id="student-wecom-1")
+        _operator_student_binding(bot_client, user_id="student-wecom-2")
+
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding", params={"channel_id": "wecom-main-01"}
+    )
+
+    assert response.status_code == 409
+    assert set(response.json()) == {"detail"}
+    _private_response(response)
+
+
+def test_operator_binding_query_ignores_revoked_bindings(bot_client: TestClient) -> None:
+    _login(bot_client)
+    old = _operator_student_binding(bot_client, user_id="old-student-wecom")
+    current = _operator_student_binding(bot_client)
+    revoke_bindings(
+        account_role="student",
+        account_id=1,
+        actor_id="teacher:1",
+        binding_id=old["bindingId"],
+    )
+
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding", params={"channel_id": "wecom-main-01"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["bindingId"] == current["bindingId"]
+    assert response.json()["userId"] == "student-wecom-1"
+
+
+@pytest.mark.parametrize("state", ["missing", "disabled", "preview"])
+def test_operator_binding_query_rejects_unavailable_student(
+    bot_client: TestClient, state: str
+) -> None:
+    _login(bot_client)
+    _operator_student_binding(bot_client)
+    account_id = 999 if state == "missing" else 1
+    with get_connection() as connection:
+        if state == "disabled":
+            connection.execute("UPDATE student_accounts SET status = 'disabled' WHERE id = 1")
+        elif state == "preview":
+            connection.execute("UPDATE student_accounts SET account_kind = 'preview' WHERE id = 1")
+
+    response = bot_client.get(
+        f"/api/bot/operator/students/{account_id}/binding",
+        params={"channel_id": "wecom-main-01"},
+    )
+
+    assert response.status_code == 404
+    _private_response(response)
+
+
+def test_operator_binding_query_does_not_reuse_prior_account_generation(
+    bot_client: TestClient,
+) -> None:
+    _login(bot_client)
+    _operator_student_binding(bot_client)
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE student_accounts SET created_at = '2026-02-01T00:00:00+00:00' WHERE id = 1"
+        )
+
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding", params={"channel_id": "wecom-main-01"}
+    )
+
+    assert response.status_code == 409
+    _private_response(response)
+
+
+@pytest.mark.parametrize("channel_id", [None, "", "  ", "x" * 257])
+def test_operator_binding_query_rejects_invalid_channel(
+    bot_client: TestClient, channel_id: str | None
+) -> None:
+    _login(bot_client)
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding",
+        params={} if channel_id is None else {"channel_id": channel_id},
+    )
+    assert response.status_code == 422
+    _private_response(response)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "status_code"),
+    [("must_change_password", 1, 403), ("status", "disabled", 401)],
+)
+def test_operator_binding_query_respects_super_admin_account_gates(
+    bot_client: TestClient, field: str, value: object, status_code: int
+) -> None:
+    _login(bot_client)
+    with get_connection() as connection:
+        connection.execute(
+            f"UPDATE teacher_accounts SET {field} = ? WHERE employee_no = '00001'", (value,)
+        )
+    response = bot_client.get(
+        "/api/bot/operator/students/1/binding", params={"channel_id": "wecom-main-01"}
+    )
+    assert response.status_code == status_code
+    _private_response(response)
 
 
 def _consume_sso(client: TestClient, url: str):

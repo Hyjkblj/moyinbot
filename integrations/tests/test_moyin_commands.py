@@ -259,11 +259,12 @@ def test_confirmed_unbind_only_revokes_the_authenticated_sender(plugin):
 
 def test_wecom_notify_only_pairs_authenticated_student_in_private_chat(plugin):
     plugin.client.platform = "wecom_ai_bot"
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-1", "boundAt": "epoch-1"}
     store = SimpleNamespace(consume=Mock(), revoke=Mock())
     plugin.wecom_cli_sender = SimpleNamespace(pairings=store)
     private = FakeEvent("/moyin notify abc", platform="wecom_ai_bot")
     assert "配对成功" in invoke(plugin, private)[0]
-    store.consume.assert_called_once_with("student-user", "1", "abc")
+    store.consume.assert_called_once_with("student-user", "1", "abc", binding_id="binding-1", bound_at="epoch-1")
     store.consume.reset_mock()
     plugin.client.me.reset_mock()
     group = FakeEvent("/moyin notify abc", platform="wecom_ai_bot", private=False)
@@ -282,7 +283,11 @@ async def test_wecom_notification_stale_binding_does_not_send(plugin):
     )
 
     plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock(return_value=True))
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current"}
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current", "boundAt": "epoch-1"}
+    plugin.client.notification_preferences = AsyncMock(return_value=[{
+        "channel": "wecom_ai_bot", "enabled": True, "maxPerDay": 3,
+    }])
     event = {"userId": "student-user", "accountRole": "student", "accountId": 1, "bindingId": "old"}
     with pytest.raises(NotificationDeliveryError) as error:
         await plugin._send_cli_notification(event, "作业通知")
@@ -290,7 +295,21 @@ async def test_wecom_notification_stale_binding_does_not_send(plugin):
     plugin.wecom_cli_sender.send.assert_not_awaited()
     event["bindingId"] = "current"
     assert await plugin._send_cli_notification(event, "作业通知")
-    plugin.wecom_cli_sender.send.assert_awaited_once_with("student-user", "作业通知", account_id="1")
+    plugin.wecom_cli_sender.send.assert_awaited_once_with("student-user", "作业通知", account_id="1", binding_id="current", bound_at="epoch-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preferences", [[], [{"channel": "wecom_ai_bot", "enabled": False}]])
+async def test_wecom_notification_without_opt_in_never_sends(plugin, preferences):
+    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current", "boundAt": "epoch-1"}
+    plugin.client.notification_preferences = AsyncMock(return_value=preferences)
+    plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock())
+    event = {"userId": "student-user", "accountRole": "student", "accountId": 1, "bindingId": "current"}
+    with pytest.raises(NotificationDeliveryError):
+        await plugin._send_cli_notification(event, "作业通知")
+    plugin.wecom_cli_sender.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -1,37 +1,141 @@
 #!/usr/bin/env python3
 """Operator tool for pairing and testing WeCom CLI one-to-one recipients.
 
-This tool only talks to the pinned local ``wecom-cli`` binary and the shared
-pairing SQLite database. It never uses the fixed group Webhook URL. Run it
-inside the AstrBot container with the optional Compose mounts, so the operator
-and plugin use the same credentials, decryption environment and database.
+Run on the AstrBot host with the same config, credentials and pairing store.
+Direct pairing authenticates an existing Moyin super administrator; the old
+``pair`` command still sends a student challenge. No group Webhook is used.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
+import ipaddress
 import json
+import os
 import sys
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from integrations.astrbot_plugin_moyin.client import MoyinApiError, MoyinClient
+from integrations.astrbot_plugin_moyin.client import MoyinApiError, MoyinClient, SenderContext
 from integrations.astrbot_plugin_moyin.notification_errors import (
     NotificationDeliveryError,
 )
-from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings
+from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings, require_notification_opt_in
 from integrations.astrbot_plugin_moyin.wecom_pairing import WecomPairingStore
 
 DEFAULT_CONFIG = (
     Path("/AstrBot/data/config/astrbot_plugin_moyin_config.json")
     if Path("/AstrBot/data/config").is_dir()
+    else ROOT / "astrbot" / "data" / "config" / "astrbot_plugin_moyin_config.json"
+    if (ROOT / "astrbot" / "data" / "config").is_dir()
     else ROOT / "deploy" / "astrbot-data" / "config" / "astrbot_plugin_moyin_config.json"
 )
+
+
+class TeacherSession:
+    """Short-lived, in-memory reuse of the existing teacher login session."""
+
+    def __init__(self, base_url: str):
+        url = httpx.URL(base_url)
+        try:
+            loopback = ipaddress.ip_address(url.host).is_loopback
+        except ValueError:
+            loopback = False
+        if (url.scheme not in {"http", "https"} or not url.host or url.username or url.password
+                or url.query or url.fragment or url.path not in {"", "/"}
+                or (url.scheme == "http" and not loopback)):
+            raise ValueError("教师登录仅允许可信 HTTPS 或服务器本机 IP loopback 地址。")
+        self.loopback_http = url.scheme == "http" and loopback
+        self.client = httpx.AsyncClient(base_url=base_url, timeout=15, follow_redirects=False, trust_env=False)
+        self.identity: dict[str, Any] = {}
+
+    async def request(self, method: str, path: str, **kwargs):
+        # Secure production cookies may not be automatically returned over
+        # HTTP. Explicit forwarding is restricted to this fixed IP loopback.
+        token = self.client.cookies.get("teacher_session") if self.loopback_http else None
+        headers = {"Cookie": "teacher_session=" + token} if token else {}
+        try:
+            response = await self.client.request(method, path, headers=headers, **kwargs)
+        except httpx.HTTPError:
+            raise ValueError("墨印教师接口连接失败，请检查配置的可信入口。") from None
+        if response.status_code not in {200, 204}:
+            messages = {401: "教师登录已失效或凭据不正确。", 403: "仅已改初始密码的有效超级管理员可以办理。",
+                        404: "学生不存在或已停用。", 409: "当前学生无唯一有效绑定，请先核对账号绑定。"}
+            raise ValueError(messages.get(response.status_code, "教师接口请求失败，未继续操作。"))
+        if response.status_code == 204:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ValueError("教师接口返回格式无效。") from None
+        if not isinstance(payload, dict):
+            raise ValueError("教师接口返回格式无效。")
+        return payload
+
+    async def login(self):
+        if not sys.stdin.isatty():
+            raise ValueError("教师操作需要交互终端，密码不允许放入命令参数。")
+        name = input("教师姓名：").strip()
+        employee = input("教师工号：").strip()
+        password = getpass.getpass("教师密码（不显示）：")
+        try:
+            await self.request("POST", "/api/auth/teacher/login", json={"name": name, "employeeNo": employee, "password": password})
+        finally:
+            password = ""
+        await self.check()
+
+    async def check(self):
+        identity = await self.request("GET", "/api/auth/teacher/me")
+        if identity.get("role") != "super_admin" or identity.get("mustChangePassword") is not False:
+            raise ValueError("仅已改初始密码的有效超级管理员可以办理。")
+        if not identity.get("id") or not identity.get("employeeNo"):
+            raise ValueError("教师身份缺少有效标识。")
+        self.identity = identity
+        return identity
+
+    async def binding(self, account_id: str, channel_id: str):
+        payload = await self.request("GET", f"/api/bot/operator/students/{int(account_id)}/binding",
+                                     params={"channel_id": channel_id})
+        if (str(payload.get("accountId")) != str(account_id) or payload.get("platform") != "wecom_ai_bot"
+                or payload.get("channelId") != channel_id
+                or any(not isinstance(payload.get(key), str) or not payload[key] for key in ("userId", "bindingId", "boundAt"))):
+            raise ValueError("学生绑定返回格式或范围不符，已停止操作。")
+        return payload
+
+    async def close(self):
+        try:
+            if self.client.cookies:
+                await self.request("POST", "/api/auth/teacher/logout")
+        except (ValueError, httpx.HTTPError):
+            print("教师会话退出请求未确认；本机凭据已清除，操作结果请以上方输出为准。", file=sys.stderr)
+        finally:
+            self.client.cookies.clear()
+            await self.client.aclose()
+
+
+def log_operation(sender: WecomCliSender, teacher: TeacherSession, action: str, account_id: str, **details):
+    path = sender.pairings.path.with_suffix(".operations.jsonl")
+    record = {"at": datetime.now(UTC).isoformat(), "action": action, "accountId": account_id,
+              "actor": f"teacher:{teacher.identity['id']}:{teacher.identity['employeeNo']}", **details}
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as stream:
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError:
+        print("运维日志落盘未确认；这不会回滚已完成操作，请用 status 核对映射。", file=sys.stderr)
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -114,6 +218,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="允许姓名未匹配时继续；仍需 --yes 或交互确认",
     )
+
+    direct = sub.add_parser("pair-direct", help="超级管理员确认精确单聊，直接保存映射，不发送消息")
+    direct.add_argument("--account-id", required=True, help="Moyin student_accounts.id")
+    status = sub.add_parser("status", help="超级管理员查看学生通知映射状态，不发送消息")
+    status.add_argument("--account-id", required=True, help="Moyin student_accounts.id")
     pair.add_argument(
         "--yes", action="store_true", help="确认向选定的单聊发送配对消息"
     )
@@ -126,10 +235,108 @@ def parser() -> argparse.ArgumentParser:
     test = sub.add_parser("test", help="向已经配对的学生发送一次测试消息")
     test.add_argument("--user-id", required=True, help="Moyin 后端绑定的企业微信 from.userid")
     test.add_argument("--account-id", required=True, help="Moyin student_accounts.id")
-    test.add_argument("--text", default="Moyin 企业微信主动通知测试成功。",
-                      help="测试正文")
     test.add_argument("--yes", action="store_true", help="确认发送测试消息")
     return result
+
+
+def require_worker_stopped(config: dict[str, Any]):
+    if config.get("notification_worker_enabled", False):
+        raise ValueError("请先关闭通知 Worker 并重载插件，再执行配对、撤销或测试。")
+
+
+def same_binding(left, right):
+    return all(left.get(key) == right.get(key) for key in
+               ("accountId", "userId", "platform", "channelId", "bindingId", "boundAt"))
+
+
+async def teacher_operation(args, config, sender):
+    teacher = TeacherSession(str(config.get("moyin_base_url", "")))
+    try:
+        await teacher.login()
+        if args.command == "revoke":
+            await teacher.check()
+            previous = sender.pairings.lookup(user_id=args.user_id) if args.user_id else sender.pairings.lookup(chat_id=args.chat_id)
+            if args.user_id and previous is None:
+                raise ValueError("此用户没有已保存映射；尚未消费的挑战码请按 --chat-id 撤销。")
+            if previous:
+                print(f"准备撤销学生内部账号 {previous['account_id']} 的通知映射。")
+            if input("确认撤销通知映射？输入 yes：").strip() != "yes":
+                print("已取消。")
+                return
+            await teacher.check()
+            if args.user_id:
+                sender.pairings.revoke(args.user_id)
+            else:
+                sender.pairings.revoke_chat(args.chat_id)
+            log_operation(sender, teacher, "revoke", previous["account_id"] if previous else "", result="revoked")
+            print("REVOKED：已撤销本地通知配对并清理关联挑战码。")
+            return
+        account_id = str(int(args.account_id))
+        binding = await teacher.binding(account_id, str(config["channel_id"]))
+        previous = sender.pairings.snapshot(account_id)
+        if args.command == "status":
+            matched = previous and all(previous.get(key) == binding[source] for key, source in
+                                      (("user_id", "userId"), ("binding_id", "bindingId"), ("bound_at", "boundAt")))
+            print(f"学生：{binding['studentNo']} / {binding['name']}")
+            print("通知映射：" + ("当前绑定快照有效" if matched else "未配对或待重新确认"))
+            print("实际送达：本次未测试；订阅与 Worker 状态需分别核对。")
+            return
+        if args.command == "test":
+            if binding["userId"] != args.user_id:
+                raise ValueError("测试 user-id 与该学生当前绑定不一致。")
+            moyin = build_moyin_client(config)
+            try:
+                context = SenderContext(binding["userId"], config["channel_id"])
+                current = await moyin.me(context)
+                if (not isinstance(current, dict) or current.get("role") != "student"
+                        or str(current.get("accountId")) != account_id
+                        or current.get("bindingId") != binding["bindingId"] or current.get("boundAt") != binding["boundAt"]):
+                    raise ValueError("学生绑定已变化，未发送测试消息。")
+                require_notification_opt_in(await moyin.notification_preferences(context), "wecom_ai_bot")
+                await sender.send(binding["userId"], "墨印企业微信主动通知测试。", account_id=account_id,
+                                  binding_id=binding["bindingId"], bound_at=binding["boundAt"])
+            finally:
+                await moyin.close()
+            log_operation(sender, teacher, "test", account_id, result="accepted")
+            print("TEST_SENT：固定测试消息已提交；不改变业务 Outbox 状态。")
+            return
+        sessions = await sender.list_sessions()
+        print(f"墨印学生：{binding['studentNo']} / {binding['name']}")
+        print_sessions(sessions)
+        singles = [item for item in sessions if item["chat_type"] == "single"]
+        if not singles:
+            return
+        try:
+            index = int(input("选择本次精确单聊序号："))
+        except ValueError:
+            raise ValueError("无效单聊序号。") from None
+        if not 1 <= index <= len(singles):
+            raise ValueError("序号超出本次列表。")
+        chat = singles[index - 1]
+        print(f"目标：{chat.get('chat_name', '未命名')} / chat_id={chat['chat_id']}")
+        print("昵称一致不能证明身份；必须已独立核实此精确 chat_id 对应本人。无法核实请取消并使用原 pair 挑战码。")
+        evidence = input("填写独立核验依据（无法核实请留空；勿填密码或聊天原文）：").strip()
+        if len(evidence) < 8 or len(evidence) > 500:
+            raise ValueError("缺少足够的精确会话核验依据，未保存映射。")
+        if input("确认已核实精确单聊、只保存映射且不发送消息？输入 yes：").strip() != "yes":
+            print("已取消，未保存映射。")
+            return
+        sender._single(await sender.list_sessions(), chat["chat_id"])
+        await teacher.check()
+        current = await teacher.binding(account_id, str(config["channel_id"]))
+        if not same_binding(binding, current):
+            raise ValueError("学生绑定在确认期间已变化，请重新核对。")
+        sender.pairings.confirm(binding["userId"], account_id, chat["chat_id"],
+                                binding_id=binding["bindingId"], bound_at=binding["boundAt"],
+                                confirmed_by=f"teacher:{teacher.identity['id']}:{teacher.identity['employeeNo']}", expected=previous)
+        log_operation(sender, teacher, "pair-direct", account_id, verification="teacher_attested", evidence=evidence, result="confirmed")
+        print("PAIRING_CONFIRMED：映射已保存；订阅未修改，MESSAGES_SENT=0。学生无需发送 /moyin notify。")
+    except Exception as exc:
+        if teacher.identity:
+            log_operation(sender, teacher, args.command, str(getattr(args, "account_id", "")), result="failed", reason=type(exc).__name__)
+        raise
+    finally:
+        await teacher.close()
 
 
 def print_sessions(sessions: list[dict[str, str]]) -> None:
@@ -232,20 +439,20 @@ async def select_pair_session(
 
 async def run(args: argparse.Namespace) -> None:
     config = load_config(args.config)
+    if args.command in {"pair-direct", "pair", "revoke", "test"}:
+        require_worker_stopped(config)
+    if args.command == "test" and not args.yes:
+        raise SystemExit("测试会向真实单聊发送固定消息；确认后追加 --yes")
     sender = build_sender(config, args.config)
+    if args.command in {"pair-direct", "status", "revoke", "test"}:
+        await teacher_operation(args, config, sender)
+        return
     if args.command == "preflight":
         await sender.preflight()
         print("PREFLIGHT_OK：版本、Bot 授权、会话和发送 schema 均通过，未发送消息。")
         return
     if args.command == "sessions":
         print_sessions(await sender.list_sessions())
-        return
-    if args.command == "revoke":
-        if args.user_id:
-            sender.pairings.revoke(args.user_id)
-        else:
-            sender.pairings.revoke_chat(args.chat_id)
-        print("REVOKED：已撤销本地通知配对。")
         return
     if args.command == "pair":
         moyin = build_moyin_client(config)
@@ -268,21 +475,19 @@ async def run(args: argparse.Namespace) -> None:
         await sender.start_pairing(chat_id, args.account_id)
         print("PAIRING_SENT：配对消息已发送。学生完成 Moyin 绑定后，请在同一私聊发送 /moyin notify <配对码>。")
         return
-    if args.command == "test":
-        if not args.yes:
-            raise SystemExit("测试会向真实企业微信单聊发消息；确认后追加 --yes")
-        await sender.send(args.user_id, args.text, account_id=args.account_id)
-        print("TEST_SENT：测试消息已发送。")
 
 
 def main() -> int:
     try:
         asyncio.run(run(parser().parse_args()))
-    except (NotificationDeliveryError, ValueError) as exc:
+    except (NotificationDeliveryError, MoyinApiError, ValueError) as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
         return 2
     except (TimeoutError, OSError):
         print("操作失败：CLI 调用超时或本地文件不可用，请核对权限和网络后重试。", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("已取消。", file=sys.stderr)
         return 2
     return 0
 

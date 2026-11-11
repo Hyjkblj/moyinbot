@@ -28,6 +28,14 @@ class BotBindingError(BotIntegrationError):
     """Raised when a binding code cannot be consumed."""
 
 
+class BotOperatorBindingError(BotIntegrationError):
+    """Raised when the operator cannot identify one current student binding."""
+
+    def __init__(self, message: str, *, status_code: int = 409):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class BotSsoError(BotIntegrationError):
     """Raised when an SSO token cannot be consumed."""
 
@@ -260,6 +268,61 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
             "generation": binding["generation"], "expiresAt": _iso(_now() + timedelta(days=1))})
     write_bot_audit("bot.binding.consumed", actor_id="binding:" + binding_id, entity_id=row["subjectKey"])
     return _binding_response(binding_id, binding)
+
+
+@command
+def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[str, object]:
+    """Read one student binding without refreshing activity or exposing private data."""
+    if not isinstance(channel_id, str) or not channel_id.strip() or len(channel_id) > 256:
+        raise BotOperatorBindingError("通知渠道无效", status_code=422)
+    channel_id = channel_id.strip()
+    with get_connection() as connection:
+        account = connection.execute(
+            """SELECT id, student_no, name FROM student_accounts
+               WHERE id = ? AND status = 'active' AND account_kind = 'normal'""",
+            (account_id,),
+        ).fetchone()
+        if account is None:
+            raise BotOperatorBindingError("学生账号不存在或已停用", status_code=404)
+        try:
+            subject = subject_key("student", account_id, connection=connection)
+        except ValueError as exc:
+            raise BotOperatorBindingError("学生账号不存在或已停用", status_code=404) from exc
+
+    matches = [
+        (key.removeprefix("bindings/"), binding)
+        for key, binding in current_state().scan("bindings/")
+        if binding.get("subjectKey") == subject
+        and binding.get("status") == "active"
+        and binding.get("platform") == "wecom_ai_bot"
+        and binding.get("channelId") == channel_id
+    ]
+    if not matches:
+        raise BotOperatorBindingError("学生尚未绑定当前企业微信机器人")
+    if len(matches) != 1:
+        raise BotOperatorBindingError("学生在当前企业微信机器人存在多个有效绑定，请先处理重复绑定")
+    binding_id, binding = matches[0]
+    if not binding_id or any(
+        not isinstance(binding.get(field), str) or not binding[field].strip()
+        for field in ("externalUserId", "boundAt")
+    ):
+        raise BotOperatorBindingError("当前绑定数据无效，请重新绑定")
+    result: dict[str, object] = {
+        "accountId": int(account["id"]),
+        "studentNo": str(account["student_no"]),
+        "name": str(account["name"]),
+        "platform": "wecom_ai_bot",
+        "channelId": channel_id,
+        "userId": binding["externalUserId"],
+        "bindingId": binding_id,
+        "boundAt": binding["boundAt"],
+    }
+    if "generation" in binding:
+        generation = binding["generation"]
+        if not isinstance(generation, str) or not generation.strip():
+            raise BotOperatorBindingError("当前绑定代次无效，请重新绑定")
+        result["bindingGeneration"] = generation
+    return result
 
 
 @command

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -15,6 +16,8 @@ from integrations.astrbot_plugin_moyin.notification_errors import (
 from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliSender, WecomCliSettings
 from integrations.astrbot_plugin_moyin.wecom_pairing import WecomPairingStore
 
+SNAPSHOT = {"binding_id": "binding-1", "bound_at": "2026-11-11T01:00:00+00:00"}
+
 
 def pairing(tmp_path: Path) -> WecomPairingStore:
     return WecomPairingStore(
@@ -25,21 +28,71 @@ def pairing(tmp_path: Path) -> WecomPairingStore:
     )
 
 
+def test_direct_confirmation_fences_concurrent_changes_and_cancels_challenges(tmp_path):
+    store = pairing(tmp_path)
+    challenge = store.issue("chat-a", "1")
+    store.confirm("user-1", "1", "chat-a", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=None)
+    current = store.snapshot("1")
+    assert current["confirmed_by"] == "teacher:1:00001"
+    assert store.resolve("user-1", "1", **SNAPSHOT) == "chat-a"
+    with pytest.raises(ValueError, match="无效或已过期"):
+        store.consume("user-1", "1", challenge, **SNAPSHOT)
+    with pytest.raises(ValueError, match="其他操作"):
+        store.confirm("user-1", "1", "chat-a", **SNAPSHOT, confirmed_by="teacher:2:00002", expected=None)
+    with pytest.raises(ValueError, match="其他身份"):
+        store.confirm("user-2", "2", "chat-a", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=None)
+    with pytest.raises(ValueError, match="其他身份"):
+        store.confirm("user-2", "1", "chat-b", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=current)
+    store.confirm("user-1", "1", "chat-a", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=current)
+    assert store.snapshot("1") == current
+    renewed = store.issue("chat-a", "1")
+    store.revoke("user-1")
+    with pytest.raises(ValueError, match="无效或已过期"):
+        store.consume("user-1", "1", renewed, **SNAPSHOT)
+
+
+def test_legacy_pairing_upgrade_preserves_but_rejects_unverified_snapshot(tmp_path):
+    import hashlib
+    scope = hashlib.sha256("\0".join(("wecom-main-01", "Moyin1qx", "bot-1")).encode()).hexdigest()
+    with sqlite3.connect(tmp_path / "pairings.db") as db:
+        db.execute("CREATE TABLE pairings(scope TEXT, user_id TEXT, chat_id TEXT, account_id TEXT, "
+                   "PRIMARY KEY(scope,user_id), UNIQUE(scope,chat_id))")
+        db.execute("INSERT INTO pairings VALUES (?,?,?,?)", (scope, "user-1", "chat-a", "1"))
+    store = pairing(tmp_path)
+    with pytest.raises(NotificationDeliveryError, match="尚未核实"):
+        store.resolve("user-1", "1", **SNAPSHOT)
+    store.confirm("user-1", "1", "chat-a", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=store.snapshot("1"))
+    with pytest.raises(NotificationDeliveryError, match="绑定已变更"):
+        store.resolve("user-1", "1", binding_id="binding-1", bound_at="new-binding-time")
+    assert store.resolve("user-1", "1", **SNAPSHOT) == "chat-a"
+
+
+@pytest.mark.parametrize("rows", [[], [{"channel": "wecom_ai_bot", "enabled": False}],
+    [{"channel": "wecom_ai_bot", "enabled": True, "optOutAt": "now", "maxPerDay": 3}],
+    [{"channel": "wecom_ai_bot", "enabled": True, "maxPerDay": 0}],
+    [{"channel": "wecom_ai_bot", "enabled": True, "maxPerDay": 3, "quietStart": "00:00", "quietEnd": "00:00"}],
+])
+def test_cli_explicit_subscription_and_quiet_time_fail_closed(rows):
+    from integrations.astrbot_plugin_moyin.wecom_cli import require_notification_opt_in
+    with pytest.raises(NotificationDeliveryError):
+        require_notification_opt_in(rows, "wecom_ai_bot")
+
+
 def test_pairing_is_account_bound_one_use_and_conflict_safe(tmp_path: Path):
     store = pairing(tmp_path)
     code = store.issue("chat-a", "student-1")
-    store.consume("wecom-user-1", "student-1", code)
-    assert store.resolve("wecom-user-1", "student-1") == "chat-a"
+    store.consume("wecom-user-1", "student-1", code, **SNAPSHOT)
+    assert store.resolve("wecom-user-1", "student-1", **SNAPSHOT) == "chat-a"
     with pytest.raises(ValueError, match="无效或已过期"):
-        store.consume("wecom-user-1", "student-1", code)
+        store.consume("wecom-user-1", "student-1", code, **SNAPSHOT)
 
     other = store.issue("chat-b", "student-2")
     with pytest.raises(ValueError, match="不是发给当前学生"):
-        store.consume("wecom-user-2", "student-1", other)
-    store.consume("wecom-user-2", "student-2", other)
+        store.consume("wecom-user-2", "student-1", other, **SNAPSHOT)
+    store.consume("wecom-user-2", "student-2", other, **SNAPSHOT)
     with pytest.raises(ValueError, match="其他身份"):
         code_again = store.issue("chat-a", "student-3")
-        store.consume("wecom-user-3", "student-3", code_again)
+        store.consume("wecom-user-3", "student-3", code_again, **SNAPSHOT)
 
 
 def test_pairing_expiry_and_scope_isolation(tmp_path: Path, monkeypatch):
@@ -48,7 +101,7 @@ def test_pairing_expiry_and_scope_isolation(tmp_path: Path, monkeypatch):
     future = time.time() + 601
     monkeypatch.setattr(time, "time", lambda: future)
     with pytest.raises(ValueError, match="无效或已过期"):
-        store.consume("wecom-user-1", "student-1", code)
+        store.consume("wecom-user-1", "student-1", code, **SNAPSHOT)
 
     other = WecomPairingStore(
         store.path,
@@ -58,7 +111,7 @@ def test_pairing_expiry_and_scope_isolation(tmp_path: Path, monkeypatch):
     )
     other_code = other.issue("chat-a", "student-1")
     with pytest.raises(ValueError, match="无效或已过期"):
-        store.consume("wecom-user-2", "student-1", other_code)
+        store.consume("wecom-user-2", "student-1", other_code, **SNAPSHOT)
 
 
 def test_pairing_reissue_revoke_and_account_change(tmp_path: Path):
@@ -66,18 +119,18 @@ def test_pairing_reissue_revoke_and_account_change(tmp_path: Path):
     first = store.issue("chat-a", "student-1")
     replacement = store.issue("chat-a", "student-1")
     with pytest.raises(ValueError):
-        store.consume("user-1", "student-1", first)
-    store.consume("user-1", "student-1", replacement)
+        store.consume("user-1", "student-1", first, **SNAPSHOT)
+    store.consume("user-1", "student-1", replacement, **SNAPSHOT)
     assert store.is_paired("chat-a", "student-1")
     with pytest.raises(NotificationDeliveryError):
-        store.resolve("user-1", "student-2")
+        store.resolve("user-1", "student-2", **SNAPSHOT)
     store.revoke("user-1")
     with pytest.raises(NotificationDeliveryError):
-        store.resolve("user-1", "student-1")
+        store.resolve("user-1", "student-1", **SNAPSHOT)
     code = store.issue("chat-a", "student-1")
     store.revoke_chat("chat-a")
     with pytest.raises(ValueError):
-        store.consume("user-1", "student-1", code)
+        store.consume("user-1", "student-1", code, **SNAPSHOT)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows permissions use ACLs, not POSIX mode bits")
@@ -135,12 +188,105 @@ class FakeMoyinOperatorClient:
 
 
 @pytest.mark.asyncio
+async def test_cli_revocation_during_session_discovery_prevents_external_send(tmp_path):
+    store = pairing(tmp_path)
+    store.confirm("user-1", "1", "chat-a", **SNAPSHOT, confirmed_by="teacher:1:00001", expected=None)
+    sender = FakeCliSender(store)
+    original = sender._run
+
+    async def run(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if args == ("message", "aibot", "sessions", "list"):
+            store.revoke("user-1")
+        return result
+
+    sender._run = run
+    with pytest.raises(NotificationDeliveryError):
+        await sender.send("user-1", "reminder", account_id="1", **SNAPSHOT)
+    assert not any(call[:4] == ("message", "aibot", "send", "--json") for call in sender.calls)
+
+
+@pytest.mark.asyncio
+async def test_teacher_secure_cookie_is_forwarded_only_to_fixed_loopback(monkeypatch):
+    import httpx
+    from deploy.wecom_cli_pair import TeacherSession
+
+    seen = []
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith("/login"):
+            return httpx.Response(200, json={"role": "super_admin"}, headers={"set-cookie": "teacher_session=test-session; Path=/; Secure; HttpOnly"})
+        if request.url.path.endswith("/me"):
+            assert request.headers["cookie"] == "teacher_session=test-session"
+            return httpx.Response(200, json={"id": 1, "employeeNo": "00001", "role": "super_admin", "mustChangePassword": False})
+        return httpx.Response(204)
+
+    teacher = TeacherSession("http://127.0.0.1:8000")
+    await teacher.client.aclose()
+    teacher.client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    answers = iter(["测试教师", "00001"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda _: "test-password")
+    await teacher.login()
+    await teacher.close()
+    assert seen[-1].url.path == "/api/auth/teacher/logout"
+    with pytest.raises(ValueError, match="HTTPS"):
+        TeacherSession("http://example.org")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed, evidence", [(False, "已通过独立可信联系人资料核验精确会话"), (True, "已通过独立可信联系人资料核验精确会话"), (False, "")])
+async def test_direct_cli_is_send_free_and_rechecks_binding(tmp_path, monkeypatch, changed, evidence):
+    from deploy import wecom_cli_pair as operator
+
+    sender = FakeCliSender(pairing(tmp_path))
+    binding = {"accountId": 1, "studentNo": "TEST-A", "name": "学生A", "platform": "wecom_ai_bot",
+               "channelId": "channel", "userId": "user-1", "bindingId": SNAPSHOT["binding_id"], "boundAt": SNAPSHOT["bound_at"]}
+    class Teacher:
+        def __init__(self, _url):
+            self.identity = {"id": 1, "employeeNo": "00001"}
+            self.calls = 0
+        async def login(self): pass
+        async def check(self): pass
+        async def close(self): pass
+        async def binding(self, *_args):
+            self.calls += 1
+            return {**binding, "boundAt": "new-time"} if changed and self.calls > 1 else dict(binding)
+
+    monkeypatch.setattr(operator, "TeacherSession", Teacher)
+    answers = iter(["1", evidence, "yes"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    args = operator.parser().parse_args(["pair-direct", "--account-id", "1"])
+    if changed or not evidence:
+        with pytest.raises(ValueError):
+            await operator.teacher_operation(args, {"channel_id": "channel"}, sender)
+        assert sender.pairings.snapshot("1") is None
+    else:
+        await operator.teacher_operation(args, {"channel_id": "channel"}, sender)
+        assert sender.pairings.resolve("user-1", "1", **SNAPSHOT) == "chat-a"
+    assert not any(call[:4] == ("message", "aibot", "send", "--json") for call in sender.calls)
+
+
+def test_operation_log_failure_does_not_report_saved_mapping_as_failed(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from deploy import wecom_cli_pair as operator
+    sender = FakeCliSender(pairing(tmp_path))
+    teacher = SimpleNamespace(identity={"id": 1, "employeeNo": "00001"})
+    def unavailable(*_args, **_kwargs):
+        raise OSError("disk unavailable")
+    monkeypatch.setattr(operator.os, "open", unavailable)
+    operator.log_operation(sender, teacher, "pair-direct", "1", result="confirmed")
+    assert "不会回滚" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
 async def test_cli_sender_rechecks_single_session_and_sends_markdown(tmp_path: Path):
     store = pairing(tmp_path)
     code = store.issue("chat-a", "student-1")
-    store.consume("wecom-user-1", "student-1", code)
+    store.consume("wecom-user-1", "student-1", code, **SNAPSHOT)
     sender = FakeCliSender(store)
-    assert await sender.send("wecom-user-1", "有新的作业", account_id="student-1") is True
+    assert await sender.send("wecom-user-1", "有新的作业", account_id="student-1", **SNAPSHOT) is True
     assert sender.calls.count(("message", "aibot", "sessions", "list")) == 1
     assert any(call[:4] == ("message", "aibot", "send", "--json") for call in sender.calls)
 
@@ -157,10 +303,10 @@ async def test_cli_preflight_checks_schema_without_sending(tmp_path: Path):
 async def test_cli_sender_rejects_group_or_missing_session(tmp_path: Path):
     store = pairing(tmp_path)
     code = store.issue("group-a", "student-1")
-    store.consume("wecom-user-1", "student-1", code)
+    store.consume("wecom-user-1", "student-1", code, **SNAPSHOT)
     sender = FakeCliSender(store)
     with pytest.raises(NotificationDeliveryError, match="唯一单聊"):
-        await sender.send("wecom-user-1", "提醒", account_id="student-1")
+        await sender.send("wecom-user-1", "提醒", account_id="student-1", **SNAPSHOT)
 
 
 def test_cli_settings_reject_relative_secret_paths():

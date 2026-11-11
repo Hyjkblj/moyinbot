@@ -1,157 +1,96 @@
-# 企业微信智能机器人主动私聊通知
+# 企微单机器人主动通知与管理员直接配对
 
-插件 0.8.0 适用于 AstrBot 的 `wecom_ai_bot`。入站消息和企业微信后台的统一 Webhook 仍由 AstrBot 处理；Moyin 的 Outbox 事件由固定版本 `wecom-cli` 发到已经配对的单聊。固定群消息推送 Webhook 不能识别学生，也不能替代单聊。
+适用于当前单台服务器、单 AstrBot 和单企微 Bot。入站仍由原适配器处理，通知复用固定 `wecom-cli 1.3.4`、原本地配对库与业务 Outbox。保持现有 AstrBot 版本及凭据。
 
-当前实现要求学生先在企业微信中私聊过机器人，使 CLI 的会话列表中出现唯一的 `single` 会话。管理员在服务器上选择本次会话列表中的序号，工具向该会话发一次性配对码；学生完成 Moyin 账号绑定后，在同一个私聊发送 `/moyin notify <配对码>`。配对码十分钟有效，仅保存摘要，一次性使用，并核对指定的学生内部账号。配对 SQLite 只支持一台主机上的共享本地磁盘，不支持多主机副本。
+## 当前增量
 
-## 服务器安装
+- `pair-direct`：管理员登录后选择并独立核实精确单聊，直接保存映射；不发送消息、不改变订阅，学生免发第二次配对码。
+- `status`：管理员查看该学生当前绑定与通知映射是否一致。
+- `pair`：保留原发挑战码语义，学生 `/moyin notify <code>` 确认，十分钟有效。
+- `revoke/test`：需要管理员交互登录；测试固定文案，不再接受任意 `--text`。
 
-以下命令在原 Ubuntu x86_64 服务器 `/opt/moyin/app` 执行。先同步本轮插件和部署文件，保留运行数据及密钥。下载地址固定为官方 npm 的 `@wecom/cli-linux-x64@1.3.4`，摘要来自该版本发布元数据；直接执行原生二进制，不要求在 AstrBot 镜像里安装 Node.js。
+配对库在原 `pairings` 增加 `binding_id/bound_at/confirmed_by/confirmed_at`，不增加表。旧映射保留，但缺绑定快照时拒发，需管理员重新核对或学生重新消费挑战。
 
-```bash
-cd /opt/moyin/app
-mkdir -p .local/wecom-cli .local/wecom-config .local/wecom-pairings
-tmp_dir="$(mktemp -d /tmp/wecom-cli.XXXXXX)"
-curl -fsSL https://registry.npmjs.org/@wecom/cli-linux-x64/-/cli-linux-x64-1.3.4.tgz \
-  -o "$tmp_dir/cli.tgz"
-printf '%s  %s\n' \
-  '320bb06bc02ac1333986a2995c1b3b970309ec064b089a6efaeb2e1dd40b415f5bcc5de033d7bbd2484a1c04024bb7e8720307bd3ffe996fbe4bb26f5ca74be9' \
-  "$tmp_dir/cli.tgz" | sha512sum --check
-tar -xzf "$tmp_dir/cli.tgz" -C "$tmp_dir" package/bin/wecom-cli package/LICENSE
-install -m 0755 "$tmp_dir/package/bin/wecom-cli" .local/wecom-cli/wecom-cli
-install -m 0644 "$tmp_dir/package/LICENSE" .local/wecom-cli/LICENSE
-rm -rf "$tmp_dir"
-chmod 700 .local/wecom-config .local/wecom-pairings
-```
+## 执行前
 
-先保持插件 `notification_worker_enabled=false`。安装命令如有失败请停止，不继续激活。CLI 的实际运行兼容性由后面的容器内 `--version` 检查确认。
+在面板关闭通知 Worker 并重载墨印插件，让关闭状态生效；配对、撤销和测试期间保持关闭。工具检查配置开关，无法证明旧插件进程已加载该配置，因此不能只改文件不重载。
 
-## AstrBot 配置
-
-在 `deploy/astrbot-data/config/astrbot_plugin_moyin_config.json` 中合并下列字段，保留已有的 `moyin_base_url`、`bot_api_key` 和其他业务设置。沿用已绑定学生的真实 `adapter_id`、`channel_id`，不要照抄示例改名。路径在宿主机和容器中保持一致；Bot ID 在授权后填入：
-
-```json
-{
-  "platform": "wecom_ai_bot",
-  "adapter_id": "Moyin1qx",
-  "channel_id": "wecom-main-01",
-  "notification_worker_enabled": false,
-  "notification_transport": "wecom_cli",
-  "wecom_cli_path": "/opt/moyin/app/.local/wecom-cli/wecom-cli",
-  "wecom_cli_config_dir": "/opt/moyin/app/.local/wecom-config",
-  "wecom_cli_bot_id": "替换为 auth show 输出的 Bot ID",
-  "wecom_cli_pairing_db": "/opt/moyin/app/.local/wecom-pairings/wecom_pairings.db",
-  "notification_poll_seconds": 15
-}
-```
-
-启用额外挂载后重建 AstrBot 容器。覆盖文件增加二进制、凭据、配对数据库和管理员工具挂载；不构建新镜像。凭据目录必须可写，以保存刷新后的 token。后续重建容器的 Compose 命令也要带上此覆盖文件：
+使用当前插件配置及同一服务器账号。原生部署命令：
 
 ```bash
-docker compose \
-  --env-file deploy/.env.integration \
-  -f deploy/docker-compose.integration.yml \
-  -f deploy/docker-compose.nginx.yml \
-  -f deploy/docker-compose.wecom-cli.yml \
-  up -d --no-deps --no-build --pull never --force-recreate astrbot
-docker exec moyin-integration-astrbot-1 \
-  /opt/moyin/app/.local/wecom-cli/wecom-cli --version
+MOYIN_ABPY="$HOME/moyin/envs/moyin-astrbot/bin/python"
+MOYIN_PLUGIN_CFG="$HOME/moyin/astrbot/data/config/astrbot_plugin_moyin_config.json"
+MOYIN_PAIR_TOOL="$HOME/moyin/deploy/wecom_cli_pair.py"
+read -r -p '学生内部 account_id（不是学号）：' MOYIN_TEST_ACCOUNT_ID
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" preflight
 ```
 
-## 授权同一个机器人
+预检不发消息，但会初始化/升级配对库、可能刷新凭据。已有正确 CLI 授权不重复初始化。教师登录复用现有姓名、五位工号和密码，密码隐藏输入、Cookie 仅在进程内，结束时退出会话；仅当前有效且已改初始密码的 `super_admin` 可办理。
 
-在容器内完成授权和所有管理员操作，保持凭据解密环境一致。优先手动接入现有机器人的 **Bot ID 和 Secret**，不要填群消息推送 Webhook 的 key、回调 Token 或 EncodingAESKey。Secret 通过交互提示输入，不写入命令：
+教师接口使用插件配置的后端地址；仅允许 HTTPS 或 IP 字面量的服务器本机 loopback。生产 Secure Cookie 在 HTTP loopback 下由工具只向同一固定地址传递，不修改全局 Cookie 设置、不跟随重定向、不使用系统代理。
+
+## 直接配对
 
 ```bash
-docker exec -it \
-  -e WECOM_CLI_CONFIG_DIR=/opt/moyin/app/.local/wecom-config \
-  moyin-integration-astrbot-1 \
-  /opt/moyin/app/.local/wecom-cli/wecom-cli auth init --manual
-docker exec \
-  -e WECOM_CLI_CONFIG_DIR=/opt/moyin/app/.local/wecom-config \
-  moyin-integration-astrbot-1 \
-  /opt/moyin/app/.local/wecom-cli/wecom-cli auth show
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" pair-direct --account-id "$MOYIN_TEST_ACCOUNT_ID"
 ```
 
-预期版本为 `wecom-cli 1.3.4`，授权状态为 `Status: authorized`。把输出的 `Bot ID` 写入 `wecom_cli_bot_id`，并在企业微信后台确认它与 AstrBot `Moyin1qx` 接收消息的真实机器人是同一个。CLI Bot ID、企业 ID、AstrBot 实例 ID 是不同的字段。扫码授权可能创建或绑定另一个机器人；若选择扫码，须同步配置它的 AstrBot 入站，不能默认两者相同。若当前机器人后台没有可用于 CLI 的 Bot ID/Secret 或对应能力，需要先在企业微信后台开通，群 Webhook 无法补足。
+工具显示学生和当前 single 会话，选择后显示精确 `chat_id`。管理员须填写独立核验依据并输入 `yes`，确认后再次核对当前账号绑定和单聊，才提交本地事务。昵称相同、学号相同或教师认识学生都不足以证明该不透明 `chat_id` 对应本人。
 
-## 预检和配对
+如果不能独立辨认精确会话，请取消并使用下节挑战方式。当前尚未核实官方稳定 `userId ↔ chatId` 字段；工具不会自动同名绑定，也不会假定两种 ID 相等。人工依据是可信管理员的声明，不是程序完成的官方身份验证。
 
-先做不发消息的容器内预检。工具不会输出 Token 或测试正文；会话名称和时间只给管理员查看，默认隐藏 `chat_id`。
+成功输出 `PAIRING_CONFIRMED` 和 `MESSAGES_SENT=0`。查状态：
 
 ```bash
-docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_pair.py preflight
-docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_pair.py sessions
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" status --account-id "$MOYIN_TEST_ACCOUNT_ID"
 ```
 
-`pair` 会用当前通知 Worker 的签名身份从 Moyin 读取指定学生的学号和姓名，再与企业微信当前可见的单聊名称做保守的精确匹配。匹配只用于生成候选，不把企业微信昵称当作身份凭证：唯一匹配时会预选该单聊但仍要求管理员确认；没有匹配或存在同名时必须手动选择并确认。最终保存和发送的仍是当前会话的 `chat_id`，发送前还会重新校验它仍是唯一单聊。企业微信名称可以是昵称或备注；非交互地显式指定名称不匹配的 `--chat-id --yes` 时，必须追加 `--allow-name-mismatch`。
+状态只说明当前映射，不等于 Worker 已开启或实际送达。工具是可信本机运维入口；能够修改配对库的服务器操作者可绕过工具，日志不是防篡改审计。
 
-使用 Moyin 数据库中的学生内部 `student_accounts.id` 发起配对。下面的 `12` 仅为内部账号示例，不能填学号。工具在同一次交互中查询、展示单聊、选择序号并确认名称和账号，避免跨命令复用会话序号时因排序变化发错人；发送前再核对当次列表。不要按姓名自动猜测账号，也不要把企微 `from.userid` 当作 CLI 的 `chat_id`：
-
-可按学生真实学号只读查询内部账号和已有企微绑定。修改下面 `student_no` 和 `channel_id` 为当前配置值；输出的 `account_id` 用于配对，`user_id` 用于测试/撤销，不是 CLI `chat_id`：
+## 原挑战路径
 
 ```bash
-docker exec -i moyin-integration-backend-1 python - <<'PY'
-import sqlite3
-student_no = "202408764301"
-channel_id = "wecom-main-01"
-with sqlite3.connect("file:/app/storage/app.db?mode=ro", uri=True) as db:
-    rows = db.execute("""
-        SELECT a.id, a.student_no, b.wecom_user_id
-        FROM student_accounts a
-        LEFT JOIN wecom_identity_bindings b
-          ON b.account_id = a.id AND b.account_role = 'student'
-         AND b.platform = 'wecom_ai_bot' AND b.corp_id = ? AND b.status = 'active'
-        WHERE a.student_no = ? AND a.status = 'active' AND a.account_kind = 'normal'
-    """, (channel_id, student_no)).fetchall()
-    for account_id, account, user_id in rows:
-        print({"account_id": account_id, "student_no": account, "user_id": user_id})
-    if not rows:
-        print("未找到已注册且启用的学生账号")
-PY
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" pair --account-id "$MOYIN_TEST_ACCOUNT_ID"
 ```
+
+此命令会发送真实挑战码。学生在已完成账号绑定的同 Bot 私聊执行 `/moyin notify <code>`。两条路径写入同一配对库并核对当前绑定快照。直接配对和撤销会清理关联旧挑战，避免旧码恢复已撤销关系。
+
+## 订阅、测试与撤销
+
+配对不自动打开订阅。当前企微 CLI 投递要求明确开启记录；缺记录、已退订、日额度配置为零或免打扰时不发送。学生可用已有自然语言“开启这个机器人的作业通知”开启，保留现有偏好；显式 `/moyin notifications on` 则沿用现有命令默认设置。
+
+已核对本人入站 `userId` 后，管理员可显式测试：
 
 ```bash
-docker exec -it moyin-integration-astrbot-1 \
-  python /opt/moyin/app/deploy/wecom_cli_pair.py pair --account-id 12
+read -r -p '该学生当前企微入站 userId：' MOYIN_TEST_USER_ID
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" test --account-id "$MOYIN_TEST_ACCOUNT_ID" \
+  --user-id "$MOYIN_TEST_USER_ID" --yes
 ```
 
-也可以直接指定当前会话 ID。非交互指定的会话姓名匹配失败时，管理员必须显式允许名称差异：
+测试重新登录管理员、核对当前学生绑定与配对快照，检查订阅、免打扰和非零额度，只发送固定非敏感文案。测试不领取业务 Outbox，不占用业务事件日额度记录；管理员控制测试次数。正式业务仍通过后端日额度、实时来源检查和租约规则。
+
+撤销时使用现有参数，并交互登录及确认：
 
 ```bash
-docker exec -it moyin-integration-astrbot-1 \
-  python /opt/moyin/app/deploy/wecom_cli_pair.py pair \
-  --account-id 12 \
-  --chat-id '<sessions 中的单聊 chat_id>' \
-  --allow-name-mismatch \
-  --yes
+PYTHONNOUSERSITE=1 "$MOYIN_ABPY" -B "$MOYIN_PAIR_TOOL" \
+  --config "$MOYIN_PLUGIN_CFG" revoke --user-id "$MOYIN_TEST_USER_ID"
 ```
 
-配对消息发出后，学生先完成 `/moyin bind <绑定码>`，再在同一个企业微信私聊中发送（两种码用途不同）：
+没有已保存映射时，按 userId 无法定位未消费挑战；工具会拒绝并要求改用 `revoke --chat-id <精确会话ID>`，后者可清理该单聊未消费挑战。撤销不能召回已提交企微的消息。
 
-```text
-/moyin notify <管理员消息中的24位配对码>
-```
+## 真实业务验收与恢复
 
-管理员可发送一条真实测试消息验证配对。此操作需要显式 `--yes`：
+开启唯一 Worker 前盘点整个渠道历史 pending/leased 和未摄取事件，一次领取一条不限制收件人为当前学生。创建仅学生 A 可访问、无截止日期的独立测试流程，正常发布，核对 A 实际私聊收件、B/群未收与相同事件的 Outbox `sent/sentAt/attempts`、租约清除及 ack。
 
-```bash
-docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_pair.py \
-  test --user-id '<Moyin 绑定返回的企业微信 from.userid>' --account-id 12 --yes
-```
+发送前重查当前账号、入站绑定快照和当前唯一 single 会话。重绑或旧空快照拒绝发送；CLI 限流/授权/会话失败遵循现有重试，外部发送后确认丢失仍可能重复，不承诺恰好一次。
 
-撤销时只删除本地通知配对，不会删除 Moyin 账号：
+运维日志为配对库同目录 `wecom_pairings.operations.jsonl`，包含操作者、时间、内部学生 ID、动作及人工依据；不写密钥和原始企微标识。若日志落盘失败，会明确提示；已完成映射不因此回滚，请查询状态。
 
-```bash
-docker exec moyin-integration-astrbot-1 python /opt/moyin/app/deploy/wecom_cli_pair.py revoke --user-id '<from.userid>'
-```
+应用备份仍需 SQLite＋扩展 JSON 配套；独立配对库另用 SQLite 在线备份或停止写入后备份，不只复制活跃 WAL 主文件。恢复旧库可能带回已撤销映射，因此恢复期间必须关闭 Worker 并逐条重验后再开放。最新删除账本不得被旧备份覆盖。
 
-预检和单人测试通过后，把插件 `notification_worker_enabled` 改为 `true` 并重载插件或重启 AstrBot。CLI 模式强制一次只领取一条事件，`notification_claim_limit` 在此模式下不生效；它不影响其他平台原有的批量设置。
-
-## 验收边界
-
-预检和离线测试不能证明企业微信后台真实可达。端到端验收必须由同一个已授权 Bot 完成：学生私聊机器人、管理员配对、学生消费配对码、Moyin 发布一个流程并观察单聊通知。通知只在 CLI 当次会话列表中能重新核对到唯一单聊时发送；会话不在列表、授权失效或限流时进入 Moyin 现有重试和死信流程。发送成功但确认响应丢失仍可能重复，这是 Outbox 的 at-least-once 语义。
-
-Worker 一次领取一条事件并串行限频，默认每轮成功或失败后等待 15 秒，同一发送器两次发送至少间隔 3 秒，包含身份查询的生产投递至多 80 秒。后端使用默认 120 秒租约，不要缩短到投递预算以下。三十名学生在默认设置下约需 7.5 分钟加网络耗时。未配对或当前会话缺失会退避重试，默认最多 8 次后进入死信；不会无限等待，也不会自动回退到群 Webhook。试点每个 Bot 只启一个 Worker，管理员配对/测试时先关闭 Worker，避免多个进程各自限频造成并发发送。更换 CLI 凭据或 Bot ID 前也先停止 Worker，完成授权和 `preflight` 后再启动。
-
-配对数据库包含学生与收件人的映射，应与 AstrBot 数据一并受控备份。插件解绑/重新绑定会撤销该用户的本地通知配对；后台撤销或换绑后，生产投递还会重新核对 Moyin 当前的 `accountId` 和 `bindingId`。单人 `test` 是管理员确认后发送的固定测试消息，不会改变 Outbox 状态。已有 `sent` 事件不会因切换传输自动补发，验收请发布一条新任务。
+详细范围见[单机器人方案](./student-transparent-notification-binding-plan-2026-11-11.md)。

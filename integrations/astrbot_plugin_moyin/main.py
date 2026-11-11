@@ -50,7 +50,7 @@ from .third_party.persistent_memory_adapter import (
     PersistentMemoryUnavailable,
     student_scope,
 )
-from .wecom_cli import WecomCliSender, WecomCliSettings
+from .wecom_cli import WecomCliSender, WecomCliSettings, require_notification_opt_in
 from .wecom_pairing import WecomPairingStore
 
 
@@ -240,7 +240,12 @@ class Main(star.Star):
             or str(identity.get("bindingId")) != str(event["bindingId"])
         ):
             raise NotificationDeliveryError("通知的学生身份或绑定已变更，已停止投递。", retryable=False)
-        return await self.wecom_cli_sender.send(user_id, text, account_id=str(identity["accountId"]))
+        sender = SenderContext(user_id, self.client.channel_id)
+        require_notification_opt_in(await self.client.notification_preferences(sender), self.client.platform)
+        return await self.wecom_cli_sender.send(
+            user_id, text, account_id=str(identity["accountId"]),
+            binding_id=str(identity["bindingId"]), bound_at=str(identity.get("boundAt") or ""),
+        )
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:
         platform = event.get_platform_name()
@@ -1161,7 +1166,11 @@ class Main(star.Star):
                         raise MoyinApiError("账号绑定已变更，请重新发起配对。")
                     if not self.dialogue.is_current(event._moyin_route_scope, event._moyin_route_revision):
                         return
-                self.wecom_cli_sender.pairings.consume(sender.user_id, account_id, args[1])
+                self.wecom_cli_sender.pairings.consume(
+                    sender.user_id, account_id, args[1],
+                    binding_id=str(identity.get("bindingId") or ""),
+                    bound_at=str(identity.get("boundAt") or ""),
+                )
                 yield event.plain_result(
                     "主动通知配对成功。通知 Worker 运行后，发布作业、截止提醒和审核结果会通过该 Bot 私聊发送；投递受企业微信可用会话和权限限制。"
                 )

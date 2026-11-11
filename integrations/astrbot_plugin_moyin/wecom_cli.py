@@ -8,11 +8,37 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .notification_errors import NotificationDeliveryError
 from .wecom_pairing import WecomPairingStore
+
+
+def require_notification_opt_in(preferences: list[dict[str, Any]], platform: str) -> None:
+    """CLI delivery requires an explicit opt-in, including manual test sends."""
+    rows = [row for row in preferences if row.get("channel") == platform]
+    if len(rows) != 1 or rows[0].get("enabled") is not True or rows[0].get("optOutAt"):
+        raise NotificationDeliveryError("学生未明确开启当前平台通知，已停止发送。")
+    preference = rows[0]
+    maximum = preference.get("maxPerDay")
+    if type(maximum) is not int or maximum <= 0:
+        raise NotificationDeliveryError("学生当前通知额度为零或无效，已停止发送。")
+    try:
+        local = datetime.now(UTC).astimezone(ZoneInfo(preference.get("timezone", "Asia/Shanghai")))
+        start, end = preference.get("quietStart"), preference.get("quietEnd")
+        if start is None and end is None:
+            return
+        if any(not isinstance(item, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", item)
+               for item in (start, end)):
+            raise ValueError()
+        current = local.strftime("%H:%M")
+        if ((start <= current < end) if start < end else (current >= start or current < end)):
+            raise NotificationDeliveryError("当前处于学生通知免打扰时段，已停止发送。")
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        raise NotificationDeliveryError("学生通知时区或免打扰设置无效，已停止发送。") from None
 
 
 @dataclass(frozen=True)
@@ -172,7 +198,7 @@ class WecomCliSender:
             )
         return matches[0]["chat_id"]
 
-    async def send_to_chat(self, chat_id: str, text: str) -> bool:
+    async def send_to_chat(self, chat_id: str, text: str, *, validate: Callable[[], None] | None = None) -> bool:
         if not text or len(text.encode("utf-8")) > 20480:
             raise NotificationDeliveryError("通知正文为空或超过 CLI Markdown 字节限制。", retryable=False)
         async with self._lock:
@@ -183,6 +209,8 @@ class WecomCliSender:
             # No stale session list: revalidate after rate-limit waiting.
             await self._identity()
             current_chat_id = self._single(await self._sessions(), chat_id)
+            if validate is not None:
+                validate()
             try:
                 result = await self._run(
                     "message", "aibot", "send", "--json",
@@ -195,11 +223,20 @@ class WecomCliSender:
                 self._next_send = loop.time() + self.settings.min_interval
         return True
 
-    async def send(self, user_id: str, text: str, *, account_id: str) -> bool:
+    async def send(self, user_id: str, text: str, *, account_id: str, binding_id: str = "", bound_at: str = "") -> bool:
         try:
+            def resolve() -> str:
+                return self.pairings.resolve(user_id, account_id, binding_id=binding_id, bound_at=bound_at)
+
+            chat_id = resolve()
+
+            def validate() -> None:
+                if resolve() != chat_id:
+                    raise NotificationDeliveryError("通知收件人已变更，已停止发送。", retryable=False)
+
             # Bound by the Outbox's 120s lease, including rate waiting and all CLI calls.
             return await asyncio.wait_for(
-                self.send_to_chat(self.pairings.resolve(user_id, account_id), text), timeout=100
+                self.send_to_chat(chat_id, text, validate=validate), timeout=100
             )
         except asyncio.TimeoutError:
             raise NotificationDeliveryError(
