@@ -21,7 +21,9 @@ class SenderContext:
 
 
 class MoyinApiError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class MoyinClient:
@@ -150,7 +152,8 @@ class MoyinClient:
             if not isinstance(detail, str):
                 detail = "请求参数不正确"
             raise MoyinApiError(
-                f"Moyin 请求失败 ({response.status_code})：{detail[:300]}"
+                f"Moyin 请求失败 ({response.status_code})：{detail[:300]}",
+                status_code=response.status_code,
             )
         if response.is_redirect:
             raise MoyinApiError("Moyin 地址发生重定向，请联系管理员检查插件配置。")

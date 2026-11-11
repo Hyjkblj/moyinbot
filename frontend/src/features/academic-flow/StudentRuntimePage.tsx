@@ -29,6 +29,7 @@ import type {
   RuntimeNodeStatus,
 } from "./runtimeTypes";
 import { StudentFlowTopology } from "./StudentFlowTopology";
+import { useTaskSequenceCapture } from "./useTaskSequenceCapture";
 
 const statusLabels: Record<RuntimeNodeStatus, string> = {
   skipped: "未选择",
@@ -57,6 +58,7 @@ export function StudentRuntimePage({
   onHome: () => void;
   preview?: boolean;
 }) {
+  const sequenceCapture = useTaskSequenceCapture(instanceId, preview);
   const [instance, setInstance] = useState<RuntimeFlowInstance | null>(initialInstance ?? null);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [notice, setNotice] = useState("");
@@ -172,6 +174,7 @@ export function StudentRuntimePage({
     value: unknown,
     fieldId?: string,
   ) => {
+    sequenceCapture.change(runtimeId, field, drafts[runtimeId]?.[field], value, fieldId);
     setDrafts((current) => ({
       ...current,
       [runtimeId]: { ...(current[runtimeId] ?? {}), [field]: value },
@@ -187,6 +190,7 @@ export function StudentRuntimePage({
   };
 
   const save = async (runtime: RuntimeNodeInstance) => {
+    sequenceCapture.flush();
     setBusyNodeId(runtime.id);
     setNotice("");
     setActionWarning("");
@@ -226,6 +230,7 @@ export function StudentRuntimePage({
   };
 
   const submit = async (runtime: RuntimeNodeInstance) => {
+    sequenceCapture.flush();
     setBusyNodeId(runtime.id);
     setNotice("");
     setActionWarning("");
@@ -252,6 +257,7 @@ export function StudentRuntimePage({
       }
     } catch (reason) {
       if (reason instanceof ApiError && Object.keys(reason.fieldErrors).length > 0) {
+        sequenceCapture.validation(runtime.id, reason.fieldErrors);
         setFieldErrorsByNode((current) => ({
           ...current,
           [runtime.id]: reason.fieldErrors,
@@ -318,7 +324,9 @@ export function StudentRuntimePage({
   }
 
   return (
-    <main className="student-runtime-page">
+    <main className="student-runtime-page" onBlurCapture={sequenceCapture.flush}
+      onCompositionStartCapture={sequenceCapture.onCompositionStart} onCompositionEndCapture={sequenceCapture.onCompositionEnd}>
+      {sequenceCapture.captureNotice ? <p role="status">{sequenceCapture.captureNotice}</p> : null}
       <header className="student-runtime-header runtime-header-redesign">
         <button
           aria-label={preview ? "关闭预览" : "返回我的流程"}
@@ -384,6 +392,7 @@ export function StudentRuntimePage({
           onSave={() => void save(activeRuntime)}
           onRetryAudit={() => void retryAudit(activeRuntime)}
           onRefreshGrade={async () => { setInstance(await workflowApi.getInstance(instanceId)); }}
+          onValidationFailed={(errors) => sequenceCapture.validation(activeRuntime.id, errors)}
           onSubmit={() => void submit(activeRuntime)}
           onUploadFile={(file) => uploadFile(activeRuntime, file)}
           onUpdate={(field, value, fieldId) => updateDraft(
@@ -431,6 +440,7 @@ function RuntimeNodeDialog({
   onRetryAudit,
   onRefreshGrade,
   onSubmit,
+  onValidationFailed,
   onUploadFile,
   onUpdate,
   runtime,
@@ -450,6 +460,7 @@ function RuntimeNodeDialog({
   onRetryAudit: () => void;
   onRefreshGrade: () => Promise<void>;
   onSubmit: () => void;
+  onValidationFailed: (errors: Record<string, string>) => void;
   onUploadFile: (file: File) => Promise<void>;
   onUpdate: (field: string, value: unknown, fieldId?: string) => void;
   runtime: RuntimeNodeInstance;
@@ -685,6 +696,7 @@ function RuntimeNodeDialog({
   const handleSubmit = () => {
     if (submitDisabled || !effectivelyWritable) return;
     if ((node.kind === "form" || node.kind === "answer_sheet") && Object.keys(clientFieldErrors).length > 0) {
+      onValidationFailed(clientFieldErrors);
       setSubmitAttempted(true);
       const firstFieldId = Object.keys(clientFieldErrors)[0];
       window.requestAnimationFrame(() => {

@@ -149,6 +149,7 @@ def set_memory_status(account_id: int, memory_id: str, status: str,
     now = _now()
     value = {**old, "status": status, "updatedAt": now, "version": int(old["version"]) + 1}
     if status == "deleted":
+        value["content"] = "[erased]"
         value["deletedAt"] = now
         _discard_turns(subject)
         profile_key = f"subjects/{subject}/profile"

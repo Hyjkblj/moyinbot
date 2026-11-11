@@ -7,10 +7,12 @@ make changes visible. Never import this module to create persistent SQL tables.
 from __future__ import annotations
 
 import contextvars
+import bisect
 import copy
 import functools
 import hashlib
 import hmac
+import heapq
 import importlib
 import json
 import logging
@@ -35,7 +37,8 @@ MODULES = frozenset({
     "app.core.extension_state", "app.core.extension_migration",
     "app.services.bot_integration", "app.services.bot_class_codes",
     "app.repositories.bot_outbox", "app.repositories.student_companion",
-    "app.repositories.student_reflection",
+    "app.repositories.student_reflection", "app.repositories.cognitive_sequence",
+    "app.repositories.sequence_sources",
 })
 _active: contextvars.ContextVar[Any] = contextvars.ContextVar("json_transaction", default=None)
 _start_lock = threading.Lock()
@@ -89,6 +92,7 @@ class Transaction:
         self.request_hash: str | None = None
         self.checkpoint_requested: bool | None = None
         self.shutdown_requested = False
+        self.archive_cleanup_subjects: set[str] = set()
 
     def get(self, key: str, default: Any = None) -> Any:
         if key.startswith("bindings/"):
@@ -97,9 +101,32 @@ class Transaction:
             return copy.deepcopy(default)
         return copy.deepcopy(self.changes.get(key, self.owner.data.get(key, default)))
 
-    def scan(self, prefix: str) -> list[tuple[str, Any]]:
-        keys = (set(self.owner.data) | set(self.changes)) - self.deleted
-        return [(key, self.get(key)) for key in sorted(keys) if key.startswith(prefix)]
+    def scan(self, prefix: str, *, after: str | None = None, limit: int | None = None,
+             reverse: bool = False) -> list[tuple[str, Any]]:
+        # Read a prefix through the in-memory key directory without sorting all
+        # students' metadata for each page. Domain transactions remain COW.
+        directory = self.owner.key_index
+        if directory is None:
+            directory = sorted(self.owner.data)
+        start = bisect.bisect_left(directory, prefix)
+        end = bisect.bisect_left(directory, prefix + chr(0x10ffff)) if prefix else len(directory)
+        if after is not None:
+            if reverse:
+                end = min(end, bisect.bisect_left(directory, after))
+            else:
+                start = max(start, bisect.bisect_right(directory, after))
+        existing = (directory[i] for i in (range(end - 1, start - 1, -1) if reverse else range(start, end)))
+        changed = sorted((key for key in self.changes if key.startswith(prefix)
+            and (after is None or (key < after if reverse else key > after))), reverse=reverse)
+        result, seen = [], set()
+        for key in heapq.merge(existing, changed, reverse=reverse):
+            if key in seen or key in self.deleted:
+                continue
+            seen.add(key)
+            result.append((key, self.get(key)))
+            if limit is not None and len(result) >= limit:
+                break
+        return result
 
     def put(self, key: str, value: Any) -> None:
         if not isinstance(key, str) or not key or len(key) > 2048:
@@ -107,8 +134,15 @@ class Transaction:
         _encode(value)
         if key.startswith("bindings/"):
             self.binding_reads.add(key[9:])
+        previous = self.get(key)
         self.deleted.discard(key)
         self.changes[key] = copy.deepcopy(value)
+        if previous != value and (
+                (key.startswith("subjects/student:") and (
+                    "/memories/" in key or key.endswith(("/profile", "/affect"))))
+                or key.startswith("reflections/")):
+            from app.repositories.cognitive_sequence import capture_extension_change
+            capture_extension_change(key, previous, value)
 
     def delete(self, key: str) -> None:
         if key.startswith("deletions/"):
@@ -229,6 +263,7 @@ class JournalStore:
         root = Path(root).resolve()
         self.root = root
         self.data: dict[str, Any] = {}
+        self.key_index: list[str] | None = None
         self.seq = 0
         self.failed = False
         self.last_checkpoint = 0
@@ -250,10 +285,15 @@ class JournalStore:
             (root / "checkpoints").mkdir(exist_ok=True)
             self._recover()
             self._merge_deletions()
+            self.key_index = sorted(self.data)
+            from app.repositories.cognitive_sequence import cleanup_deleted_archives
+            cleanup_deleted_archives(self)
             self.log_path = root / "journal" / f"{self.seq + 1:020d}.jsonl"
             self.log = self.log_path.open("ab", buffering=0)
             os.chmod(self.log_path, 0o600)
             _sync_directory(self.log_path.parent)
+            from app.repositories.cognitive_sequence import resume_archive_privacy
+            resume_archive_privacy(self)
         except BaseException:
             self.failed = True
             if hasattr(self, "log"):
@@ -322,8 +362,12 @@ class JournalStore:
     def _apply(self, changes: list[dict[str, Any]]) -> None:
         for item in changes:
             if item["op"] == "put":
+                if self.key_index is not None and item["key"] not in self.data:
+                    bisect.insort(self.key_index, item["key"])
                 self.data[item["key"]] = item["value"]
             elif item["op"] == "delete":
+                if self.key_index is not None and item["key"] in self.data:
+                    self.key_index.pop(bisect.bisect_left(self.key_index, item["key"]))
                 self.data.pop(item["key"], None)
             else:
                 raise StateUnavailable("JSON 日志操作无效")
@@ -775,6 +819,12 @@ def serve() -> None:
                             owner.commit(tx, operation_id, result)
                         if tx.checkpoint_requested is not None:
                             owner.checkpoint(compact_deleted=tx.checkpoint_requested)
+                            from app.repositories.cognitive_sequence import cleanup_deleted_archives
+                            cleanup_deleted_archives(owner)
+                        if tx.archive_cleanup_subjects:
+                            owner.checkpoint(compact_deleted=True)
+                            from app.repositories.cognitive_sequence import settle_archive_cleanup
+                            settle_archive_cleanup(owner, tx.archive_cleanup_subjects)
                     stop_after_reply = tx.shutdown_requested
                 finally:
                     _active.reset(token)

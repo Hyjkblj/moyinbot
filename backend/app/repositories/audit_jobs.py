@@ -1,3 +1,4 @@
+from app.services.task_sequence_capture import capture_task_operation
 import json
 import uuid
 from dataclasses import dataclass
@@ -497,6 +498,7 @@ def recover_audit_jobs() -> None:
             connection.execute("UPDATE node_instances SET status = 'available' WHERE id = ?", (row["node_instance_id"],))
 
 
+@capture_task_operation
 def retry_audit_job(node_instance_id: str, student_id: int) -> str:
     now = utc_now_iso()
     with get_connection() as connection:

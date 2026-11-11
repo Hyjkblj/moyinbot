@@ -384,6 +384,10 @@ def backup_application_state():
                     if path.is_file():
                         archive.write(path, "extensions-json/checkpoints/" + checkpoint.name + "/" + path.name)
                 archive.write(root.parent / "extension-deletions.json", "extension-deletions.json")
+                archive.write(root.parent / "cognitive-privacy-erasures.json", "cognitive-privacy-erasures.json")
+                from app.repositories.cognitive_sequence import referenced_files
+                for path in referenced_files(owner):
+                    archive.write(path, "extensions-json/" + path.relative_to(root).as_posix())
                 archive.writestr("backup.json", json.dumps({"schemaVersion": 1, "jsonSeq": owner.seq,
                     "auditId": guard.execute("SELECT COALESCE(MAX(id),0) FROM audit_logs").fetchone()[0],
                     "createdAt": datetime.now(UTC).isoformat()}, separators=(",", ":")))

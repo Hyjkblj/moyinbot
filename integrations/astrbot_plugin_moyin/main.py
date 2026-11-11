@@ -31,6 +31,7 @@ from .intent_router import (
     normalize_message,
 )
 from .nl_entry import (
+    ConfiguredArchiveFilter,
     ConfiguredEntryFilter,
     ConfiguredPublicFilter,
     configure,
@@ -43,6 +44,7 @@ from .notification_errors import NotificationDeliveryError
 from .notification_worker import NotificationWorker
 from .psychology_knowledge import PsychologyKnowledge
 from .student_state import StudentStateStore
+from .sequence_archive import ChatSequenceObserver, SequenceArchive
 from .third_party.persistent_memory_adapter import (
     PersistentMemoryAdapter,
     PersistentMemoryUnavailable,
@@ -62,6 +64,11 @@ class Main(star.Star):
         self._init_routing()
         configure(self)
         data_dir = StarTools.get_data_dir("astrbot_plugin_moyin")
+        self.sequence_archive = SequenceArchive(
+            self.client, Path(data_dir) / "sequence-pending",
+            report_error=lambda reason: logger.warning("%s", reason),
+        )
+        self.sequence_observer = ChatSequenceObserver(self, self.sequence_archive)
         self.psychology_knowledge = PsychologyKnowledge(context, dict(config), Path(data_dir))
         self.state = StudentStateStore(
             Path(data_dir) / "student_state.json",
@@ -100,11 +107,13 @@ class Main(star.Star):
             # One event at a time: up to four CLI calls plus rate waiting must
             # fit inside the backend's default 120-second lease.
             claim_limit=(1 if self.wecom_cli_sender else int(config.get("notification_claim_limit", 20))),
-            send_event=(self._send_cli_notification if self.wecom_cli_sender else None),
+            send_event=self._send_observed_notification,
         )
 
     async def initialize(self) -> None:
         """Start the durable notification adapter when enabled by default or config."""
+        # Chat archiving is independent from both notifications and reflection.
+        self.sequence_archive.start()
         # Notifications are enabled by default for transports that already
         # have a platform session (personal WeChat/QQ).  The official WeCom
         # CLI path still performs its credential and recipient-pairing checks
@@ -123,6 +132,91 @@ class Main(star.Star):
                     logger.warning("CLI 主动通知预检未通过，请运行部署预检后重载插件。私聊命令继续可用。")
                     return
             await self.notification_worker.start()
+
+    async def _send_observed_notification(self, event: dict[str, Any], text: str) -> bool:
+        user_id = str(event.get("userId") or event.get("user_id") or "")
+        sender = SenderContext(user_id, self.client.channel_id)
+        identity = None
+        attempt = "notification-" + uuid.uuid4().hex
+        try:
+            candidate = await self.client.me(sender)
+            if (candidate.get("role") == "student"
+                    and str(candidate.get("accountId")) == str(event.get("accountId"))
+                    and str(candidate.get("bindingId")) == str(event.get("bindingId"))):
+                identity = candidate
+                self.sequence_archive.capture(sender, identity, "chat.proactive.attempt",
+                    {"attemptId": attempt, "text": text, "outboxEvent": event},
+                    actor="assistant", context={"outboxEventId": event.get("id")})
+        except Exception:
+            self.sequence_archive.failure("proactive archive identity unavailable", ref=attempt)
+        try:
+            result = (await self._send_cli_notification(event, text) if self.wecom_cli_sender
+                      else await self.notification_worker._send_message(user_id, text))
+        except BaseException as exc:
+            if identity:
+                self.sequence_archive.capture(sender, identity, "chat.proactive.failed", {
+                    "attemptId": attempt, "errorType": type(exc).__name__, "delivery": "unknown",
+                }, context={"outboxEventId": event.get("id")})
+            raise
+        if identity:
+            self.sequence_archive.capture(sender, identity, "chat.proactive.returned", {
+                "attemptId": attempt, "result": result, "delivery": "not_confirmed",
+            }, context={"outboxEventId": event.get("id")})
+        return result
+
+    async def _observe_sequence(self, event: AstrMessageEvent, kind: str | None = None,
+                                payload: Any = None, *, actor: str = "system") -> None:
+        try:
+            observer = getattr(self, "sequence_observer", None)
+            if observer is not None and await observer.ensure(event) and kind:
+                observer.record(event, kind, payload, actor=actor)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            archive = getattr(self, "sequence_archive", None)
+            if archive is not None:
+                archive.failure(type(exc).__name__ + ": lifecycle observation failed")
+
+    @filter.custom_filter(ConfiguredArchiveFilter, priority=10000)
+    async def archive_private_receipt(self, event: AstrMessageEvent) -> None:
+        await self._observe_sequence(event)
+
+    @filter.on_llm_request(priority=-10000)
+    async def archive_llm_request(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
+        resolved = getattr(event, "_moyin_archive_resolved", None)
+        if resolved and getattr(req, "conversation", None):
+            resolved[2]["conversationId"] = getattr(req.conversation, "cid", None)
+        await self._observe_sequence(event, "chat.llm.request", req)
+
+    @filter.on_llm_response(priority=10000)
+    async def archive_llm_response(self, event: AstrMessageEvent, response) -> None:
+        await self._observe_sequence(event, "chat.llm.response", response, actor="assistant")
+
+    @filter.on_using_llm_tool(priority=10000)
+    async def archive_tool_call(self, event: AstrMessageEvent, tool, tool_args) -> None:
+        await self._observe_sequence(event, "chat.tool.request", {
+            "name": getattr(tool, "name", None), "arguments": tool_args,
+        }, actor="assistant")
+
+    @filter.on_llm_tool_respond(priority=10000)
+    async def archive_tool_result(self, event: AstrMessageEvent, tool, tool_args, tool_result) -> None:
+        await self._observe_sequence(event, "chat.tool.result", {
+            "name": getattr(tool, "name", None), "arguments": tool_args, "result": tool_result,
+        }, actor="tool")
+
+    @filter.on_agent_done(priority=10000)
+    async def archive_agent_done(self, event: AstrMessageEvent, run_context, response) -> None:
+        await self._observe_sequence(event, "chat.agent.completed", {"response": response})
+
+    @filter.on_decorating_result(priority=-10000)
+    async def archive_result(self, event: AstrMessageEvent) -> None:
+        await self._observe_sequence(event, "chat.reply.prepared", event.get_result(), actor="assistant")
+
+    @filter.after_message_sent(priority=-10000)
+    async def archive_after_send_hook(self, event: AstrMessageEvent) -> None:
+        await self._observe_sequence(event, "chat.send.hook_observed", {
+            "delivery": "unknown", "reason": "after_message_sent_can_run_after_failure",
+        })
 
     async def _send_cli_notification(self, event: dict[str, Any], text: str) -> bool:
         try:
@@ -712,6 +806,7 @@ class Main(star.Star):
             self.client.adapter_id and event.get_platform_id() != self.client.adapter_id
         ):
             return
+        await self._observe_sequence(event)
         message = extract_user_text(event).strip()
         if not message or is_explicit_moyin_command(message) or message.startswith("/"):
             return
@@ -1009,6 +1104,7 @@ class Main(star.Star):
     @filter.command("moyin")
     async def moyin(self, event: AstrMessageEvent):
         """Parse an explicit command and invoke the same actions as natural text."""
+        await self._observe_sequence(event)
         if not hasattr(self, "dialogue"):
             self._init_routing()
         if not self._claim_message(event):
@@ -1235,6 +1331,8 @@ class Main(star.Star):
         if engine is not None:
             await engine.close()
         await self.notification_worker.stop()
+        await self.sequence_observer.close()
+        await self.sequence_archive.close()
         await self.client.close()
         if hasattr(self, "dialogue"):
             self.dialogue.clear_all()

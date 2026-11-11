@@ -1,3 +1,4 @@
+from app.services.task_sequence_capture import capture_task_operation
 import json
 import uuid
 from dataclasses import dataclass
@@ -93,6 +94,7 @@ def get_upload_context(node_instance_id: str, student_id: int) -> FileUploadCont
     )
 
 
+@capture_task_operation
 def replace_uploaded_file(
     node_instance_id: str,
     student_id: int,
@@ -208,6 +210,7 @@ def list_pending_scans(node_instance_id: str, student_id: int) -> list[dict[str,
     return [_scan_file(row) for row in rows]
 
 
+@capture_task_operation
 def add_pending_scan(
     node_instance_id: str,
     student_id: int,
@@ -255,6 +258,7 @@ def add_pending_scan(
     }
 
 
+@capture_task_operation
 def delete_pending_scan(node_instance_id: str, student_id: int, file_id: str) -> str:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -280,6 +284,7 @@ def delete_pending_scan(node_instance_id: str, student_id: int, file_id: str) ->
     return str(row["storage_key"])
 
 
+@capture_task_operation
 def reorder_pending_scans(
     node_instance_id: str, student_id: int, file_ids: list[str]
 ) -> list[dict[str, object]]:

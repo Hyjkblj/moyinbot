@@ -1,3 +1,4 @@
+from app.services.task_sequence_capture import capture_task_operation
 from app.repositories.effective_files import effective_submission, effective_files
 from app.repositories.review_timeline import review_timeline
 import json
@@ -149,6 +150,7 @@ def _get_or_create_version_instance(
     return instance_id
 
 
+@capture_task_operation
 def enter_flow(flow_id: str, student_id: int) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:
@@ -467,6 +469,7 @@ def list_student_flows(student_id: int) -> list[dict[str, object]]:
     ]
 
 
+@capture_task_operation
 def save_node_draft(
     node_instance_id: str, student_id: int, payload: dict[str, Any]
 ) -> dict[str, object]:
@@ -538,6 +541,7 @@ def save_node_draft(
     return get_instance(row["flow_instance_id"], student_id)
 
 
+@capture_task_operation
 def submit_node(
     node_instance_id: str,
     student_id: int,

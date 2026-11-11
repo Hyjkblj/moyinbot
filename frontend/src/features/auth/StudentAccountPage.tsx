@@ -4,6 +4,7 @@ import { WorkflowIcon } from "../home/WorkflowIcon";
 import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
 import { PasswordChangeButton, PhoneBindingButton } from "./SmsPasswordRecovery";
+import { StudentObservations } from "./StudentObservations";
 
 export function StudentAccountPage({
   identity,
@@ -80,6 +81,7 @@ export function StudentAccountPage({
           ))}
           {flows.length === 0 ? <div className="student-account-empty">暂无可填写的 OA 流程</div> : null}
         </div>
+        <StudentObservations key={identity.id} accountId={identity.id} />
       </section>
     </main>
   );

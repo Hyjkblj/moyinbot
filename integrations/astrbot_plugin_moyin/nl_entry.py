@@ -289,6 +289,19 @@ class ConfiguredEntryFilter(CustomFilter):
         return configured_entry_filter(event, cfg)
 
 
+class ConfiguredArchiveFilter(CustomFilter):
+    """Observe before STT without changing the configured wake policy."""
+
+    def filter(self, event: Any, cfg: Any) -> bool:
+        observer = getattr(_configured_instance, "sequence_observer", None)
+        if observer is None or not observer.matches(event):
+            return False
+        observer.before_preprocess(event)
+        # The archive cannot turn a sleeping private message into a model
+        # request. Explicit commands retain their existing command wake path.
+        return bool(getattr(event, "is_wake", False) or is_explicit_moyin_command(extract_user_text(event)))
+
+
 class ConfiguredPublicFilter(CustomFilter):
     """Allow only public help questions on the configured group adapter."""
 

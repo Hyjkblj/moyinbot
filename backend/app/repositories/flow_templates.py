@@ -1,3 +1,4 @@
+from app.services.task_sequence_capture import capture_task_operation
 import hashlib
 import json
 import uuid
@@ -315,6 +316,7 @@ def get_student_template(node_instance_id: str, student_id: int) -> dict[str, ob
                 **{key: asset[key] for key in ('storage_key', 'original_name', 'content_type', 'size_bytes')}}
 
 
+@capture_task_operation
 def record_template_download(node_instance_id: str, template_asset_id: str, student_id: int) -> None:
     with get_connection() as connection:
         connection.execute(

@@ -1067,3 +1067,27 @@ def consume_sso(
     else:
         set_teacher_session_cookie(redirect, str(identity["sessionToken"]))
     return redirect
+
+
+@router.post("/student/sequence-events")
+async def bot_sequence_events(request: Request,
+    identity: Annotated[dict[str, object], Depends(_bot_identity)]):
+    import json
+    from app.core.extension_state import StateConflict
+    from app.repositories.cognitive_sequence import ingest_chat
+    account_id = _student_id(identity)
+    raw = await request.body()
+    if len(raw) > 1024 * 1024:
+        raise HTTPException(413, "事件批次超过1MiB")
+    try:
+        body = json.loads(raw)
+        if (body["bindingId"] != identity["bindingId"]
+                or body["expectedBoundAt"] != identity["boundAt"]
+                or body["bindingGeneration"] != identity.get("bindingGeneration")):
+            raise HTTPException(409, "绑定代次变化，旧事件已隔离")
+        return ingest_chat(account_id, body["bindingId"], body["expectedBoundAt"],
+            body["bindingGeneration"], body["events"], _authorization=identity)
+    except StateConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(422, "归档事件格式无效") from exc

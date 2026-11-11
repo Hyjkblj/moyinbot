@@ -27,10 +27,9 @@ def extension_status():
 
 @router.post("/backup")
 def application_backup():
-    from app.core.extension_migration import backup_application_state
-    from pathlib import Path
-    result = backup_application_state()
-    return FileResponse(result["path"], filename=Path(result["path"]).name, media_type="application/zip")
+    # A teacher/super-admin session is not an engineering credential. The full
+    # bundle contains private chat and must stay on the operator's filesystem.
+    raise HTTPException(403, "完整备份包含个人私密数据，请使用本机运维备份入口")
 
 
 class UpdateRowRequest(BaseModel):

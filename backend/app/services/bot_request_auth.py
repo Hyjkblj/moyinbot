@@ -191,7 +191,8 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
     if abs(now - int(timestamp)) > skew:
         raise HTTPException(status_code=401, detail="Bot 请求已过期，请检查服务器时间")
     body = await request.body()
-    if len(body) > settings.bot_request_max_bytes:
+    limit = 1_048_576 if request.url.path == "/api/bot/student/sequence-events" else settings.bot_request_max_bytes
+    if len(body) > limit:
         raise HTTPException(status_code=413, detail="Bot 请求内容过大")
     try:
         raw_path = request.scope.get("raw_path") or request.url.path.encode("ascii")

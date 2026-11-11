@@ -1,9 +1,11 @@
 import json
 import sqlite3
+import uuid
 from typing import Any
 
 from app.core.database import get_connection
 from app.services.security import utc_now_iso
+from app.services.task_sequence_capture import capture_roster_changes
 
 
 class RosterValidationError(ValueError):
@@ -119,13 +121,15 @@ def import_roster(
     normalized = _normalize_entries(entries)
     now = utc_now_iso()
     summary = {"added": 0, "restored": 0, "updated": 0}
+    changes = []
+    operation_id = uuid.uuid4().hex
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _ensure_owned_flow(connection, flow_id, teacher_id)
         for entry in normalized:
             existing = connection.execute(
                 """
-                SELECT id, name, status FROM flow_roster_entries
+                SELECT * FROM flow_roster_entries
                 WHERE flow_id = ? AND student_no = ?
                 """,
                 (flow_id, entry["studentNo"]),
@@ -147,6 +151,8 @@ def import_roster(
                     ),
                 )
                 summary["added"] += 1
+                after = connection.execute("SELECT * FROM flow_roster_entries WHERE flow_id=? AND student_no=?", (flow_id, entry["studentNo"])).fetchone()
+                changes.append({"before": None, "after": dict(after)})
                 continue
             if existing["status"] == "revoked":
                 summary["restored"] += 1
@@ -160,6 +166,8 @@ def import_roster(
                 """,
                 (entry["name"], now, str(teacher_id), existing["id"]),
             )
+            after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (existing["id"],)).fetchone()
+            changes.append({"before": dict(existing), "after": dict(after)})
         connection.execute(
             """
             INSERT INTO audit_logs
@@ -178,6 +186,7 @@ def import_roster(
             ),
         )
         result = _roster_payload(connection, flow_id)
+    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
     return {**result, "summary": summary}
 
 
@@ -189,13 +198,15 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
     if not entry_ids or len(entry_ids) > 5000:
         raise RosterValidationError("每次请选择 1–5000 名学生")
     now = utc_now_iso()
+    changes = []
+    operation_id = uuid.uuid4().hex
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _ensure_owned_flow(connection, flow_id, teacher_id)
         for entry_id in dict.fromkeys(entry_ids):
             existing = connection.execute(
                 """
-                SELECT student_no, name, status FROM flow_roster_entries
+                SELECT * FROM flow_roster_entries
                 WHERE id = ? AND flow_id = ?
                 """,
                 (entry_id, flow_id),
@@ -211,6 +222,8 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                     """,
                     (now, str(teacher_id), entry_id),
                 )
+                after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (entry_id,)).fetchone()
+                changes.append({"before": dict(existing), "after": dict(after)})
                 connection.execute(
                     """
                     INSERT INTO audit_logs
@@ -220,7 +233,7 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                     (
                         str(teacher_id),
                         f"{flow_id}:{entry_id}",
-                        json.dumps(dict(existing), ensure_ascii=False, sort_keys=True),
+                        json.dumps({key: existing[key] for key in ("student_no", "name", "status")}, ensure_ascii=False, sort_keys=True),
                         json.dumps(
                             {
                                 "name": existing["name"],
@@ -233,4 +246,6 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                         now,
                     ),
                 )
-        return _roster_payload(connection, flow_id)
+        result = _roster_payload(connection, flow_id)
+    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
+    return result
