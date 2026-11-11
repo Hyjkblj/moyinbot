@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     cors_origins: list[str] = Field(default_factory=list)
     database_path: str = "storage/app.db"
     cognitive_archive_retention_days: int = Field(default=365, ge=1, le=3650)
+    cognitive_semantic_model_root: str = "storage/cognitive-models/minilm-nli-v1"
     super_admins: list[SuperAdminConfig] = Field(default_factory=list)
     audit_config_encryption_key: str = ""
     initial_admin_name: str = ""

@@ -11,3 +11,5 @@
 .student-observation-card li { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-bottom: 1px solid #eef0f4; }
 .student-observation-card time { color: #59697c; font-size: 13px; }
 .student-observation-card button { padding: 8px 16px; border: 1px solid #cdd7e5; border-radius: 6px; background: #f7f9fc; cursor: pointer; }
+.student-observation-toggle { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.student-observation-toggle input { width: 18px; height: 18px; }

@@ -347,6 +347,8 @@ def _erase_assistant_derivatives(subject, cutoff=None):
     No trained artifacts exist in P0.
     """
     tx = current_state()
+    from app.repositories.student_assessment import invalidate_assessment
+    invalidate_assessment(subject)
     cutoff = cutoff or now()
     entries = _indices(subject)
     def derived(entry):
@@ -571,6 +573,8 @@ def maintain_archive():
     affected = {}
     expired_groups = []
     for key, value in page:
+        if ("/assessment/signals/" in key or key.endswith("/assessment/latest")) and value.get("expiresAt", "9999") <= now():
+            tx.delete(key)  # Includes inactive accounts in the global metadata sweep.
         if "/sequence/events/" in key and value.get("ingestedAt", value["occurredAt"]) < cutoff:
             affected.setdefault(key.split("/")[1], []).append(key)
         if "/sequence/fragments/" in key and key.endswith("/info") and value.get("expiresAt", "9999") < now():
@@ -594,6 +598,8 @@ def maintain_archive():
 
 def _remove_event_records(subject, keys):
     tx = current_state()
+    from app.repositories.student_assessment import invalidate_assessment
+    invalidate_assessment(subject)
     entries = tx.scan(prefix(subject) + "events/")
     affected = {v["segment"] for k, v in entries if k in keys}
     if affected:

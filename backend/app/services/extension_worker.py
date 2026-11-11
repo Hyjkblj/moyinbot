@@ -5,19 +5,67 @@ from app.core.extension_migration import maintenance
 from app.repositories.bot_outbox import ingest_business_events
 from app.repositories.sequence_sources import reconcile_task_sources, ingest_task_audits, reconcile_private_state
 from app.repositories.cognitive_sequence import maintain_archive
+from app.repositories.student_assessment import (
+    next_assessment_account, prepare_assessment, save_assessment, assessment_preference_projection,
+)
+from app.repositories.learning_analysis import collect_learning_analysis
+from app.services.local_semantic_model import release_status, published_model, ModelUnavailable
+from app.domain.assessment_signals import extract_emotion_signals
 
 logger = logging.getLogger(__name__)
 
 
-async def run_extension_worker(stop: asyncio.Event):
-    while not stop.is_set():
-        for operation in (ingest_business_events, maintenance, ingest_task_audits,
-                          reconcile_task_sources, reconcile_private_state, maintain_archive):
-            try:
-                await asyncio.to_thread(operation)
-            except Exception:
-                logger.exception("JSON extension job deferred (%s); other collectors continue", operation.__name__)
+def run_student_assessment():
+    release = release_status()
+    account_id = next_assessment_account()
+    if account_id is None:
+        return
+    snapshot = prepare_assessment(account_id, release["fingerprint"])
+    if snapshot is None:
+        return
+    learning = collect_learning_analysis(account_id, expected_subject=snapshot["subjectKey"])
+    preference = assessment_preference_projection(account_id)
+    if release["status"] == "approved" and preference["emotionEnabled"]:
         try:
-            await asyncio.wait_for(stop.wait(), timeout=5)
-        except TimeoutError:
+            emotion = extract_emotion_signals(snapshot, published_model())
+        except ModelUnavailable:
+            emotion = {"status": "not_available", "signals": [], "dimensions": [],
+                "excluded": {"model_unavailable": 1}, "calibrated": False, "conflict": False}
+    else:
+        emotion = {"status": "not_available", "signals": [], "dimensions": [],
+            "excluded": {"model_not_released" if release["status"] != "approved" else "student_disabled": 1},
+            "calibrated": False, "conflict": False}
+    save_assessment(snapshot, emotion, release["fingerprint"], learning["objectiveSignals"])
+
+
+async def run_extension_worker(stop: asyncio.Event):
+    async def assessment_loop():
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(run_student_assessment)
+            except Exception:
+                logger.exception("Student assessment job deferred; other collectors continue")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=5)
+            except TimeoutError:
+                pass
+
+    assessment_task = asyncio.create_task(assessment_loop(), name="student-assessment-worker")
+    try:
+        while not stop.is_set():
+            for operation in (ingest_business_events, maintenance, ingest_task_audits,
+                              reconcile_task_sources, reconcile_private_state, maintain_archive):
+                try:
+                    await asyncio.to_thread(operation)
+                except Exception:
+                    logger.exception("JSON extension job deferred (%s); other collectors continue", operation.__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=5)
+            except TimeoutError:
+                pass
+    finally:
+        assessment_task.cancel()
+        try:
+            await assessment_task
+        except asyncio.CancelledError:
             pass

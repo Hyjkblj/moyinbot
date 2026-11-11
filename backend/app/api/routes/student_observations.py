@@ -6,8 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from app.core.extension_state import StateConflict
 from app.repositories.cognitive_sequence import subject_session, task_timeline
 from app.repositories.sequence_sources import ingest_client_events
+from app.repositories.learning_analysis import collect_learning_analysis
+from app.repositories.student_assessment import (assessment_preference_projection, emotion_projection,
+    set_assessment_preference, set_emotion_preference)
 from app.repositories.student_observations import task_performance
 from app.services.security import get_current_student
+from app.services.local_semantic_model import release_status
 
 router = APIRouter()
 
@@ -15,10 +19,43 @@ router = APIRouter()
 @router.get("/observations")
 def observations(response: Response, student: dict = Depends(get_current_student)):
     response.headers["Cache-Control"] = "no-store"
-    return {"taskPerformance": task_performance(int(student["id"])),
-        "emotionObservation": {"status": "not_available", "message": "尚未开放情绪观察，暂时无法判断。"},
-        "learningAnalysis": {"status": "not_available", "message": "尚未开放学习表现分析，暂时无法判断。"},
+    account_id = int(student["id"])
+    preference = assessment_preference_projection(account_id)
+    learning = collect_learning_analysis(account_id)["projection"] if preference["enabled"] else {
+        "status": "disabled", "message": "开启个人学习评估后，可查看私人的学习表现分析。",
+        "categories": [], "mastery": None, "practice": {}, "subsequentAttempts": {}}
+    model = release_status()
+    task = task_performance(account_id)
+    emotion = emotion_projection(account_id, model["fingerprint"], model["status"] == "approved")
+    # A concurrent opt-out invalidates this response as well as stored results.
+    if assessment_preference_projection(account_id)["version"] != preference["version"]:
+        raise HTTPException(409, "个人评估设置已变化，请刷新后查看")
+    return {"taskPerformance": task,
+        "assessmentPreference": preference,
+        "emotionObservation": emotion,
+        "learningAnalysis": learning,
         "personalTimeline": task_timeline(int(student["id"]))}
+
+
+@router.put("/observations/preferences")
+def update_assessment_preference(body: dict, response: Response, student: dict = Depends(get_current_student)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return set_assessment_preference(int(student["id"]), body.get("enabled"))
+    except ValueError as exc:
+        raise HTTPException(422, "个人评估设置无效") from exc
+
+
+@router.put("/observations/preferences/emotion")
+def update_emotion_preference(body: dict, response: Response, student: dict = Depends(get_current_student)):
+    response.headers["Cache-Control"] = "no-store"
+    model = release_status()
+    if body.get("enabled") is True and model["status"] != "approved":
+        raise HTTPException(409, "情绪观察模型仍在独立验证，暂不可开启")
+    try:
+        return set_emotion_preference(int(student["id"]), body.get("enabled"))
+    except ValueError as exc:
+        raise HTTPException(422, "情绪观察设置无效") from exc
 
 
 @router.get("/observations/timeline")

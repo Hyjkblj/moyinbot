@@ -39,6 +39,7 @@ MODULES = frozenset({
     "app.repositories.bot_outbox", "app.repositories.student_companion",
     "app.repositories.student_reflection", "app.repositories.cognitive_sequence",
     "app.repositories.sequence_sources",
+    "app.repositories.student_assessment",
 })
 _active: contextvars.ContextVar[Any] = contextvars.ContextVar("json_transaction", default=None)
 _start_lock = threading.Lock()
