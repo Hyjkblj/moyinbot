@@ -119,6 +119,30 @@ def test_psychology_context_only_decorates_bound_private_student(plugin):
     assert not request.extra_user_content_parts
 
 
+def test_file_metadata_is_added_to_bound_llm_context(plugin, tmp_path):
+    from astrbot.core.message.components import File
+    from test_nl_entry_pipeline import _event
+
+    plugin.client.me.return_value = {
+        "role": "student", "accountId": 1, "bindingId": "binding-a",
+    }
+    file_path = tmp_path / "作业.pdf"
+    file_path.write_bytes(b"pdf-bytes")
+    request = SimpleNamespace(extra_user_content_parts=[])
+
+    asyncio.run(plugin.decorate_moyin_context(
+        _event(components=[File(name="作业.pdf", file=str(file_path))]), request
+    ))
+
+    assert request.extra_user_content_parts
+    attachment_context = request.extra_user_content_parts[0].text
+    assert "作业.pdf" in attachment_context
+    assert '"extension":".pdf"' in attachment_context
+    assert '"sizeBytes":9' in attachment_context
+    assert "文件内容尚未读取" in attachment_context
+    assert str(file_path) not in attachment_context
+
+
 def assert_no_api_calls(client):
     for method in (
         "bind",

@@ -86,3 +86,30 @@ def test_reply_text_never_authorizes_unbind(routed):
         _ = [reply async for reply in routed.moyin_natural_language(event)]
         routed.client.unbind.assert_not_awaited()
     asyncio.run(scenario())
+
+
+def test_file_context_extracts_safe_metadata_without_urls(tmp_path):
+    from astrbot.core.message.components import File, Plain, Reply
+    from integrations.astrbot_plugin_moyin.nl_entry import extract_file_context
+
+    document = tmp_path / "report.docx"
+    document.write_bytes(b"docx-bytes")
+    event = _event(components=[
+        File(name="C:\\private\\report.docx", file=str(document)),
+        File(name="archive.zip", url="https://files.example.invalid/archive.zip"),
+        File(name="quoted.pdf", file=str(document)),
+        Reply(id="quoted", chain=[File(name="nested.pdf", file=str(document))]),
+        Plain("请识别附件"),
+    ])
+
+    result = extract_file_context(event)
+
+    assert [item["name"] for item in result] == ["report.docx", "archive.zip", "quoted.pdf"]
+    assert result[0]["extension"] == ".docx"
+    assert result[0]["contentType"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert result[0]["sizeBytes"] == len(b"docx-bytes")
+    assert result[0]["hasLocalFile"] is True
+    assert result[1]["extension"] == ".zip"
+    assert result[1]["hasRemoteReference"] is True
+    assert "https://" not in str(result)
+    assert "nested.pdf" not in str(result)

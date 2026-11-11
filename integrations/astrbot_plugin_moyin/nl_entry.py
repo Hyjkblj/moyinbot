@@ -9,14 +9,17 @@ has replaced ``Record`` components with ``Plain`` components.
 
 from __future__ import annotations
 
+import mimetypes
+import os
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 try:
-    from astrbot.core.message.components import Plain, Record, Reply
+    from astrbot.core.message.components import File, Plain, Record, Reply
     from astrbot.core.star.filter.custom_filter import CustomFilter
 except ImportError:  # pragma: no cover - keeps lightweight tooling importable
-    Plain = Record = Reply = None  # type: ignore[assignment,misc]
+    File = Plain = Record = Reply = None  # type: ignore[assignment,misc]
     CustomFilter = object  # type: ignore[misc,assignment]
 
 
@@ -165,6 +168,63 @@ def extract_user_text(event: Any) -> str:
     return str(getattr(event, "message_str", "") or "")
 
 
+def _safe_file_name(value: Any) -> str:
+    """Return a display-only basename without paths or control characters."""
+    normalized = str(value or "file").replace("\\", "/")
+    name = PurePosixPath(normalized).name
+    name = "".join(
+        char for char in name if char.isprintable() and char not in {"\x00", "\r", "\n"}
+    )
+    return name[:255] or "file"
+
+
+def extract_file_context(event: Any) -> list[dict[str, Any]]:
+    """Extract safe metadata for top-level file components.
+
+    This function never downloads a URL or exposes a local path. It is used to
+    describe an attachment to the model; file bytes remain outside the prompt.
+    Reply chains are ignored because only top-level components are inspected.
+    """
+    components = _message_components(event)
+    if components is None:
+        return []
+    result: list[dict[str, Any]] = []
+    for item in components:
+        if not _is_component(item, File, "File"):
+            continue
+        name = _safe_file_name(getattr(item, "name", "file"))
+        extension = PurePosixPath(name).suffix.lower()
+        content_type = str(
+            getattr(item, "content_type", "")
+            or getattr(item, "mime_type", "")
+            or mimetypes.guess_type(name)[0]
+            or "application/octet-stream"
+        ).strip()[:160]
+        local_path = str(getattr(item, "file_", "") or "")
+        has_local_file = False
+        size_bytes: int | None = None
+        if local_path and not re.match(r"^https?://", local_path, re.IGNORECASE):
+            try:
+                stat = os.stat(local_path)
+                if stat.st_size >= 0:
+                    has_local_file = True
+                    size_bytes = int(stat.st_size)
+            except (OSError, ValueError):
+                pass
+        has_remote_url = bool(str(getattr(item, "url", "") or "").strip())
+        metadata: dict[str, Any] = {
+            "name": name,
+            "extension": extension,
+            "contentType": content_type,
+            "hasLocalFile": has_local_file,
+            "hasRemoteReference": has_remote_url,
+        }
+        if size_bytes is not None:
+            metadata["sizeBytes"] = size_bytes
+        result.append(metadata)
+    return result
+
+
 def configured_entry_filter(event: Any, config: Any = None) -> bool:
     """Check whether the configured Moyin natural-language entry may run.
 
@@ -248,6 +308,7 @@ __all__ = [
     "ConfiguredEntryFilter",
     "configured_entry_filter",
     "extract_user_text",
+    "extract_file_context",
     "is_explicit_moyin_command",
     "mark_voice_input",
     "was_voice_input",
