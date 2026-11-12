@@ -8,6 +8,7 @@ import re
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -134,34 +135,46 @@ class Main(star.Star):
             await self.notification_worker.start()
 
     async def _send_observed_notification(self, event: dict[str, Any], text: str) -> bool:
+        if self.wecom_cli_sender:
+            # Reuse the identity verified inside the existing 80-second budget.
+            return await self._send_cli_notification(event, text)
         user_id = str(event.get("userId") or event.get("user_id") or "")
         sender = SenderContext(user_id, self.client.channel_id)
         identity = None
-        attempt = "notification-" + uuid.uuid4().hex
         try:
-            candidate = await self.client.me(sender)
+            candidate = await asyncio.wait_for(self.client.me(sender), timeout=10)
             if (candidate.get("role") == "student"
                     and str(candidate.get("accountId")) == str(event.get("accountId"))
                     and str(candidate.get("bindingId")) == str(event.get("bindingId"))):
                 identity = candidate
-                self.sequence_archive.capture(sender, identity, "chat.proactive.attempt",
-                    {"attemptId": attempt, "text": text, "outboxEvent": event},
-                    actor="assistant", context={"outboxEventId": event.get("id")})
         except Exception:
-            self.sequence_archive.failure("proactive archive identity unavailable", ref=attempt)
+            logger.warning("主动通知归档身份暂不可用，投递继续。")
+        return await self._deliver_with_notification_archive(event, text, sender, identity,
+            lambda: self.notification_worker._send_message(user_id, text))
+
+    async def _deliver_with_notification_archive(self, event: dict[str, Any], text: str,
+            sender: SenderContext, identity: dict[str, Any] | None,
+            deliver: Callable[[], Awaitable[bool]]) -> bool:
+        attempt = "notification-" + uuid.uuid4().hex
+
+        def record(kind: str, payload: dict[str, Any]) -> None:
+            if identity is None:
+                return
+            try:
+                self.sequence_archive.capture(sender, identity, kind,
+                    {"attemptId": attempt, **payload}, actor="assistant",
+                    context={"outboxEventId": event.get("id")})
+            except Exception:
+                # A failed archive must never turn a completed send into a retry.
+                logger.warning("主动通知归档暂不可用，投递结果保持原值。")
+
+        record("chat.proactive.attempt", {"text": text, "outboxEvent": event})
         try:
-            result = (await self._send_cli_notification(event, text) if self.wecom_cli_sender
-                      else await self.notification_worker._send_message(user_id, text))
+            result = await deliver()
         except BaseException as exc:
-            if identity:
-                self.sequence_archive.capture(sender, identity, "chat.proactive.failed", {
-                    "attemptId": attempt, "errorType": type(exc).__name__, "delivery": "unknown",
-                }, context={"outboxEventId": event.get("id")})
+            record("chat.proactive.failed", {"errorType": type(exc).__name__, "delivery": "unknown"})
             raise
-        if identity:
-            self.sequence_archive.capture(sender, identity, "chat.proactive.returned", {
-                "attemptId": attempt, "result": result, "delivery": "not_confirmed",
-            }, context={"outboxEventId": event.get("id")})
+        record("chat.proactive.returned", {"result": result, "delivery": "not_confirmed"})
         return result
 
     async def _observe_sequence(self, event: AstrMessageEvent, kind: str | None = None,
@@ -242,10 +255,11 @@ class Main(star.Star):
             raise NotificationDeliveryError("通知的学生身份或绑定已变更，已停止投递。", retryable=False)
         sender = SenderContext(user_id, self.client.channel_id)
         require_notification_opt_in(await self.client.notification_preferences(sender), self.client.platform)
-        return await self.wecom_cli_sender.send(
-            user_id, text, account_id=str(identity["accountId"]),
-            binding_id=str(identity["bindingId"]), bound_at=str(identity.get("boundAt") or ""),
-        )
+        return await self._deliver_with_notification_archive(event, text, sender, identity,
+            lambda: self.wecom_cli_sender.send(
+                user_id, text, account_id=str(identity["accountId"]),
+                binding_id=str(identity["bindingId"]), bound_at=str(identity.get("boundAt") or ""),
+            ))
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:
         platform = event.get_platform_name()

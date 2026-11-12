@@ -31,11 +31,13 @@ def task_performance(account_id):
                 from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade, student_grade_view
                 import json
                 for node in config["nodes"]:
-                    if node.get("kind") != "answer_sheet":
+                    if node.get("kind") != "answer_sheet" or str(node["id"]) not in required:
                         continue
                     current = conn.execute("""SELECT s.payload_snapshot, n.attempt_no,n.attempt_reset_no
                         FROM node_instances n JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
-                        WHERE n.flow_instance_id=? AND n.node_key=?""", (instance_id, node["id"])).fetchone()
+                        WHERE n.flow_instance_id=? AND n.node_key=?
+                          AND s.attempt_no > n.attempt_reset_no
+                          AND s.status NOT IN ('cancelled', 'invalidated')""", (instance_id, node["id"])).fetchone()
                     if not current or current["attempt_no"] == current["attempt_reset_no"]:
                         continue
                     answer_key = get_version_answer_key(conn, row["flow_version_id"], node["id"])["gradingKey"]
