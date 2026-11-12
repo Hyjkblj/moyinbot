@@ -9,9 +9,7 @@ type Observations = {
     submittedNodes: number; submissionCoverage: number | null; approvedAttempts: number; decidedAttempts: number;
     attemptPassRate: number | null; submissionCount: number; overdueNodes: number; medianSubmitHours: number | null;
     grades: { nodeName: string; score: number | null; maxScore: number | null }[] }[] };
-  assessmentPreference: { enabled: boolean; emotionEnabled: boolean; trainingAllowed: boolean; version: number };
-  emotionObservation: { status: string; message: string; enabled: boolean; available: boolean;
-    observations?: { label: string; summary: string }[]; windowStart?: string; windowEnd?: string };
+  assessmentPreference: { enabled: boolean; trainingAllowed: boolean; version: number };
   learningAnalysis: { status: string; message: string; categories?: { category: string; categoryId: string; label: string;
     rubricGeneration: number; taskCount: number; questionCount: number; correctQuestions: number;
     awardedPoints: number; maxPoints: number; scoreRate: number | null }[]; mastery?: null;

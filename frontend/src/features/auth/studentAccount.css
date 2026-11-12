@@ -205,6 +205,46 @@
   }
 }
 
+@media (max-width: 380px) {
+  .student-account-content {
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .student-account-tabs > button {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+
+  .student-flows-panel {
+    padding: 12px;
+  }
+
+  .student-account-page .student-account-list > button {
+    grid-template-columns: 20px minmax(0, 1fr);
+    gap: 6px;
+    padding: 10px 8px;
+  }
+
+  .student-account-page .student-flow-icon {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    width: 20px;
+    height: 20px;
+  }
+
+  .student-account-page .student-flow-name,
+  .student-account-page .student-flow-time,
+  .student-account-page .student-flow-status {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .student-account-page .student-flow-name { grid-row: 1; }
+  .student-account-page .student-flow-time { grid-row: 2; }
+  .student-account-page .student-flow-status { grid-row: 3; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .student-account-tabs > button {
     transition: none;
