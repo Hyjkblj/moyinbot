@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "./studentObservations.css";
 
 type Cursor = [string, number, string];
-export type StudentObservationSection = "tasks" | "emotion" | "learning" | "timeline";
+export type StudentObservationSection = "tasks" | "learning" | "timeline";
 type Timeline = { items: { id: string; at: string; title: string; flowName: string | null; nodeName: string | null }[]; nextCursor: Cursor | null };
 type Observations = {
   taskPerformance: { asOf: string; flows: { flowId: string; name: string; requiredNodes: number; completedNodes: number;
@@ -83,17 +83,6 @@ export function StudentObservations({ accountId, activeSection }: {
           <div><dt>开放至提交的中位耗时</dt><dd>{flow.medianSubmitHours === null ? "暂无数据" : `${flow.medianSubmitHours.toFixed(1)} 小时`}</dd></div>
         </dl>{flow.grades.map((grade, index) => <p key={index}>{grade.nodeName}：{grade.score ?? "未评分"} / {grade.maxScore ?? "—"}</p>)}
       </article>)}
-    </section>
-    <section className="student-observation-card" role="tabpanel" id="student-panel-emotion"
-      aria-labelledby="student-tab-emotion" tabIndex={0} hidden={activeSection !== "emotion"}><h2>情绪观察</h2>
-      <p>{data?.emotionObservation.message ?? "正在读取情绪观察…"}</p>
-      <p>只依据本人近期的纯文字表达，仅本人可见；聊天原文不会在此展示，也不会用于模型训练。</p>
-      {data?.assessmentPreference.enabled && (data.emotionObservation.available || data.assessmentPreference.emotionEnabled) ? <label className="student-observation-toggle">
-        <input type="checkbox" checked={data.assessmentPreference.emotionEnabled} disabled={preferenceBusy}
-          onChange={event => void updatePreference("/api/student/observations/preferences/emotion", event.target.checked)} />
-        <span>开启个人情绪观察</span>
-      </label> : null}
-      {data?.emotionObservation.observations?.map(item => <p key={item.label}>{item.label}：{item.summary}</p>)}
     </section>
     <section className="student-observation-card" role="tabpanel" id="student-panel-learning"
       aria-labelledby="student-tab-learning" tabIndex={0} hidden={activeSection !== "learning"}><h2>学习表现分析</h2>

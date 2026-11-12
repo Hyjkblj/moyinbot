@@ -20,7 +20,6 @@ type StudentSection = "flows" | StudentObservationSection;
 const sections: { id: StudentSection; label: string }[] = [
   { id: "flows", label: "我的流程" },
   { id: "tasks", label: "任务表现" },
-  { id: "emotion", label: "情绪观察" },
   { id: "learning", label: "学习表现分析" },
   { id: "timeline", label: "个人时间线" },
 ];
@@ -47,8 +46,8 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
   const navigateTabs = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let next: number;
     switch (event.key) {
-      case "ArrowRight": next = (index + 1) % sections.length; break;
-      case "ArrowLeft": next = (index - 1 + sections.length) % sections.length; break;
+      case "ArrowDown": next = (index + 1) % sections.length; break;
+      case "ArrowUp": next = (index - 1 + sections.length) % sections.length; break;
       case "Home": next = 0; break;
       case "End": next = sections.length - 1; break;
       default: return;
@@ -85,58 +84,62 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
           <h1>我的学生中心</h1>
           <span>处理填写流程，查看自己的学习记录。</span>
         </div>
-        <div className="student-account-tabs" role="tablist" aria-label="学生中心导航">
-          {sections.map((section, index) => (
-            <button key={section.id} type="button" role="tab" id={`student-tab-${section.id}`}
-              aria-selected={activeSection === section.id} aria-controls={`student-panel-${section.id}`}
-              tabIndex={activeSection === section.id ? 0 : -1}
-              onKeyDown={event => navigateTabs(event, index)} onClick={() => setActiveSection(section.id)}>
-              {section.label}
-            </button>
-          ))}
-        </div>
-        <section className="student-flows-panel" id="student-panel-flows" role="tabpanel"
-          aria-labelledby="student-tab-flows" tabIndex={0} hidden={activeSection !== "flows"}>
-          <div className="student-panel-heading">
-            <h2>我的填写流程</h2>
-            <p>这里展示所有包含你的已发布 OA 流程。</p>
-          </div>
-          {notice ? <p className="role-auth-error">{notice}</p> : null}
-          <div className="student-flow-list-heading">
-            <span>流程列表</span>
-            <span>首次发布时间 · 从新到旧</span>
-          </div>
-          <div className="student-account-list">
-            {flows.map((flow) => (
-              <button
-                type="button"
-                disabled={openingFlowId !== null}
-                key={flow.flowId}
-                onClick={() => void openFlow(flow.flowId)}
-              >
-                <span className="student-flow-icon"><WorkflowIcon name="flow" /></span>
-                <strong className="student-flow-name" title={flow.name}>{flow.name}</strong>
-                <span className="student-flow-time" title={`首次发布：${new Date(flow.publishedAt).toLocaleString("zh-CN")}`}>
-                  <span>发布于</span>
-                  <time dateTime={flow.publishedAt}>{new Date(flow.publishedAt).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}</time>
-                </span>
-                <em className={`student-flow-status is-${flow.status}`}>
-                  {openingFlowId === flow.flowId
-                    ? "正在进入"
-                    : flow.status === "completed"
-                      ? "已完成"
-                      : flow.status === "not_started"
-                        ? "待开始"
-                        : "进行中"}
-                </em>
-                <span className="student-flow-chevron"><WorkflowIcon name="chevron" /></span>
+        <div className="student-account-content">
+          <div className="student-account-tabs" role="tablist" aria-label="学生中心导航" aria-orientation="vertical">
+            {sections.map((section, index) => (
+              <button key={section.id} type="button" role="tab" id={`student-tab-${section.id}`}
+                aria-selected={activeSection === section.id} aria-controls={`student-panel-${section.id}`}
+                tabIndex={activeSection === section.id ? 0 : -1}
+                onKeyDown={event => navigateTabs(event, index)} onClick={() => setActiveSection(section.id)}>
+                {section.label}
               </button>
             ))}
-            {flowsLoading ? <div className="student-account-empty" role="status">正在读取流程…</div>
-              : flows.length === 0 && !notice ? <div className="student-account-empty">暂无可填写的 OA 流程</div> : null}
           </div>
-        </section>
-        <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} />
+          <div className="student-account-panels">
+          <section className="student-flows-panel" id="student-panel-flows" role="tabpanel"
+            aria-labelledby="student-tab-flows" tabIndex={0} hidden={activeSection !== "flows"}>
+            <div className="student-panel-heading">
+              <h2>我的填写流程</h2>
+              <p>这里展示所有包含你的已发布 OA 流程。</p>
+            </div>
+            {notice ? <p className="role-auth-error">{notice}</p> : null}
+            <div className="student-flow-list-heading">
+              <span>流程列表</span>
+              <span>首次发布时间 · 从新到旧</span>
+            </div>
+            <div className="student-account-list">
+              {flows.map((flow) => (
+                <button
+                  type="button"
+                  disabled={openingFlowId !== null}
+                  key={flow.flowId}
+                  onClick={() => void openFlow(flow.flowId)}
+                >
+                  <span className="student-flow-icon"><WorkflowIcon name="flow" /></span>
+                  <strong className="student-flow-name" title={flow.name}>{flow.name}</strong>
+                  <span className="student-flow-time" title={`首次发布：${new Date(flow.publishedAt).toLocaleString("zh-CN")}`}>
+                    <span>发布于</span>
+                    <time dateTime={flow.publishedAt}>{new Date(flow.publishedAt).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}</time>
+                  </span>
+                  <em className={`student-flow-status is-${flow.status}`}>
+                    {openingFlowId === flow.flowId
+                      ? "正在进入"
+                      : flow.status === "completed"
+                        ? "已完成"
+                        : flow.status === "not_started"
+                          ? "待开始"
+                          : "进行中"}
+                  </em>
+                  <span className="student-flow-chevron"><WorkflowIcon name="chevron" /></span>
+                </button>
+              ))}
+              {flowsLoading ? <div className="student-account-empty" role="status">正在读取流程…</div>
+                : flows.length === 0 && !notice ? <div className="student-account-empty">暂无可填写的 OA 流程</div> : null}
+            </div>
+          </section>
+          <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} />
+        </div>
+        </div>
       </section>
     </main>
   );
