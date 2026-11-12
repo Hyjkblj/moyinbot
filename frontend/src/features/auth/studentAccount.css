@@ -1,0 +1,167 @@
+.student-account-page .student-account-main {
+  width: min(1120px, calc(100% - 48px));
+  padding: 36px 0 64px;
+}
+
+.student-account-page > .student-account-header {
+  gap: 20px;
+  padding-block: 14px;
+}
+
+.student-account-page .student-account-tools {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 16px 24px;
+  min-width: 0;
+}
+
+.student-account-identity {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.student-account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.student-account-page header button {
+  min-height: 44px;
+}
+
+.student-account-heading > span {
+  line-height: 1.6;
+}
+
+.student-account-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  margin: 28px 0 24px;
+  border: 1px solid #d8dee8;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.student-account-tabs > button {
+  flex: 1 1 auto;
+  min-height: 48px;
+  padding: 12px 20px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #475467;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  transition: background-color 160ms, color 160ms, border-color 160ms;
+}
+
+.student-account-tabs > button:hover {
+  background: #f3f6fc;
+  color: #245fce;
+}
+
+.student-account-tabs > button[aria-selected="true"] {
+  border-color: #c1d4f9;
+  background: #edf3ff;
+  color: #245fce;
+  box-shadow: inset 0 -2px #245fce;
+}
+
+.student-account-page :is(button, input, [role="tabpanel"]):focus-visible {
+  outline: 3px solid #3973c9;
+  outline-offset: 3px;
+}
+
+.student-flows-panel {
+  min-width: 0;
+  padding: 28px;
+  border: 1px solid #e3e7ed;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.student-flows-panel[hidden] {
+  display: none;
+}
+
+.student-panel-heading h2 {
+  margin: 0 0 8px;
+  color: #263449;
+  font-size: 20px;
+}
+
+.student-panel-heading p {
+  margin: 0;
+  color: #59697c;
+  line-height: 1.6;
+}
+
+.student-account-page .student-account-list {
+  gap: 10px;
+}
+
+.student-account-page .student-account-list > button {
+  min-height: 68px;
+  padding: 12px 16px;
+}
+
+@media (max-width: 760px) {
+  .student-account-page .student-account-main {
+    width: calc(100% - 32px);
+    padding-top: 28px;
+  }
+
+  .student-account-page .student-account-tools {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .student-account-tabs {
+    margin-top: 24px;
+  }
+
+  .student-account-tabs > button {
+    flex-basis: calc(50% - 8px);
+    padding-inline: 12px;
+  }
+
+  .student-flows-panel {
+    padding: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .student-account-page .student-account-main {
+    width: calc(100% - 24px);
+  }
+
+  .student-account-tabs {
+    gap: 8px;
+    padding: 6px;
+  }
+
+  .student-flows-panel {
+    padding: 16px;
+  }
+
+  .student-flow-list-heading > span:last-child {
+    text-align: right;
+  }
+
+  .student-account-page .student-account-list > button {
+    padding-inline: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .student-account-tabs > button {
+    transition: none;
+  }
+}

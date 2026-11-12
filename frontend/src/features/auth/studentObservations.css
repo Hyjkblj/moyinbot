@@ -1,15 +1,22 @@
-.student-observations { display: grid; gap: 18px; margin-top: 32px; }
+.student-observations { display: grid; gap: 18px; min-width: 0; }
+.student-observations[hidden], .student-observation-card[hidden] { display: none; }
 .student-observation-card { padding: 24px; border: 1px solid #e3e7ed; border-radius: 14px; background: #fff; color: #263449; }
 .student-observation-card h2 { margin: 0 0 16px; font-size: 19px; }
 .student-observation-card h3 { font-size: 16px; }
 .student-observation-card p { color: #59697c; line-height: 1.6; }
 .student-observation-card article + article { border-top: 1px solid #e3e7ed; margin-top: 20px; padding-top: 12px; }
-.student-observation-card dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(200px,1fr)); gap: 14px; }
+.student-observation-card dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 16px; margin: 20px 0; }
+.student-observation-card dl > div { padding: 16px; border-radius: 8px; background: #f7f9fc; overflow-wrap: anywhere; }
 .student-observation-card dt { font-size: 13px; color: #59697c; }
 .student-observation-card dd { margin: 6px 0 0; font-weight: 600; }
 .student-observation-card ol { padding: 0; list-style: none; }
 .student-observation-card li { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-bottom: 1px solid #eef0f4; }
 .student-observation-card time { color: #59697c; font-size: 13px; }
-.student-observation-card button { padding: 8px 16px; border: 1px solid #cdd7e5; border-radius: 6px; background: #f7f9fc; cursor: pointer; }
-.student-observation-toggle { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.student-observation-card button { min-height: 44px; padding: 8px 16px; border: 1px solid #cdd7e5; border-radius: 6px; background: #f7f9fc; cursor: pointer; }
+.student-observation-toggle { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 20px 0; padding: 12px 16px; border: 1px solid #d8dee8; border-radius: 8px; line-height: 1.6; cursor: pointer; }
 .student-observation-toggle input { width: 18px; height: 18px; }
+@media (max-width: 480px) {
+  .student-observation-card { padding: 18px 16px; }
+  .student-observation-card dl { gap: 10px; }
+  .student-observation-card li { display: grid; gap: 6px; overflow-wrap: anywhere; }
+}
