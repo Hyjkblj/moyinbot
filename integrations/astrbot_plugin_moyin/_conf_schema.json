@@ -201,6 +201,11 @@
     "type": "list",
     "default": []
   },
+  "group_document_cli_groups": {
+    "description": "群文件历史拉取对应（最多8项）：AstrBot原始群ID=CLI群ID。必须核实为同一群；空列表不启用CLI拉取。被@且提问文件时读取最近15分钟DOCX/文本PDF，复用既有CLI凭据",
+    "type": "list",
+    "default": []
+  },
   "psychology_knowledge_enabled": {
     "description": "启用经审核的心理知识检索（原生 AstrBot 知识库）",
     "type": "bool",

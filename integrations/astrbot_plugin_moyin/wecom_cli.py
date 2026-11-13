@@ -72,16 +72,13 @@ class WecomCliSettings:
         return result
 
 
-class WecomCliSender:
-    """One serial sender per channel. CLI owns discovery and credential refresh."""
+class WecomCliRunner:
+    """Pinned, bounded CLI execution shared by readers and notification delivery."""
 
-    def __init__(self, settings: WecomCliSettings, pairings: WecomPairingStore):
+    def __init__(self, settings: WecomCliSettings):
         self.settings = settings
-        self.pairings = pairings
-        self._lock = asyncio.Lock()
-        self._next_send = 0.0
 
-    async def _run(self, *args: str, json_output: bool = True) -> Any:
+    async def _run(self, *args: str, json_output: bool = True, cwd: Path | None = None) -> Any:
         # Only file-backed credentials from the explicitly configured directory.
         # Inherited tokens/endpoints/logging must not change the Bot or leak payloads.
         env = {key: value for key, value in os.environ.items()
@@ -94,6 +91,7 @@ class WecomCliSender:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
+                cwd=cwd,
                 **({"creationflags": 0x08000000} if os.name == "nt" else {}),
             )
         except OSError:
@@ -163,6 +161,16 @@ class WecomCliSender:
                 "CLI 尚未授权到预期 Bot，请在独立凭据目录完成授权并核对 Bot ID。",
                 retryable=False,
             )
+
+
+class WecomCliSender(WecomCliRunner):
+    """One serial sender per channel. CLI owns discovery and credential refresh."""
+
+    def __init__(self, settings: WecomCliSettings, pairings: WecomPairingStore):
+        super().__init__(settings)
+        self.pairings = pairings
+        self._lock = asyncio.Lock()
+        self._next_send = 0.0
 
     async def preflight(self) -> None:
         """Fail startup before claiming Outbox events when credentials drift."""

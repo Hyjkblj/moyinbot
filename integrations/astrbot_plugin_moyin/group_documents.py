@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -13,6 +14,7 @@ from astrbot.core.message.components import File
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 from .client import MoyinApiError, SenderContext
+from .wecom_group_files import WecomGroupFileReader, group_mappings
 
 MAX_BYTES = 50 * 1024 * 1024
 CONTEXT_CHARS = 20_000
@@ -26,6 +28,120 @@ class GroupDocuments:
         self.client = client
         self.groups: OrderedDict[tuple[str, str], list[dict[str, Any]]] = OrderedDict()
         self.lock = asyncio.Lock()
+
+    @staticmethod
+    def is_document_question(text: str) -> bool:
+        """Avoid CLI history requests for ordinary group conversation."""
+        return bool(re.search(r"文件|文档|附件|材料|通知|截止|提交时间|groupdocument|\.docx|\.pdf", text, re.I))
+
+    def wants_cli(self, event: Any, config: Any, text: str) -> bool:
+        return bool(self.matches(event, config) and config.get("group_document_cli_groups")
+                    and getattr(event, "is_at_or_wake_command", False)
+                    and not text.strip().startswith(("/moyin", "moyin "))
+                    and self.is_document_question(text))
+
+    async def prepare_cli(self, event: Any, config: Any, reader: WecomGroupFileReader | None) -> None:
+        """Pull only this mapped group's files before its awakened document question."""
+        if (not self.matches(event, config)
+                or not getattr(event, "is_at_or_wake_command", False)
+                or getattr(event, "_moyin_cli_documents_prepared", False)):
+            return
+        question = str(event.message_str or "").strip()
+        if question.startswith(("/moyin", "moyin ")) or not self.is_document_question(question):
+            return
+        event._moyin_cli_documents_prepared = True
+        # Current-event realtime ingestion already parsed these bytes.
+        if getattr(event, "_moyin_document_result", {}).get("parsed"):
+            return
+        if not config.get("group_document_cli_groups"):
+            # Existing real-time contexts keep working without CLI setup.
+            if not self.context(event):
+                event._moyin_document_result = {"parsed": [], "errors": [
+                    "该群尚未配置 CLI 文件读取对应，当前没有可读取的附件正文，请联系管理员配置",
+                ]}
+            return
+        result = {"parsed": [], "errors": []}
+        event._moyin_document_result = result
+        event._moyin_cli_document_selection = []
+        try:
+            await asyncio.wait_for(self.lock.acquire(), timeout=2)
+        except TimeoutError:
+            result["errors"] = ["群文件正在读取中，请稍后重新提问"]
+            return
+        try:
+            try:
+                deadline = time.monotonic() + 90
+                mappings = group_mappings(config)
+                chat_id = mappings.get(str(event.get_group_id()))
+                if chat_id is None:
+                    raise ValueError("该群尚未配置 CLI 文件读取对应，不能读取其他群的附件")
+                if reader is None:
+                    raise ValueError("群文件 CLI 尚未就绪，请管理员检查固定版本和凭据配置")
+                self.context(event)  # Expire cached excerpts before deduplication.
+                key = (str(event.get_platform_id()), str(event.get_group_id()))
+                known = {doc["mediaId"]: doc for doc in self.groups.get(key, [])
+                         if doc.get("cliChatId") == chat_id and doc.get("mediaId")}
+                files = await asyncio.wait_for(reader.recent_files(
+                    chat_id, question, {media: doc["sizeBytes"] for media, doc in known.items()},
+                ), timeout=60)
+                if not files:
+                    raise ValueError("最近 15 分钟未找到可读取的 DOCX 或文本 PDF，请重新发文件后再 @提问")
+                selected = []
+                for file in files:
+                    cached = known.get(file["mediaId"]) if file["data"] is None else None
+                    if cached is None:
+                        if file["data"] is None:
+                            raise ValueError("附件缓存已失效，请重新提问")
+                        cached = await asyncio.wait_for(
+                            self._parse(event, file["fileName"], file["data"]),
+                            timeout=max(0.1, deadline - time.monotonic()),
+                        )
+                    cached = {**cached, "mediaId": file["mediaId"], "cliChatId": chat_id}
+                    selected.append(cached)
+                # Commit only after every selected document has parsed. Failed
+                # refreshes must not expose stale text as the newly requested file.
+                for doc in selected:
+                    self._remember(event, doc)
+                event._moyin_cli_document_selection = [doc["sha256"] for doc in selected]
+                result["parsed"] = [doc["fileName"] for doc in selected]
+            except (OSError, ValueError, MoyinApiError, TimeoutError) as exc:
+                result["errors"] = [str(exc)[:300] if isinstance(exc, (ValueError, MoyinApiError))
+                                    else "群文件读取暂时失败，请稍后重新提问"]
+        finally:
+            self.lock.release()
+
+    async def _parse(self, event: Any, name: str, data: bytes) -> dict[str, Any]:
+        if not data or len(data) > MAX_BYTES:
+            raise ValueError("附件为空或总大小超过 50 MB")
+        if (not name or Path(name.replace("\\", "/")).name != name
+                or any(ord(char) < 32 for char in name)
+                or Path(name).suffix.lower() not in {".docx", ".pdf"}):
+            raise ValueError("仅支持有效文件名的 DOCX 或文本 PDF")
+        sha256 = hashlib.sha256(data).hexdigest()
+        self.context(event)
+        key = (str(event.get_platform_id()), str(event.get_group_id()))
+        cached = next((doc for doc in self.groups.get(key, []) if
+                       doc["sha256"] == sha256 and doc["fileName"] == name), None)
+        if cached is not None:
+            return cached
+        response = await self.client.parse_document(
+            SenderContext(str(event.get_sender_id()), self.client.channel_id), name, data,
+        )
+        if response.get("sha256") != sha256 or response.get("sizeBytes") != len(data):
+            raise ValueError("附件字节校验不一致，请重新发送")
+        text = "\n".join(str(block["text"]) for block in response.get("blocks", []))
+        if not text or len(text) > 110_000:
+            raise ValueError("未取得有效的文档正文")
+        return {"fileName": name, "sha256": sha256, "text": text[:CONTEXT_CHARS],
+                "truncated": len(text) > CONTEXT_CHARS, "sizeBytes": len(data)}
+
+    def _remember(self, event: Any, cached: dict[str, Any]) -> None:
+        key = (str(event.get_platform_id()), str(event.get_group_id()))
+        cached = {**cached, "expiresAt": time.monotonic() + TTL_SECONDS}
+        docs = [doc for doc in self.groups.pop(key, []) if doc["sha256"] != cached["sha256"]]
+        self.groups[key] = (docs + [cached])[-3:]
+        while len(self.groups) > 8:
+            self.groups.popitem(last=False)
 
     def matches(self, event: Any, config: Any) -> bool:
         """Check the configured adapter and optional group allowlist.
@@ -58,7 +174,6 @@ class GroupDocuments:
         previous = getattr(event, "_moyin_document_result", None)
         if previous is not None:
             return previous
-        key = (str(event.get_platform_id()), str(event.get_group_id()))
         raw = getattr(event.message_obj, "raw_message", None)
         transport_errors = raw.get("wecom_file_errors", []) if isinstance(raw, dict) else []
         errors = ["有附件下载或解密失败，请重新发送。"] if transport_errors else []
@@ -93,28 +208,8 @@ class GroupDocuments:
                     total += len(data)
                     if not data or total > MAX_BYTES:
                         raise ValueError("附件为空或总大小超过 50 MB")
-                    sha256 = hashlib.sha256(data).hexdigest()
-                    self.context(event)  # Expire stale groups before lookup.
-                    cached = next((doc for doc in self.groups.get(key, []) if
-                                   doc["sha256"] == sha256 and doc["fileName"] == name), None)
-                    if cached is None:
-                        response = await self.client.parse_document(
-                            SenderContext(str(event.get_sender_id()), self.client.channel_id), name, data,
-                        )
-                        if response.get("sha256") != sha256 or response.get("sizeBytes") != len(data):
-                            raise ValueError("附件字节校验不一致，请重新发送")
-                        text = "\n".join(str(block["text"]) for block in response.get("blocks", []))
-                        if not text or len(text) > 110_000:
-                            raise ValueError("未取得有效的文档正文")
-                        # The full parser output remains transient; retain only
-                        # a bounded, explicitly labelled excerpt for chat.
-                        cached = {"fileName": name, "sha256": sha256,
-                                  "text": text[:CONTEXT_CHARS], "truncated": len(text) > CONTEXT_CHARS}
-                    cached = {**cached, "expiresAt": time.monotonic() + TTL_SECONDS}
-                    docs = [doc for doc in self.groups.pop(key, []) if doc["sha256"] != sha256]
-                    self.groups[key] = (docs + [cached])[-3:]
-                    while len(self.groups) > 8:
-                        self.groups.popitem(last=False)
+                    cached = await self._parse(event, name, data)
+                    self._remember(event, cached)
                     parsed.append(name)
                 except (OSError, ValueError, MoyinApiError) as exc:
                     reason = str(exc) if isinstance(exc, (ValueError, MoyinApiError)) else "附件暂存已失效，请重新发送"
@@ -123,7 +218,7 @@ class GroupDocuments:
             event._moyin_document_result = result
             return result
 
-    def context(self, event: Any) -> str:
+    def context(self, event: Any, config: Any = None) -> str:
         """Return only this group's bounded, unexpired public attachment text.
 
         Args:
@@ -140,6 +235,15 @@ class GroupDocuments:
             else:
                 self.groups.pop(key, None)
         docs = self.groups.get((str(event.get_platform_id()), str(event.get_group_id())), [])
+        if config is not None:
+            try:
+                mapped = group_mappings(config).get(str(event.get_group_id()))
+            except ValueError:
+                mapped = None
+            docs = [doc for doc in docs if not doc.get("cliChatId") or doc["cliChatId"] == mapped]
+        selected = getattr(event, "_moyin_cli_document_selection", None)
+        if selected is not None:
+            docs = [doc for doc in docs if doc["sha256"] in selected]
         if not docs:
             return ""
         parts, budget = [], CONTEXT_CHARS

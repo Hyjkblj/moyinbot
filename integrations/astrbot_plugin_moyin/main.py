@@ -55,6 +55,7 @@ from .third_party.persistent_memory_adapter import (
     student_scope,
 )
 from .wecom_cli import WecomCliSender, WecomCliSettings, require_notification_opt_in
+from .wecom_group_files import WecomGroupFileReader, group_mappings
 from .wecom_pairing import WecomPairingStore
 
 
@@ -86,6 +87,15 @@ class Main(star.Star):
             report_error=lambda reason: logger.warning("Moyin 自动整理：%s", reason),
         )
         self.wecom_cli_sender: WecomCliSender | None = None
+        self.group_file_reader: WecomGroupFileReader | None = None
+        if self.client.platform == "wecom_ai_bot" and config.get("group_document_cli_groups"):
+            try:
+                group_mappings(config)
+                self.group_file_reader = WecomGroupFileReader(
+                    WecomCliSettings.from_config(config), Path(data_dir) / "group-file-pulls",
+                )
+            except (TypeError, ValueError):
+                logger.warning("群文件 CLI 配置无效，请检查群对应、版本和凭据目录。")
         if (
             self.client.platform == "wecom_ai_bot"
             and str(config.get("notification_transport", "astrbot_session")) == "wecom_cli"
@@ -580,7 +590,8 @@ class Main(star.Star):
         if not event.is_private_chat():
             documents = getattr(self, "group_documents", None)
             if documents is not None and documents.matches(event, self.config):
-                context = documents.context(event)
+                await documents.prepare_cli(event, self.config, getattr(self, "group_file_reader", None))
+                context = documents.context(event, self.config)
                 if context:
                     req.extra_user_content_parts.append(TextPart(text=context).mark_as_temp())
                 result = getattr(event, "_moyin_document_result", {})
@@ -1019,7 +1030,15 @@ class Main(star.Star):
             A receipt for a file-only message, or an explicit parsing failure.
         """
         logger.info("Moyin group document attachment handler entered")
-        result = await self.group_documents.capture(event)
+        raw = getattr(event.message_obj, "raw_message", None)
+        if any(isinstance(item, File) for item in event.get_messages()) or (
+                isinstance(raw, dict) and raw.get("wecom_file_errors")):
+            result = await self.group_documents.capture(event)
+        else:
+            await self.group_documents.prepare_cli(event, self.config, getattr(self, "group_file_reader", None))
+            result = getattr(event, "_moyin_document_result", {"parsed": [], "errors": []})
+            logger.info("Moyin group document CLI result: parsed=%s errors=%s",
+                        len(result["parsed"]), len(result["errors"]))
         question = extract_user_text(event)
         for component in event.get_messages():
             if isinstance(component, File):

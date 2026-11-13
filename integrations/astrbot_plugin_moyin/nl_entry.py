@@ -314,6 +314,8 @@ class ConfiguredPublicFilter(CustomFilter):
             return False
         documents = getattr(instance, "group_documents", None)
         if documents is not None and documents.matches(event, instance.config):
+            if documents.wants_cli(event, instance.config, extract_user_text(event)):
+                return False
             raw = getattr(event.message_obj, "raw_message", None)
             if any(isinstance(item, File) for item in event.get_messages()) or (
                 isinstance(raw, dict) and raw.get("wecom_file_errors")
@@ -333,6 +335,8 @@ class ConfiguredDocumentFilter(CustomFilter):
             return False
         if is_explicit_moyin_command(extract_user_text(event)):
             return False
+        if documents.wants_cli(event, instance.config, extract_user_text(event)):
+            return True
         raw = getattr(event.message_obj, "raw_message", None)
         return any(isinstance(item, File) for item in event.get_messages()) or bool(
             isinstance(raw, dict) and raw.get("wecom_file_errors")
