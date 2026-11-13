@@ -1018,6 +1018,7 @@ class Main(star.Star):
         Yields:
             A receipt for a file-only message, or an explicit parsing failure.
         """
+        logger.info("Moyin group document attachment handler entered")
         result = await self.group_documents.capture(event)
         question = extract_user_text(event)
         for component in event.get_messages():
