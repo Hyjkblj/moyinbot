@@ -3832,6 +3832,7 @@ button {
 }
 
 .flow-roster-dialog > header {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -3874,6 +3875,7 @@ button {
 }
 
 .flow-roster-import label {
+  position: relative;
   min-height: 36px;
   display: inline-flex;
   align-items: center;
@@ -3888,8 +3890,14 @@ button {
 }
 
 .flow-roster-import label input {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
+
+.flow-roster-import label:focus-within { outline: 2px solid #2773f6; outline-offset: 2px; }
 
 .flow-roster-import > div {
   min-width: 0;
@@ -3925,31 +3933,71 @@ button {
   color: #98a2b3;
 }
 
-.flow-roster-manual-entry {
-  display: grid;
-  grid-template-columns: auto minmax(150px, 1fr) minmax(120px, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 20px;
+.flow-roster-scroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+.flow-roster-class-picker {
+  padding: 16px 20px;
   border-bottom: 1px solid #e2e8f0;
-  background: #ffffff;
 }
 
-.flow-roster-manual-entry input,
-.flow-roster-manual-entry button {
-  min-height: 36px;
+.flow-roster-class-heading,
+.flow-roster-class-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.flow-roster-manual-entry input {
-  min-width: 0;
-  padding: 0 10px;
-  border: 1px solid #d7deea;
+.flow-roster-class-heading h3 { margin: 0; font-size: 16px; }
+.flow-roster-class-heading p { margin: 6px 0 0; color: #667085; font-size: 13px; line-height: 1.6; }
+.flow-roster-class-search { display: grid; gap: 6px; margin-top: 16px; font-size: 13px; }
+.flow-roster-class-search input {
+  width: min(320px, 100%);
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #cfd7e5;
   border-radius: 6px;
   font: inherit;
-  font-size: 13px;
 }
 
-.flow-roster-manual-entry button,
+.flow-roster-class-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  max-height: 200px;
+  min-width: 0;
+  margin: 12px 0;
+  padding: 8px 0;
+  overflow: auto;
+  border: 0;
+}
+
+.flow-roster-class-options legend { padding: 0; color: #475467; font-size: 13px; }
+.flow-roster-class-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #d7deea;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.flow-roster-class-options label:has(input:checked) { border-color: #8cb4f8; background: #f3f7ff; }
+.flow-roster-class-options input { flex-shrink: 0; width: 16px; height: 16px; accent-color: #2563eb; }
+.flow-roster-class-options span { overflow-wrap: anywhere; }
+.flow-roster-class-options small { margin-left: auto; flex-shrink: 0; color: #667085; }
+.flow-roster-class-options p { grid-column: 1 / -1; margin: 8px 0; color: #667085; font-size: 13px; }
+.flow-roster-class-actions > span { color: #667085; font-size: 12px; line-height: 1.6; }
+.flow-roster-class-picker .flow-roster-message { margin: 8px 0 12px; }
+
+.flow-roster-class-picker button,
 .flow-roster-close-review button {
   padding: 0 12px;
   border: 1px solid #d7deea;
@@ -3959,7 +4007,11 @@ button {
   font-weight: 700;
 }
 
-.flow-roster-manual-entry button:disabled,
+.flow-roster-class-picker button { min-height: 44px; }
+.flow-roster-class-picker .primary-action { border-color: #2773f6; background: #2773f6; color: #fff; }
+.flow-roster-class-picker :is(button, input):focus-visible { outline: 2px solid #2773f6; outline-offset: 2px; }
+
+.flow-roster-class-picker button:disabled,
 .flow-roster-close-review button:disabled {
   cursor: not-allowed;
   opacity: 0.58;
@@ -4080,6 +4132,8 @@ button {
   border: 1px solid #d8dee8;
 }
 
+.flow-roster-scroll .flow-roster-table-wrap { max-height: 420px; }
+
 .flow-roster-table {
   width: 100%;
   border-collapse: collapse;
@@ -4165,10 +4219,6 @@ button {
   }
 
   .flow-roster-import {
-    grid-template-columns: 1fr;
-  }
-
-  .flow-roster-manual-entry {
     grid-template-columns: 1fr;
   }
 

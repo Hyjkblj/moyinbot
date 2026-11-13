@@ -116,6 +116,8 @@ export type FlowRoster = {
   revokedCount: number;
 };
 
+export type FlowRosterClass = { className: string; studentCount: number };
+
 export type NodePackageStudentStatus =
   | "unsubmitted"
   | "reviewing"
@@ -404,6 +406,15 @@ export const workflowApi = {
   },
   getRoster(serverId: string) {
     return request<FlowRoster>(`/api/workflows/${encodeURIComponent(serverId)}/roster`);
+  },
+  getRosterClasses(serverId: string) {
+    return request<{ classes: FlowRosterClass[] }>(`/api/workflows/${encodeURIComponent(serverId)}/roster/classes`);
+  },
+  importRosterClasses(serverId: string, classNames: string[]) {
+    return request<FlowRoster & { summary: { added: number; restored: number; updated: number } }>(
+      `/api/workflows/${encodeURIComponent(serverId)}/roster/import-classes`,
+      { method: "POST", body: JSON.stringify({ classNames }) },
+    );
   },
   importRoster(
     serverId: string,

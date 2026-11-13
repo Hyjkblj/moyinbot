@@ -5,6 +5,7 @@ import {
   workflowApi,
   type FlowRoster,
   type FlowRosterEntry,
+  type FlowRosterClass,
 } from "./api";
 
 export function FlowRosterDialog({
@@ -26,11 +27,14 @@ export function FlowRosterDialog({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmingEntryId, setConfirmingEntryId] = useState<number | null>(null);
-  const [manualStudentNo, setManualStudentNo] = useState("");
-  const [manualName, setManualName] = useState("");
+  const [classes, setClasses] = useState<FlowRosterClass[]>([]);
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
+  const [classQuery, setClassQuery] = useState("");
+  const [classesLoading, setClassesLoading] = useState(true);
+  const [classError, setClassError] = useState("");
+  const [classReload, setClassReload] = useState(0);
   const [hasRosterChanges, setHasRosterChanges] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
-  const canAddManualEntry = Boolean(manualStudentNo.trim() && manualName.trim());
 
   useEffect(() => {
     let cancelled = false;
@@ -46,6 +50,23 @@ export function FlowRosterDialog({
       cancelled = true;
     };
   }, [flowId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setClassesLoading(true);
+    setClasses([]);
+    setSelectedClasses([]);
+    setClassError("");
+    workflowApi.getRosterClasses(flowId)
+      .then(value => { if (!cancelled) setClasses(value.classes); })
+      .catch((reason: Error) => { if (!cancelled) setClassError(reason.message); })
+      .finally(() => { if (!cancelled) setClassesLoading(false); });
+    return () => { cancelled = true; };
+  }, [flowId, classReload]);
+
+  const visibleClasses = useMemo(() => classes.filter(item =>
+    item.className.toLowerCase().includes(classQuery.trim().toLowerCase()),
+  ), [classes, classQuery]);
 
   const visibleEntries = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -127,36 +148,23 @@ export function FlowRosterDialog({
     }
   };
 
-  const addManualEntry = async () => {
-    const studentNo = manualStudentNo.trim();
-    const name = manualName.trim();
-    if (!studentNo || !name) return;
+  const addClassEntries = async () => {
+    if (busy || classesLoading || !selectedClasses.length) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const next = await workflowApi.importRoster(flowId, {
-        entries: [{ studentNo, name }],
-        sourceFileName: "手动录入",
-      });
+      const next = await workflowApi.importRosterClasses(flowId, selectedClasses);
       setRoster(next);
       setSelectedIds([]);
       setConfirmingBatch(false);
       onRosterChange(next);
       setHasRosterChanges(true);
-      setManualStudentNo("");
-      setManualName("");
-      setNotice(
-        next.summary.added
-          ? `已添加 ${name}（${studentNo}）`
-          : next.summary.restored
-            ? `已恢复 ${name}（${studentNo}）的流程访问权限`
-            : next.summary.updated
-              ? `已更新 ${studentNo} 的姓名为 ${name}`
-              : `${name}（${studentNo}）已在有效名单中`,
-      );
+      setSelectedClasses([]);
+      setNotice(`班级名单已添加：新增 ${next.summary.added}，更新 ${next.summary.updated}，恢复 ${next.summary.restored}；已有学生不会重复添加`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "添加学生失败");
+      setError(reason instanceof Error ? reason.message : "添加班级学生失败");
+      setClassReload(value => value + 1);
     } finally {
       setBusy(false);
     }
@@ -183,11 +191,11 @@ export function FlowRosterDialog({
 
   return (
     <div className="flow-roster-backdrop" onMouseDown={requestClose}>
-      <section className="flow-roster-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <section className="flow-roster-dialog" role="dialog" aria-modal="true" aria-labelledby="flow-roster-title" onMouseDown={(event) => event.stopPropagation()}>
         <header>
           <div>
             <p>流程访问控制</p>
-            <h2>学生名单</h2>
+            <h2 id="flow-roster-title">学生名单</h2>
           </div>
           <button
             aria-label="关闭学生名单"
@@ -198,167 +206,155 @@ export function FlowRosterDialog({
           </button>
         </header>
 
-        <div className="flow-roster-import">
-          <label>
+        <div className="flow-roster-scroll">
+          <section className="flow-roster-class-picker" aria-labelledby="flow-roster-classes-title" aria-busy={classesLoading}>
+            <div className="flow-roster-class-heading">
+              <div>
+                <h3 id="flow-roster-classes-title">按班级添加</h3>
+                <p>从系统班级中选择已注册且启用的学生，追加到当前流程名单。</p>
+              </div>
+              <button type="button" disabled={busy || classesLoading || confirmingClose}
+                onClick={() => setClassReload(value => value + 1)}>刷新班级</button>
+            </div>
+            <label className="flow-roster-class-search">查找班级
+              <input type="search" value={classQuery} placeholder="输入班级名称"
+                disabled={busy || confirmingClose} onChange={event => setClassQuery(event.target.value)} />
+            </label>
+            <fieldset className="flow-roster-class-options" disabled={busy || classesLoading || confirmingClose}>
+              <legend>选择班级（可多选）</legend>
+              {visibleClasses.map(item => (
+                <label key={item.className}>
+                  <input type="checkbox" checked={selectedClasses.includes(item.className)}
+                    disabled={selectedClasses.length >= 100 && !selectedClasses.includes(item.className)}
+                    onChange={() => setSelectedClasses(current => current.includes(item.className)
+                      ? current.filter(name => name !== item.className) : [...current, item.className])} />
+                  <span>{item.className}</span><small>{item.studentCount} 人</small>
+                </label>
+              ))}
+              {classesLoading ? <p role="status">正在读取有效班级…</p>
+                : !classError && !classes.length ? <p>暂无包含有效学生的班级，请确认班级名单已维护且学生已注册。</p>
+                  : !classError && !visibleClasses.length ? <p>没有匹配的班级</p> : null}
+            </fieldset>
+            {classError ? <p className="flow-roster-message error" role="alert">{classError}，请刷新班级后重试。</p> : null}
+            <div className="flow-roster-class-actions">
+              <span>已选 {selectedClasses.length} 个班级 · 每次最多 100 个班级、5000 人</span>
+              <button className="primary-action" type="button"
+                disabled={busy || classesLoading || confirmingClose || !selectedClasses.length}
+                onClick={() => void addClassEntries()}>{busy ? "正在处理…" : "添加所选班级学生"}</button>
+            </div>
+          </section>
+
+          <div className="flow-roster-import">
+            <label>
+              <input
+                accept=".xlsx,.csv"
+                disabled={busy || confirmingClose}
+                onChange={(event) => void selectFile(event.target.files?.[0] ?? null)}
+                type="file"
+              />
+              选择 Excel 名单
+            </label>
+            <div>
+              <strong>{fileName || "未选择文件"}</strong>
+              <small>自动识别姓名、学号；班级列不参与权限判断</small>
+            </div>
+            <button
+              className="primary-action"
+              disabled={
+                busy ||
+                confirmingClose ||
+                !parsed ||
+                parsed.entries.length === 0 ||
+                parsed.errors.length > 0
+              }
+              onClick={() => void importEntries()}
+            >
+              导入名单
+            </button>
+          </div>
+
+          {parsed ? (
+            <div className={`flow-roster-preview ${parsed.errors.length ? "has-error" : ""}`}>
+              <span>识别 {parsed.entries.length} 名学生</span>
+              <span>姓名列：{parsed.columns.姓名 || "未识别"}</span>
+              <span>学号列：{parsed.columns.学号 || "未识别"}</span>
+              {parsed.errors.slice(0, 6).map((message) => <em key={message}>{message}</em>)}
+              {parsed.errors.length > 6 ? <em>另有 {parsed.errors.length - 6} 项错误</em> : null}
+            </div>
+          ) : null}
+          {error ? <p className="flow-roster-message error" role="alert">{error}</p> : null}
+          {notice ? <p className="flow-roster-message" role="status">{notice}</p> : null}
+
+          <div className="flow-roster-toolbar">
+            <div>
+              <strong>{roster?.activeCount ?? 0}</strong><span>有效</span>
+              <span>已选 {selectedEntries.length} 人</span>
+              {confirmingBatch ? <span className="flow-roster-confirm"><button disabled={busy || confirmingClose} onClick={() => setConfirmingBatch(false)}>取消</button><button disabled={busy || confirmingClose || !selectedEntries.length} onClick={() => void revokeSelected()}>确认移除 {selectedEntries.length} 人</button></span> : <button className="flow-roster-bulk-remove" disabled={busy || confirmingClose || !selectedEntries.length} onClick={() => { setConfirmingEntryId(null); setConfirmingBatch(true); }}>批量移除</button>}
+            </div>
             <input
-              accept=".xlsx,.csv"
+              aria-label="搜索学生名单"
               disabled={busy || confirmingClose}
-              onChange={(event) => void selectFile(event.target.files?.[0] ?? null)}
-              type="file"
+              onChange={(event) => { setQuery(event.target.value); setSelectedIds([]); setConfirmingBatch(false); }}
+              placeholder="搜索姓名或学号"
+              value={query}
             />
-            选择 Excel 名单
-          </label>
-          <div>
-            <strong>{fileName || "未选择文件"}</strong>
-            <small>自动识别姓名、学号；班级列不参与权限判断</small>
           </div>
-          <button
-            className="primary-action"
-            disabled={
-              busy ||
-              confirmingClose ||
-              !parsed ||
-              parsed.entries.length === 0 ||
-              parsed.errors.length > 0
-            }
-            onClick={() => void importEntries()}
-          >
-            导入名单
-          </button>
+          <div className="flow-roster-table-wrap">
+            <table className="flow-roster-table">
+              <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || confirmingClose || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>学号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                {visibleEntries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="flow-roster-selection"><input type="checkbox" aria-label={`选择 ${entry.name}（${entry.studentNo}）`} checked={selectedIds.includes(entry.id)} disabled={busy || confirmingClose} onChange={() => toggleEntry(entry.id)} /></td>
+                    <td>{entry.studentNo}</td>
+                    <td>{entry.name}</td>
+                    <td><span className={`roster-status ${entry.status}`}>{entry.status === "active" ? "有效" : "已移除"}</span></td>
+                    <td>
+                      {entry.status === "active" ? (
+                        confirmingEntryId === entry.id ? (
+                          <span className="flow-roster-confirm">
+                            <button
+                              disabled={busy || confirmingClose}
+                              onClick={() => setConfirmingEntryId(null)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              disabled={busy || confirmingClose}
+                              onClick={() => void revokeEntry(entry)}
+                            >
+                              确认移除
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            disabled={busy || confirmingClose}
+                            onClick={() => { setConfirmingBatch(false); setConfirmingEntryId(entry.id); }}
+                          >
+                            移除
+                          </button>
+                        )
+                      ) : "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!roster ? <p>正在读取名单</p> : null}
+            {roster && visibleEntries.length === 0 ? <p>暂无匹配学生</p> : null}
+          </div>
         </div>
-
-        <form
-          className="flow-roster-manual-entry"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void addManualEntry();
-          }}
-        >
-          <strong>单个录入</strong>
-          <input
-            aria-label="学生学号"
-            disabled={busy || confirmingClose}
-            onChange={(event) => setManualStudentNo(event.target.value)}
-            placeholder="学号"
-            value={manualStudentNo}
-          />
-          <input
-            aria-label="学生姓名"
-            disabled={busy || confirmingClose}
-            onChange={(event) => setManualName(event.target.value)}
-            placeholder="姓名"
-            value={manualName}
-          />
-          <button
-            disabled={busy || confirmingClose || !canAddManualEntry}
-            type="submit"
-          >
-            添加学生
-          </button>
-        </form>
-
-        {parsed ? (
-          <div className={`flow-roster-preview ${parsed.errors.length ? "has-error" : ""}`}>
-            <span>识别 {parsed.entries.length} 名学生</span>
-            <span>姓名列：{parsed.columns.姓名 || "未识别"}</span>
-            <span>学号列：{parsed.columns.学号 || "未识别"}</span>
-            {parsed.errors.slice(0, 6).map((message) => <em key={message}>{message}</em>)}
-            {parsed.errors.length > 6 ? <em>另有 {parsed.errors.length - 6} 项错误</em> : null}
-          </div>
-        ) : null}
-        {error ? <p className="flow-roster-message error" role="alert">{error}</p> : null}
-        {notice ? <p className="flow-roster-message">{notice}</p> : null}
         {confirmingClose ? (
-          <section
-            aria-modal="true"
-            aria-label="关闭名单核对"
-            className="flow-roster-close-review"
-            role="alertdialog"
-          >
+          <section aria-modal="true" aria-label="关闭名单核对" className="flow-roster-close-review" role="alertdialog">
             <div className="flow-roster-close-review-card">
               <p><strong>名单变更已保存</strong><span>请确认是否完成核对。</span></p>
               <div className="flow-roster-close-review-actions">
-                <button
-                  disabled={busy}
-                  onClick={() => setConfirmingClose(false)}
-                  type="button"
-                >
-                  继续核对
-                </button>
-                <button
-                  className="primary-action"
-                  disabled={busy}
-                  onClick={() => {
-                    if (!busy) onClose();
-                  }}
-                  type="button"
-                >
-                  确认关闭
-                </button>
+                <button disabled={busy} onClick={() => setConfirmingClose(false)} type="button">继续核对</button>
+                <button className="primary-action" disabled={busy} onClick={() => { if (!busy) onClose(); }} type="button">确认关闭</button>
               </div>
             </div>
           </section>
         ) : null}
-
-        <div className="flow-roster-toolbar">
-          <div>
-            <strong>{roster?.activeCount ?? 0}</strong><span>有效</span>
-            <span>已选 {selectedEntries.length} 人</span>
-            {confirmingBatch ? <span className="flow-roster-confirm"><button disabled={busy || confirmingClose} onClick={() => setConfirmingBatch(false)}>取消</button><button disabled={busy || confirmingClose || !selectedEntries.length} onClick={() => void revokeSelected()}>确认移除 {selectedEntries.length} 人</button></span> : <button className="flow-roster-bulk-remove" disabled={busy || confirmingClose || !selectedEntries.length} onClick={() => { setConfirmingEntryId(null); setConfirmingBatch(true); }}>批量移除</button>}
-          </div>
-          <input
-            aria-label="搜索学生名单"
-            disabled={busy || confirmingClose}
-            onChange={(event) => { setQuery(event.target.value); setSelectedIds([]); setConfirmingBatch(false); }}
-            placeholder="搜索姓名或学号"
-            value={query}
-          />
-        </div>
-
-        <div className="flow-roster-table-wrap">
-          <table className="flow-roster-table">
-            <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || confirmingClose || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>学号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
-            <tbody>
-              {visibleEntries.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="flow-roster-selection"><input type="checkbox" aria-label={`选择 ${entry.name}（${entry.studentNo}）`} checked={selectedIds.includes(entry.id)} disabled={busy || confirmingClose} onChange={() => toggleEntry(entry.id)} /></td>
-                  <td>{entry.studentNo}</td>
-                  <td>{entry.name}</td>
-                  <td><span className={`roster-status ${entry.status}`}>{entry.status === "active" ? "有效" : "已移除"}</span></td>
-                  <td>
-                    {entry.status === "active" ? (
-                      confirmingEntryId === entry.id ? (
-                        <span className="flow-roster-confirm">
-                          <button
-                            disabled={busy || confirmingClose}
-                            onClick={() => setConfirmingEntryId(null)}
-                          >
-                            取消
-                          </button>
-                          <button
-                            disabled={busy || confirmingClose}
-                            onClick={() => void revokeEntry(entry)}
-                          >
-                            确认移除
-                          </button>
-                        </span>
-                      ) : (
-                        <button
-                          disabled={busy || confirmingClose}
-                          onClick={() => { setConfirmingBatch(false); setConfirmingEntryId(entry.id); }}
-                        >
-                          移除
-                        </button>
-                      )
-                    ) : "-"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!roster ? <p>正在读取名单</p> : null}
-          {roster && visibleEntries.length === 0 ? <p>暂无匹配学生</p> : null}
-        </div>
       </section>
     </div>
   );

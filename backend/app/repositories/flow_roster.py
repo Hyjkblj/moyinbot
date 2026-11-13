@@ -95,6 +95,38 @@ def list_roster(flow_id: str, teacher_id: int) -> dict[str, object]:
         return _roster_payload(connection, flow_id)
 
 
+_CLASS_STUDENTS = """
+    FROM registration_allowlist a
+    JOIN student_accounts s ON s.student_no = a.student_no AND s.name = a.name
+    WHERE s.status = 'active' AND s.account_kind = 'normal'
+      AND trim(a.class_name) <> ''
+"""
+
+
+def _roster_classes(connection: sqlite3.Connection) -> list[dict[str, object]]:
+    return [dict(row) for row in connection.execute(
+        "SELECT trim(a.class_name) AS className, count(DISTINCT s.id) AS studentCount "
+        + _CLASS_STUDENTS + " GROUP BY trim(a.class_name) ORDER BY className"
+    ).fetchall()]
+
+
+def list_roster_classes(flow_id: str, teacher_id: int) -> dict[str, object]:
+    with get_connection() as connection:
+        _ensure_owned_flow(connection, flow_id, teacher_id)
+        return {"classes": _roster_classes(connection)}
+
+
+def import_class_roster(
+    flow_id: str, teacher_id: int, class_names: list[str]
+) -> dict[str, object]:
+    if not 1 <= len(class_names) <= 100:
+        raise RosterValidationError("每次请选择 1–100 个班级")
+    classes = sorted({name.strip() for name in class_names})
+    if any(not name or len(name) > 128 for name in classes):
+        raise RosterValidationError("班级名称不能为空且不能超过 128 个字符")
+    return _import_roster(flow_id, teacher_id, [], "系统班级选择", class_names=classes)
+
+
 def _normalize_entries(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
     by_student_no: dict[str, str] = {}
     for entry in entries:
@@ -118,7 +150,17 @@ def import_roster(
     entries: list[dict[str, Any]],
     source_file_name: str,
 ) -> dict[str, object]:
-    normalized = _normalize_entries(entries)
+    return _import_roster(flow_id, teacher_id, entries, source_file_name)
+
+
+def _import_roster(
+    flow_id: str,
+    teacher_id: int,
+    entries: list[dict[str, Any]],
+    source_file_name: str,
+    *,
+    class_names: list[str] | None = None,
+) -> dict[str, object]:
     now = utc_now_iso()
     summary = {"added": 0, "restored": 0, "updated": 0}
     changes = []
@@ -126,6 +168,20 @@ def import_roster(
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _ensure_owned_flow(connection, flow_id, teacher_id)
+        if class_names is not None:
+            available = {item["className"] for item in _roster_classes(connection)}
+            if not set(class_names).issubset(available):
+                raise RosterValidationError("所选班级已无有效学生，请刷新班级列表后重新选择")
+            placeholders = ",".join("?" for _ in class_names)
+            rows = connection.execute(
+                "SELECT DISTINCT s.student_no AS studentNo, s.name " + _CLASS_STUDENTS
+                + f" AND trim(a.class_name) IN ({placeholders}) ORDER BY studentNo LIMIT 5001",
+                class_names,
+            ).fetchall()
+            if len(rows) > 5000:
+                raise RosterValidationError("每次最多添加 5000 名学生，请减少所选班级")
+            entries = [dict(row) for row in rows]
+        normalized = _normalize_entries(entries)
         for entry in normalized:
             existing = connection.execute(
                 """
@@ -178,7 +234,8 @@ def import_roster(
                 str(teacher_id),
                 flow_id,
                 json.dumps(
-                    {**summary, "sourceFileName": source_file_name.strip()},
+                    {**summary, "sourceFileName": source_file_name.strip(),
+                     **({"sourceClasses": class_names} if class_names is not None else {})},
                     ensure_ascii=False,
                     sort_keys=True,
                 ),
