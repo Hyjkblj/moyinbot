@@ -58,6 +58,7 @@ def plugin(monkeypatch, tmp_path):
     )
     instance.state = main.StudentStateStore(tmp_path / "student_state.json")
     instance.notification_worker = SimpleNamespace(_task=None)
+    instance.sequence_archive = SimpleNamespace(start=Mock())
     instance.wecom_cli_sender = None
     return instance
 

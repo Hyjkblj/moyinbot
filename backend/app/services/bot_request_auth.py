@@ -4,13 +4,11 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import time
 
 from fastapi import HTTPException, Request
 
 from app.core.config import settings
-from app.core.database import get_connection
 
 
 def create_bot_signature(
@@ -190,10 +188,25 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
     skew = settings.bot_request_clock_skew_seconds
     if abs(now - int(timestamp)) > skew:
         raise HTTPException(status_code=401, detail="Bot 请求已过期，请检查服务器时间")
-    body = await request.body()
     limit = 1_048_576 if request.url.path == "/api/bot/student/sequence-events" else settings.bot_request_max_bytes
-    if len(body) > limit:
-        raise HTTPException(status_code=413, detail="Bot 请求内容过大")
+    if request.url.path == "/api/bot/documents/parse":
+        # This raw-body endpoint has no FastAPI body model that preloads bytes.
+        # Bound both declared and streamed length before buffering an upload.
+        limit = 50 * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared is not None and (not declared.isdecimal() or int(declared) > limit):
+            raise HTTPException(status_code=413, detail="Bot 请求内容过大")
+        buffered = bytearray()
+        async for chunk in request.stream():
+            if len(buffered) + len(chunk) > limit:
+                raise HTTPException(status_code=413, detail="Bot 请求内容过大")
+            buffered.extend(chunk)
+        body = bytes(buffered)
+        request._body = body
+    else:
+        body = await request.body()
+        if len(body) > limit:
+            raise HTTPException(status_code=413, detail="Bot 请求内容过大")
     try:
         raw_path = request.scope.get("raw_path") or request.url.path.encode("ascii")
         target = raw_path.decode("ascii")

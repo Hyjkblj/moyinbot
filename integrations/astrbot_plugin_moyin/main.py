@@ -16,6 +16,7 @@ from astrbot.api import AstrBotConfig, logger, star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.platform import MessageType
 from astrbot.core.agent.message import TextPart
+from astrbot.core.message.components import File
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.star_tools import StarTools
@@ -25,6 +26,7 @@ from .automatic_companion import AutomaticCompanion
 from .client import MoyinApiError, MoyinClient, SenderContext
 from .companion_reflection import DIMENSIONS, SYSTEM_PROMPT
 from .dialogue_state import DialogueStateStore, binding_version
+from .group_documents import GroupDocuments
 from .intent_router import (
     MODEL_INTENTS,
     IntentDecision,
@@ -33,6 +35,7 @@ from .intent_router import (
 )
 from .nl_entry import (
     ConfiguredArchiveFilter,
+    ConfiguredDocumentFilter,
     ConfiguredEntryFilter,
     ConfiguredPublicFilter,
     configure,
@@ -62,6 +65,7 @@ class Main(star.Star):
         super().__init__(context)
         self.config = config
         self.client = MoyinClient(config)
+        self.group_documents = GroupDocuments(self.client)
         self._init_routing()
         configure(self)
         data_dir = StarTools.get_data_dir("astrbot_plugin_moyin")
@@ -573,6 +577,18 @@ class Main(star.Star):
         """Inject bound student memory, expression mode and current Moyin facts."""
         if event.get_platform_name() not in {self.client.platform, "cron"}:
             return
+        if not event.is_private_chat():
+            documents = getattr(self, "group_documents", None)
+            if documents is not None and documents.matches(event, self.config):
+                context = documents.context(event)
+                if context:
+                    req.extra_user_content_parts.append(TextPart(text=context).mark_as_temp())
+                result = getattr(event, "_moyin_document_result", {})
+                if result.get("errors"):
+                    req.extra_user_content_parts.append(TextPart(
+                        text="本轮部分附件未能解析，不能声称已经读取：" + "；".join(result["errors"])
+                    ).mark_as_temp())
+            return
         message = extract_user_text(event).strip()
         if message.startswith(("/moyin", "moyin ")):
             return
@@ -992,6 +1008,42 @@ class Main(star.Star):
             event.stop_event()
             yield event.plain_result(str(exc).replace("Moyin", "墨印"))
 
+    @filter.custom_filter(ConfiguredDocumentFilter, priority=10)
+    async def moyin_group_document(self, event: AstrMessageEvent):
+        """Parse public attachments without resolving student bindings.
+
+        Args:
+            event: A file event admitted by the configured group filter.
+
+        Yields:
+            A receipt for a file-only message, or an explicit parsing failure.
+        """
+        result = await self.group_documents.capture(event)
+        question = extract_user_text(event)
+        for component in event.get_messages():
+            if isinstance(component, File):
+                question = question.replace(f"[文件: {component.name}]", "")
+        raw = getattr(event.message_obj, "raw_message", None)
+        if isinstance(raw, dict) and raw.get("wecom_file_errors"):
+            marker = "[文件接收失败: " + ", ".join(raw["wecom_file_errors"]) + "]"
+            question = question.replace(marker, "")
+        # The adapter already tracks file cleanup independently of the chain.
+        # Only our bounded parsed text may reach the model, not the default
+        # agent's local paths or a second unrestricted file-extract provider.
+        event.message_obj.message = [item for item in event.get_messages() if not isinstance(item, File)]
+        question = question.strip()
+        if getattr(event, "is_at_or_wake_command", False) and question and result["parsed"]:
+            # A simultaneous question continues to the normal model pipeline;
+            # the request hook adds this group's document context there.
+            return
+        event.stop_event()
+        lines = []
+        if result["parsed"]:
+            lines.append("已读取附件：" + "、".join(result["parsed"]) + "。15 分钟内可 @墨印 询问文件内容。")
+        if result["errors"]:
+            lines.append("附件解析未完成：" + "；".join(result["errors"]))
+        yield event.plain_result("\n".join(lines) or "未取得可解析附件，请重新发送 DOCX 或文本 PDF。")
+
     @filter.custom_filter(ConfiguredPublicFilter, priority=-5)
     async def moyin_public_help(self, event: AstrMessageEvent):
         """Answer public FAQs without querying any student's identity or data."""
@@ -1357,6 +1409,8 @@ class Main(star.Star):
         await self.sequence_observer.close()
         await self.sequence_archive.close()
         await self.client.close()
+        if hasattr(self, "group_documents"):
+            self.group_documents.groups.clear()
         if hasattr(self, "dialogue"):
             self.dialogue.clear_all()
         configure(None)

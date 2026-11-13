@@ -312,13 +312,37 @@ class ConfiguredPublicFilter(CustomFilter):
         platform, adapter_id = _target(instance, cfg)
         if event.get_platform_name() != platform or (adapter_id and event.get_platform_id() != adapter_id):
             return False
+        documents = getattr(instance, "group_documents", None)
+        if documents is not None and documents.matches(event, instance.config):
+            raw = getattr(event.message_obj, "raw_message", None)
+            if any(isinstance(item, File) for item in event.get_messages()) or (
+                isinstance(raw, dict) and raw.get("wecom_file_errors")
+            ):
+                return False
         text = extract_user_text(event)
         return bool(re.search(r"(?:墨印|魔印|moyin).{0,16}(?:是什么|怎么|如何|能做什么|帮助|指令)|你记得我什么", text, re.I))
+
+
+class ConfiguredDocumentFilter(CustomFilter):
+    """Admit group files without opening any private student command route."""
+
+    def filter(self, event: Any, cfg: Any) -> bool:
+        instance = _configured_instance
+        documents = getattr(instance, "group_documents", None)
+        if documents is None or not documents.matches(event, instance.config):
+            return False
+        if is_explicit_moyin_command(extract_user_text(event)):
+            return False
+        raw = getattr(event.message_obj, "raw_message", None)
+        return any(isinstance(item, File) for item in event.get_messages()) or bool(
+            isinstance(raw, dict) and raw.get("wecom_file_errors")
+        )
 
 
 __all__ = [
     "configure",
     "ConfiguredEntryFilter",
+    "ConfiguredDocumentFilter",
     "configured_entry_filter",
     "extract_user_text",
     "extract_file_context",

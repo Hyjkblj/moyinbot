@@ -4,6 +4,7 @@ from app.api.routes import (
     ai,
     auth,
     bot,
+    bot_documents,
     database_admin,
     export_jobs,
     flow_imports,
@@ -59,3 +60,4 @@ api_router.include_router(model_connections.router, prefix="/workflow-admin/mode
 
 api_router.include_router(manual_reviews.router, prefix="/workflow-admin", tags=["manual-reviews"])
 api_router.include_router(bot.router, prefix="/bot", tags=["bot-integration"])
+api_router.include_router(bot_documents.router, prefix="/bot", tags=["bot-integration"])

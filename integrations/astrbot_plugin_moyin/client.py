@@ -65,6 +65,25 @@ class MoyinClient:
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def parse_document(self, sender: SenderContext, filename: str, data: bytes) -> Any:
+        """Send bounded document bytes to the existing Moyin parser.
+
+        Args:
+            sender: Actual sender on the configured WeCom adapter.
+            filename: Attachment display name, never a local path.
+            data: Decrypted file bytes obtained by the adapter.
+
+        Returns:
+            Extracted evidence blocks and the original byte digest.
+        """
+        if not data or len(data) > 50 * 1024 * 1024:
+            raise MoyinApiError("文档不能为空且不能超过 50 MB")
+        return await self._request(
+            "POST", "/api/bot/documents/parse", sender,
+            params={"filename": filename}, content=data,
+            headers={"Content-Type": "application/octet-stream"}, timeout=60,
+        )
+
     async def _request(
         self,
         method: str,

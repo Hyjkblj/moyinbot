@@ -191,6 +191,16 @@
     "minimum": 0,
     "maximum": 100
   },
+  "group_document_enabled": {
+    "description": "解析当前企微适配器收到的群 DOCX/文本 PDF；正文仅在本群内存保留 15 分钟，不创建或发布 OA",
+    "type": "bool",
+    "default": true
+  },
+  "group_document_group_ids": {
+    "description": "允许解析文件的企业微信群 ID；空列表允许配置适配器实际收到的群文件",
+    "type": "list",
+    "default": []
+  },
   "psychology_knowledge_enabled": {
     "description": "启用经审核的心理知识检索（原生 AstrBot 知识库）",
     "type": "bool",
