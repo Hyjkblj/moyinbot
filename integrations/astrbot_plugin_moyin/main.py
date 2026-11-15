@@ -27,6 +27,7 @@ from .client import MoyinApiError, MoyinClient, SenderContext
 from .companion_reflection import DIMENSIONS, SYSTEM_PROMPT
 from .dialogue_state import DialogueStateStore, binding_version
 from .group_documents import GroupDocuments
+from .group_drafts import handle_group_draft
 from .intent_router import (
     MODEL_INTENTS,
     IntentDecision,
@@ -37,6 +38,7 @@ from .nl_entry import (
     ConfiguredArchiveFilter,
     ConfiguredDocumentFilter,
     ConfiguredEntryFilter,
+    ConfiguredGroupDraftFilter,
     ConfiguredPublicFilter,
     configure,
     extract_file_context,
@@ -1019,6 +1021,11 @@ class Main(star.Star):
             event.stop_event()
             yield event.plain_result(str(exc).replace("Moyin", "墨印"))
 
+    @filter.custom_filter(ConfiguredGroupDraftFilter, priority=20)
+    async def moyin_group_draft(self, event: AstrMessageEvent):
+        async for result in handle_group_draft(self, event, extract_user_text(event).strip()):
+            yield result
+
     @filter.custom_filter(ConfiguredDocumentFilter, priority=10)
     async def moyin_group_document(self, event: AstrMessageEvent):
         """Parse public attachments without resolving student bindings.
@@ -1030,6 +1037,8 @@ class Main(star.Star):
             A receipt for a file-only message, or an explicit parsing failure.
         """
         logger.info("Moyin group document attachment handler entered")
+        if event.is_stopped():
+            return
         raw = getattr(event.message_obj, "raw_message", None)
         if any(isinstance(item, File) for item in event.get_messages()) or (
                 isinstance(raw, dict) and raw.get("wecom_file_errors")):

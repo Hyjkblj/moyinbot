@@ -161,90 +161,105 @@ def _import_roster(
     *,
     class_names: list[str] | None = None,
 ) -> dict[str, object]:
-    now = utc_now_iso()
-    summary = {"added": 0, "restored": 0, "updated": 0}
-    changes = []
     operation_id = uuid.uuid4().hex
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        _ensure_owned_flow(connection, flow_id, teacher_id)
-        if class_names is not None:
-            available = {item["className"] for item in _roster_classes(connection)}
-            if not set(class_names).issubset(available):
-                raise RosterValidationError("所选班级已无有效学生，请刷新班级列表后重新选择")
-            placeholders = ",".join("?" for _ in class_names)
-            rows = connection.execute(
-                "SELECT DISTINCT s.student_no AS studentNo, s.name " + _CLASS_STUDENTS
-                + f" AND trim(a.class_name) IN ({placeholders}) ORDER BY studentNo LIMIT 5001",
-                class_names,
-            ).fetchall()
-            if len(rows) > 5000:
-                raise RosterValidationError("每次最多添加 5000 名学生，请减少所选班级")
-            entries = [dict(row) for row in rows]
-        normalized = _normalize_entries(entries)
-        for entry in normalized:
-            existing = connection.execute(
-                """
-                SELECT * FROM flow_roster_entries
-                WHERE flow_id = ? AND student_no = ?
-                """,
-                (flow_id, entry["studentNo"]),
-            ).fetchone()
-            if existing is None:
-                connection.execute(
-                    """
-                    INSERT INTO flow_roster_entries
-                        (flow_id, student_no, name, status, created_at, updated_at, updated_by)
-                    VALUES (?, ?, ?, 'active', ?, ?, ?)
-                    """,
-                    (
-                        flow_id,
-                        entry["studentNo"],
-                        entry["name"],
-                        now,
-                        now,
-                        str(teacher_id),
-                    ),
-                )
-                summary["added"] += 1
-                after = connection.execute("SELECT * FROM flow_roster_entries WHERE flow_id=? AND student_no=?", (flow_id, entry["studentNo"])).fetchone()
-                changes.append({"before": None, "after": dict(after)})
-                continue
-            if existing["status"] == "revoked":
-                summary["restored"] += 1
-            elif existing["name"] != entry["name"]:
-                summary["updated"] += 1
+        result, changes = import_roster_transaction(
+            connection, flow_id, teacher_id, entries, source_file_name, class_names=class_names,
+        )
+    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
+    return result
+
+
+def import_roster_transaction(
+    connection: sqlite3.Connection, flow_id: str, teacher_id: int,
+    entries: list[dict[str, Any]], source_file_name: str,
+    *, class_names: list[str] | None = None,
+) -> tuple[dict[str, object], list[dict[str, Any]]]:
+    """Use existing roster rules inside a caller-owned SQL transaction.
+
+    Callers capture the returned changes only after their transaction commits.
+    """
+    now = utc_now_iso()
+    summary = {"added": 0, "restored": 0, "updated": 0}
+    changes = []
+    _ensure_owned_flow(connection, flow_id, teacher_id)
+    if class_names is not None:
+        available = {item["className"] for item in _roster_classes(connection)}
+        if not set(class_names).issubset(available):
+            raise RosterValidationError("所选班级已无有效学生，请刷新班级列表后重新选择")
+        placeholders = ",".join("?" for _ in class_names)
+        rows = connection.execute(
+            "SELECT DISTINCT s.student_no AS studentNo, s.name " + _CLASS_STUDENTS
+            + f" AND trim(a.class_name) IN ({placeholders}) ORDER BY studentNo LIMIT 5001",
+            class_names,
+        ).fetchall()
+        if len(rows) > 5000:
+            raise RosterValidationError("每次最多添加 5000 名学生，请减少所选班级")
+        entries = [dict(row) for row in rows]
+    normalized = _normalize_entries(entries)
+    for entry in normalized:
+        existing = connection.execute(
+            """
+            SELECT * FROM flow_roster_entries
+            WHERE flow_id = ? AND student_no = ?
+            """,
+            (flow_id, entry["studentNo"]),
+        ).fetchone()
+        if existing is None:
             connection.execute(
                 """
-                UPDATE flow_roster_entries
-                SET name = ?, status = 'active', updated_at = ?, updated_by = ?
-                WHERE id = ?
+                INSERT INTO flow_roster_entries
+                    (flow_id, student_no, name, status, created_at, updated_at, updated_by)
+                VALUES (?, ?, ?, 'active', ?, ?, ?)
                 """,
-                (entry["name"], now, str(teacher_id), existing["id"]),
+                (
+                    flow_id,
+                    entry["studentNo"],
+                    entry["name"],
+                    now,
+                    now,
+                    str(teacher_id),
+                ),
             )
-            after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (existing["id"],)).fetchone()
-            changes.append({"before": dict(existing), "after": dict(after)})
+            summary["added"] += 1
+            after = connection.execute("SELECT * FROM flow_roster_entries WHERE flow_id=? AND student_no=?", (flow_id, entry["studentNo"])).fetchone()
+            changes.append({"before": None, "after": dict(after)})
+            continue
+        if existing["status"] == "revoked":
+            summary["restored"] += 1
+        elif existing["name"] != entry["name"]:
+            summary["updated"] += 1
         connection.execute(
             """
-            INSERT INTO audit_logs
-                (actor_id, action, entity_type, entity_id, after_data, created_at)
-            VALUES (?, 'roster_import', 'flow_roster', ?, ?, ?)
+            UPDATE flow_roster_entries
+            SET name = ?, status = 'active', updated_at = ?, updated_by = ?
+            WHERE id = ?
             """,
-            (
-                str(teacher_id),
-                flow_id,
-                json.dumps(
-                    {**summary, "sourceFileName": source_file_name.strip(),
-                     **({"sourceClasses": class_names} if class_names is not None else {})},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                ),
-                now,
-            ),
+            (entry["name"], now, str(teacher_id), existing["id"]),
         )
-        result = _roster_payload(connection, flow_id)
-    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
-    return {**result, "summary": summary}
+        after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (existing["id"],)).fetchone()
+        changes.append({"before": dict(existing), "after": dict(after)})
+    connection.execute(
+        """
+        INSERT INTO audit_logs
+            (actor_id, action, entity_type, entity_id, after_data, created_at)
+        VALUES (?, 'roster_import', 'flow_roster', ?, ?, ?)
+        """,
+        (
+            str(teacher_id),
+            flow_id,
+            json.dumps(
+                {**summary, "sourceFileName": source_file_name.strip(),
+                 **({"sourceClasses": class_names} if class_names is not None else {})},
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            now,
+        ),
+    )
+    result = _roster_payload(connection, flow_id)
+    return {**result, "summary": summary}, changes
 
 
 def revoke_roster_entry(flow_id: str, entry_id: int, teacher_id: int) -> dict[str, object]:

@@ -2,7 +2,7 @@ name: astrbot_plugin_moyin
 display_name: 墨印教务助手
 author: layerism
 desc: 通过个人微信、QQ 官方机器人或企业微信智能机器人查询墨印流程，支持自然语言命令、上下文追问和企微群文档解析；正式填写在网页完成。
-version: 0.15.1
+version: 0.16.0
 support_platforms:
   - weixin_oc
   - qq_official

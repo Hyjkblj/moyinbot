@@ -114,6 +114,8 @@ python sequence_queue_cleanup.py --queue D:\AstrBotData\plugin_data\astrbot_plug
 
 ## 验证
 
+0.16.0 新增已授权企微群的固定流程草稿创建：原文阅读/下载 → 学生文件上传。经办教师先配置精确群发送者及班级授权，随后在原群上传 DOCX/文本 PDF 并单独 @请求创建；后台保存真实未发布草稿并返回 `/academic-flow/<id>`。同一平台回调幂等，可按任务编号查询。完整范围、授权与验收见 [群文档草稿说明](../../docs/group-document-draft-usage-2026-11-15.md)。原有学生私聊提交仍在网页完成，普通群文档问答不自动创建或发布流程。
+
 本地必须先建立隔离 Conda 环境，详见 [PRD](../../docs/astrbot-moyin-wecom-prd.md)。HTTP 客户端离线测试：
 
 ```powershell

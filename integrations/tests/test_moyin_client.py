@@ -174,3 +174,35 @@ def test_wecom_ai_configuration_uses_channel_id_without_corp_id():
     client = MoyinClient(WECOM_CONFIG)
     assert client.channel_id == "test-channel"
     asyncio.run(client.close())
+
+
+def test_group_draft_upload_signs_exact_full_bytes_and_unicode_request_fields():
+    async def scenario():
+        client = MoyinClient(WECOM_CONFIG)
+        await client.close()
+        data = b"PK-full-original" * 6000
+
+        def handle(request):
+            assert request.content == data and len(request.content) > 65_536
+            assert request.url.params["class_name"] == "24软件3班"
+            assert request.url.params["filename"] == "年鉴表填写注意事项.docx"
+            assert request.headers["content-type"] == "application/octet-stream"
+            canonical = json.dumps([
+                "moyin-bot-v1", "POST", request.url.raw_path.decode("ascii"),
+                hashlib.sha256(data).hexdigest(), "test-channel", "test-user", "wecom_ai_bot",
+                request.headers["X-Moyin-Bot-Timestamp"], request.headers["X-Moyin-Bot-Nonce"],
+            ], ensure_ascii=True, separators=(",", ":")).encode()
+            expected = hmac.new(CONFIG["bot_api_key"].encode(), canonical, hashlib.sha256).hexdigest()
+            assert hmac.compare_digest(expected, request.headers["X-Moyin-Bot-Signature"])
+            return httpx.Response(202, json={"id": "task", "status": "queued"})
+        client._client = httpx.AsyncClient(base_url=CONFIG["moyin_base_url"], transport=httpx.MockTransport(handle))
+        try:
+            result = await client.create_group_draft(
+                SENDER, adapter="adapter", group="group", message_id="platform-message",
+                filename="年鉴表填写注意事项.docx", class_name="24软件3班",
+                instruction="先读通知，再收本人文件", data=data,
+            )
+            assert result["status"] == "queued"
+        finally:
+            await client.close()
+    asyncio.run(scenario())

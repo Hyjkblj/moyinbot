@@ -82,6 +82,22 @@ class ObjectStorage:
         _ensure_success(response, "上传")
         return UploadedObject(etag=str(getattr(response, "etag", "")).strip('"'))
 
+    def put_object_if_absent(self, key: str, fileobj: BinaryIO, content_type: str) -> UploadedObject | None:
+        """Create a durable source once; an existing key must be verified by callers."""
+        try:
+            response = self._bucket.put_object(key, fileobj, headers={
+                "Content-Type": content_type or "application/octet-stream",
+                "x-oss-forbid-overwrite": "true",
+            })
+        except Exception as exc:
+            if getattr(exc, "status", None) == 409 and getattr(exc, "code", None) == "FileAlreadyExists":
+                return None
+            raise ObjectStorageError("OSS 上传失败") from exc
+        if int(getattr(response, "status", 200)) == 409:
+            return None
+        _ensure_success(response, "上传")
+        return UploadedObject(etag=str(getattr(response, "etag", "")).strip('"'))
+
     def copy_object(self, source_key: str, target_key: str) -> UploadedObject:
         try:
             response = self._bucket.copy_object(

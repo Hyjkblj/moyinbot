@@ -189,7 +189,7 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
     if abs(now - int(timestamp)) > skew:
         raise HTTPException(status_code=401, detail="Bot 请求已过期，请检查服务器时间")
     limit = 1_048_576 if request.url.path == "/api/bot/student/sequence-events" else settings.bot_request_max_bytes
-    if request.url.path == "/api/bot/documents/parse":
+    if request.url.path in {"/api/bot/documents/parse", "/api/bot/group-flow-tasks"}:
         # This raw-body endpoint has no FastAPI body model that preloads bytes.
         # Bound both declared and streamed length before buffering an upload.
         limit = 50 * 1024 * 1024

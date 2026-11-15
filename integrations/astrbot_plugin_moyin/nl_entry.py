@@ -343,10 +343,24 @@ class ConfiguredDocumentFilter(CustomFilter):
         )
 
 
+class ConfiguredGroupDraftFilter(CustomFilter):
+    """Keep explicit group mutations separate from document Q&A and private identity."""
+
+    def filter(self, event: Any, cfg: Any) -> bool:
+        from .group_drafts import is_draft_request
+
+        instance = _configured_instance
+        documents = getattr(instance, "group_documents", None)
+        return bool(documents is not None and documents.matches(event, instance.config)
+                    and getattr(event, "is_at_or_wake_command", False)
+                    and is_draft_request(extract_user_text(event)))
+
+
 __all__ = [
     "configure",
     "ConfiguredEntryFilter",
     "ConfiguredDocumentFilter",
+    "ConfiguredGroupDraftFilter",
     "configured_entry_filter",
     "extract_user_text",
     "extract_file_context",

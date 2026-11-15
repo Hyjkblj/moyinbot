@@ -40,6 +40,7 @@ MODULES = frozenset({
     "app.repositories.student_reflection", "app.repositories.cognitive_sequence",
     "app.repositories.sequence_sources",
     "app.repositories.student_assessment",
+    "app.repositories.group_flow_tasks",
 })
 _active: contextvars.ContextVar[Any] = contextvars.ContextVar("json_transaction", default=None)
 _start_lock = threading.Lock()

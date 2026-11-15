@@ -65,6 +65,26 @@ class MoyinClient:
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def check_group_draft(self, sender: SenderContext, adapter: str, group: str, class_name: str) -> Any:
+        return await self._request("POST", "/api/bot/group-flow-tasks/check", sender,
+                                   json={"adapterId": adapter, "groupId": group, "className": class_name})
+
+    async def create_group_draft(self, sender: SenderContext, *, adapter: str, group: str,
+                                 message_id: str, filename: str, class_name: str,
+                                 instruction: str, data: bytes) -> Any:
+        if not data or len(data) > 50 * 1024 * 1024:
+            raise MoyinApiError("文档不能为空且不能超过 50 MB")
+        return await self._request(
+            "POST", "/api/bot/group-flow-tasks", sender,
+            params={"adapter_id": adapter, "group_id": group, "message_id": message_id,
+                    "filename": filename, "class_name": class_name, "instruction": instruction},
+            content=data, headers={"Content-Type": "application/octet-stream"}, timeout=60,
+        )
+
+    async def group_draft_status(self, sender: SenderContext, task_id: str, adapter: str, group: str) -> Any:
+        return await self._request("GET", "/api/bot/group-flow-tasks/" + task_id, sender,
+                                   params={"adapter_id": adapter, "group_id": group})
+
     async def parse_document(self, sender: SenderContext, filename: str, data: bytes) -> Any:
         """Send bounded document bytes to the existing Moyin parser.
 

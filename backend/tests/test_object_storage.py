@@ -84,3 +84,19 @@ def test_copy_object_wraps_sdk_errors():
 
     with pytest.raises(ObjectStorageError, match="OSS 复制失败"):
         storage.copy_object("source", "target")
+
+
+def test_put_if_absent_forbids_overwrite_and_only_accepts_known_conflict():
+    bucket = FakeBucket()
+    storage = ObjectStorage.from_bucket(bucket, prefix="coze/files", expires=600)
+    assert storage.put_object_if_absent("source", io.BytesIO(b"abc"), "text/plain").etag == "etag-1"
+    assert bucket.put_calls[-1][2]["x-oss-forbid-overwrite"] == "true"
+
+    class Conflict(Exception):
+        status, code = 409, "FileAlreadyExists"
+
+    bucket.put_object = lambda *_args, **_kwargs: (_ for _ in ()).throw(Conflict())
+    assert storage.put_object_if_absent("source", io.BytesIO(b"abc"), "text/plain") is None
+    Conflict.code = "DifferentConflict"
+    with pytest.raises(ObjectStorageError):
+        storage.put_object_if_absent("source", io.BytesIO(b"abc"), "text/plain")
