@@ -13,6 +13,7 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.star.star_tools import StarTools
 
 from .client import MoyinApiError, MoyinClient
+from .notification_errors import NotificationDeliveryError
 
 logger = logging.getLogger("astrbot.plugin.moyin.notifications")
 
@@ -29,20 +30,29 @@ def _text_value(payload: dict[str, Any], *keys: str) -> str:
     return ""
 
 
-def render_notification(event: dict[str, Any]) -> str:
-    """Render a bounded, fact-based message without asking the LLM to invent facts."""
+def render_notification(
+    event: dict[str, Any], filling_preview: dict[str, Any] | None = None,
+) -> str:
+    """Render a bounded notification and its validated personal suggestions.
+
+    Args:
+        event: Claimed Outbox event containing the original reminder facts.
+        filling_preview: Optional preview from this event's validated response.
+
+    Returns:
+        Fixed-template text retaining the complete deadline and entry link.
+
+    Raises:
+        NotificationDeliveryError: If required navigation cannot fit safely.
+    """
     payload = event.get("payload")
     payload = payload if isinstance(payload, dict) else {}
     supplied = _text_value(payload, "message", "text", "body")
-    if supplied:
-        return supplied[:4000]
-
     event_type = str(event.get("eventType") or event.get("event_type") or "").strip()
     name = _text_value(payload, "flowName", "nodeName", "name") or "Moyin 作业"
     deadline = _text_value(payload, "deadlineAt", "deadline", "effectiveDeadline")
     link = _text_value(payload, "url", "h5Url", "loginUrl")
-    suffix = f"\n截止时间：{deadline}" if deadline else ""
-    link_suffix = f"\n打开入口：{link}" if link else ""
+    open_command = _text_value(payload, "openCommand")
     window = _text_value(payload, "window")
     reminder_suffix = {
         "1h": "还剩约 1 小时",
@@ -51,16 +61,91 @@ def render_notification(event: dict[str, Any]) -> str:
     # Keep names aligned with the durable event types emitted by Moyin. The
     # aliases are retained for older queued events and plugin compatibility.
     templates = {
-        "published": f"有新的作业：{name}。请打开 Moyin 查看并完成。{suffix}{link_suffix}",
-        "deadline_reminder": f"提醒：{name}{reminder_suffix}，请尽快打开 Moyin 完成。{suffix}{link_suffix}",
-        "deadline_overdue": f"我有点着急了：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}",
-        "deadline": f"提醒：{name} 还没有完成。{suffix}{link_suffix}",
-        "due_soon": f"提醒：{name} 即将截止，请尽快打开 Moyin 完成。{suffix}{link_suffix}",
-        "overdue": f"提醒：{name} 已超过截止时间，请打开 Moyin 查看处理方式。{suffix}{link_suffix}",
-        "review_rejected": f"{name} 的审核已退回，请打开 Moyin 查看原因并按要求修改。{link_suffix}",
-        "review_approved": f"{name} 已审核通过。{link_suffix}",
+        "published": f"有新的作业：{name}。请打开 Moyin 查看并完成。",
+        "deadline_reminder": f"提醒：{name}{reminder_suffix}，请尽快打开 Moyin 完成。",
+        "deadline_overdue": f"我有点着急了：{name} 已超过截止时间，请打开 Moyin 查看处理方式。",
+        "deadline": f"提醒：{name} 还没有完成。",
+        "due_soon": f"提醒：{name} 即将截止，请尽快打开 Moyin 完成。",
+        "overdue": f"提醒：{name} 已超过截止时间，请打开 Moyin 查看处理方式。",
+        "review_rejected": f"{name} 的审核已退回，请打开 Moyin 查看原因并按要求修改。",
+        "review_approved": f"{name} 已审核通过。",
     }
-    return templates.get(event_type, f"Moyin 有一条新的业务通知：{name}。{link_suffix}")[:4000]
+    body = supplied or templates.get(event_type, f"Moyin 有一条新的业务通知：{name}。")
+    essential = []
+    if deadline:
+        essential.append(f"截止时间：{deadline}")
+    if link:
+        essential.append(f"打开入口：{link}")
+    elif open_command:
+        essential.append(f"打开入口：{open_command}")
+    # Reserve complete navigation and deadline lines before shortening prose.
+    footer = "\n".join(essential)
+    if len(footer) > 3900 or len(footer.encode("utf-8")) > 20380:
+        raise NotificationDeliveryError("通知截止时间或填写入口过长，无法完整投递。", retryable=False)
+    prose_budget = 4000 - len(footer) - (1 if footer else 0)
+    omitted_body = len(body) > prose_budget
+    if omitted_body:
+        # Do not slice through a URL embedded in a long supplied message.
+        body = "Moyin 有一条新的业务通知，请打开入口查看完整通知。"
+    else:
+        essential = [line for line in essential if line.split("：", 1)[1] not in body]
+        footer = "\n".join(essential)
+    text = body + (f"\n{footer}" if footer else "")
+
+    # Preview data comes only from validate's explicit argument, never payload.
+    if isinstance(filling_preview, dict) and filling_preview.get("status") == "ready":
+        items = filling_preview.get("items")
+        if isinstance(items, list) and items:
+            header = "\n\n本次待填及你的历史参考（提交前请核对）："
+            more = "\n更多字段请打开填写入口查看。"
+            section = ""
+            omitted = bool(filling_preview.get("hasMore"))
+            for item in items:
+                if not isinstance(item, dict):
+                    omitted = True
+                    continue
+                node_title = " ".join(str(item.get("nodeTitle") or "").split())[:80]
+                field_label = " ".join(str(item.get("fieldLabel") or "").split())[:100]
+                if not field_label:
+                    omitted = True
+                    continue
+                label = f"{node_title} / {field_label}" if node_title else field_label
+                status = item.get("status")
+                value = item.get("suggestedValue")
+                if (
+                    status == "ready" and isinstance(value, str) and value.strip()
+                    and len(value) <= 100
+                    and not any(ord(char) < 32 or char in "\x85\u2028\u2029" for char in value)
+                    and item.get("operation") in {"latest_value", "count_distinct_events"}
+                ):
+                    unit = " ".join(str(item.get("unit") or "").split())[:20]
+                    basis = " ".join(str(item.get("basis") or "").split())[:220]
+                    display_value = value.strip()
+                    if unit and not display_value.endswith(unit):
+                        display_value += unit
+                    line = f"\n{label}：建议填写 {display_value}。"
+                    if item.get("operation") == "count_distinct_events":
+                        line += "按现存有效登记记录统计。"
+                    if basis:
+                        line += f"依据：{basis}"
+                elif status == "partial":
+                    line = f"\n{label}：历史记录不完整，暂无可靠建议，请按实际情况填写。"
+                elif status == "conflict":
+                    line = f"\n{label}：历史记录存在冲突，暂无可靠建议，请按实际情况填写。"
+                else:
+                    line = f"\n{label}：暂无可靠历史，请按实际情况填写。"
+                candidate = text + header + section + line + more
+                if len(candidate) > 4000 or len(candidate.encode("utf-8")) > 20480:
+                    omitted = True
+                    break
+                section += line
+            if section:
+                text += header + section + (more if omitted else "")
+            elif omitted and len(text + more) <= 4000:
+                text += more
+    if len(text) > 4000 or len(text.encode("utf-8")) > 20480:
+        raise NotificationDeliveryError("通知正文超过投递限制。", retryable=False)
+    return text
 
 
 class NotificationWorker:
@@ -129,7 +214,7 @@ class NotificationWorker:
                 logger.exception("Unexpected Moyin notification worker error")
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.poll_seconds)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def deliver(self, event: dict[str, Any]) -> None:
@@ -149,9 +234,33 @@ class NotificationWorker:
         ):
             await self._safe_fail(event_id, "通知平台或渠道与当前机器人不匹配", retryable=False)
             return
-        text = render_notification(event)
         try:
-            await self.client.validate_notification(event_id)
+            validated = await self.client.validate_notification(event_id)
+            if not isinstance(validated, dict) or validated.get("valid") is not True:
+                raise NotificationDeliveryError("通知发送前校验未通过。", retryable=False)
+            event_key = event.get("eventKey") or event_id.rpartition(".")[0] or event_id
+            if not isinstance(event_key, str) or validated.get("eventKey") != event_key:
+                raise NotificationDeliveryError("通知事件身份已变化，已停止投递。", retryable=False)
+            recipient = validated.get("recipient")
+            if recipient is not None:
+                required = ("bindingId", "accountRole", "accountId", "userId", "channelId", "platform")
+                if not isinstance(recipient, dict) or any(
+                    key not in event or recipient.get(key) is None
+                    or type(recipient[key]) is not type(event[key])
+                    or recipient[key] != event[key] for key in required
+                ) or any(
+                    key in event and (
+                        type(recipient.get(key)) is not type(event[key]) or recipient.get(key) != event[key]
+                    ) for key in ("boundAt", "bindingGeneration")
+                ):
+                    raise NotificationDeliveryError("通知收件人身份已变化，已停止投递。", retryable=False)
+            preview = validated.get("fillingPreview")
+            if preview is not None and (
+                not isinstance(preview, dict) or preview.get("eventKey") != event_key
+            ):
+                raise NotificationDeliveryError("填写建议不属于当前通知，已停止投递。", retryable=False)
+            # Legacy validation responses can still send the basic notification.
+            text = render_notification(event, preview if recipient is not None else None)
             delivered = (
                 await self._send_event(event, text)
                 if self._send_event is not None
@@ -159,7 +268,7 @@ class NotificationWorker:
             )
             if delivered is False:
                 raise RuntimeError("AstrBot 没有找到可用的消息平台会话")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- Transport failure must report/release the existing lease.
             retryable = getattr(exc, "retryable", True)
             await self._safe_fail(event_id, str(exc), retryable=bool(retryable))
             return

@@ -99,8 +99,39 @@ from app.services.object_storage import (
     timestamped_object_name,
 )
 from app.services.security import get_current_teacher
+from app.domain.personal_filling import FillingRulesRequest
+from app.repositories.personal_filling import (
+    FillingRulesConflict,
+    FillingRulesNotFound,
+    get_filling_rules,
+    put_filling_rules,
+)
 
 router = APIRouter(dependencies=[Depends(get_current_teacher)])
+
+
+@router.get("/{flow_id}/versions/{version_id}/filling-rules")
+def get_filling_rules_route(flow_id: str, version_id: str, response: Response,
+                           teacher=Depends(get_current_teacher)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return get_filling_rules(flow_id, version_id, int(teacher["id"]))
+    except FillingRulesNotFound as exc:
+        raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
+
+
+@router.put("/{flow_id}/versions/{version_id}/filling-rules")
+def put_filling_rules_route(flow_id: str, version_id: str, payload: FillingRulesRequest,
+                           response: Response, teacher=Depends(get_current_teacher)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return put_filling_rules(flow_id, version_id, int(teacher["id"]), payload.model_dump(mode="json"))
+    except FillingRulesNotFound as exc:
+        raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
+    except FillingRulesConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 class CreateFlowRequest(BaseModel):

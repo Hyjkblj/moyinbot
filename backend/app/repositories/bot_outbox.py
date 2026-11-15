@@ -206,6 +206,15 @@ def ingest_business_events(limit=300):
 
 
 def _reminder_current(value):
+    from app.repositories.personal_filling import FILLING_EVENT_TYPES, notification_target
+    if value["eventType"] in FILLING_EVENT_TYPES:
+        try:
+            with get_connection() as connection:
+                connection.execute("PRAGMA query_only=ON")
+                connection.execute("BEGIN")
+                notification_target(connection, value)
+        except ValueError:
+            return False
     payload = value["payload"]
     if value["eventType"] == "published":
         with get_connection() as conn:
@@ -228,6 +237,8 @@ def _reminder_current(value):
         if not deadline:
             return False
         due = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=UTC)
         return due > _now() if value["eventType"] == "deadline_reminder" else due <= _now()
 
 
@@ -330,7 +341,8 @@ def claim_events(*, channel_id, worker_id, platform=None, limit=20, lease_second
         # The opaque transport id fences every claim, including old clients.
         item = _public(key[7:] + "." + token, row)
         item.update(eventKey=key[7:], leaseToken=token, bindingId=binding_id, platform=bound["platform"],
-            channelId=channel_id, userId=bound["externalUserId"])
+            channelId=channel_id, userId=bound["externalUserId"], boundAt=bound["boundAt"],
+            bindingGeneration=bound["generation"])
         result.append(item)
         if len(result) >= max(1, min(int(limit), 100)):
             break
@@ -345,18 +357,33 @@ def _leased(handle, worker_id):
     if not dot or not row or row["status"] != "leased" or lease.get("workerId") != worker_id or lease.get("token") != token or lease["until"] <= _iso(_now()) or not binding or binding["status"] != "active" or binding["generation"] != lease["bindingGeneration"]:
         raise OutboxConflictError("通知租约已失效或不属于当前领取")
     validate_subject(row["subjectKey"])
+    if binding["subjectKey"] != row["subjectKey"]:
+        raise OutboxConflictError("通知绑定主体已变化")
     return event_id, row
 
 
 @command
-def validate_delivery(event_id, worker_id):
+def validate_delivery(event_id, worker_id, *, include_filling_context=False):
     key, value = _leased(event_id, worker_id)
     if not _reminder_current(value):
         raise OutboxConflictError("通知来源已变化")
     binding = current_state().get("bindings/" + value["lease"]["bindingId"])
     if not _allowed(key, value, binding["platform"], _now()):
         raise OutboxConflictError("通知偏好或静默时段已变化")
-    return {"valid": True, "eventKey": key}
+    result = {"valid": True, "eventKey": key}
+    if include_filling_context:
+        from app.repositories.personal_filling import notification_rules
+        role, account_id = subject_identity(value["subjectKey"])
+        with get_connection() as connection:
+            rules = notification_rules(connection, value["payload"].get("flowId"),
+                                       value["payload"].get("flowVersionId")) if role == "student" else {}
+        result.update(subjectKey=value["subjectKey"], eventType=value["eventType"],
+            payload=value["payload"], rules=rules,
+            recipient={"bindingId": value["lease"]["bindingId"], "boundAt": binding["boundAt"],
+                "bindingGeneration": binding["generation"], "accountRole": role, "accountId": account_id,
+                "userId": binding["externalUserId"], "channelId": binding["channelId"],
+                "platform": binding["platform"]})
+    return result
 
 
 @command

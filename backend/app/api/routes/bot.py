@@ -25,7 +25,6 @@ from app.repositories.bot_outbox import (
     ack_event,
     claim_events,
     fail_event,
-    validate_delivery,
 )
 from app.repositories.bot_work_summary import student_work_progress, student_work_summary
 from app.repositories.flow_instances import (
@@ -77,6 +76,7 @@ from app.services.bot_integration import (
     write_bot_audit,
 )
 from app.services.bot_request_auth import verify_bot_request
+from app.services.personal_filling import validate_with_filling_preview
 from app.services.security import (
     create_session,
     create_teacher_session,
@@ -866,18 +866,33 @@ def record_personality_event(
 
 
 def _notification_response(item: dict[str, object]) -> dict[str, object]:
+    payload = dict(item.get("payload") or {})
+    flow_id = payload.get("flowId")
+    if (item.get("account_role") == "student" and isinstance(flow_id, str) and flow_id
+            and not any(payload.get(key) for key in ("url", "h5Url", "loginUrl", "openCommand"))):
+        try:
+            # Ordinary authenticated H5 navigation; never store a personal SSO
+            # token in the durable event or assume an unimplemented bot command.
+            # The H5 /student/flows/:id route expects an instance id, not a
+            # flow id. Unentered publication events must use the real list.
+            payload["h5Url"] = f"{_public_origin()}/student"
+        except HTTPException:
+            payload["openCommand"] = "/moyin flows"
     return {
         "id": item.get("id"),
+        "eventKey": item.get("eventKey"),
         "eventType": item.get("event_type"),
         "businessKey": item.get("business_key"),
         "accountRole": item.get("account_role"),
         "accountId": item.get("account_id"),
-        "payload": item.get("payload", {}),
+        "payload": payload,
         "status": item.get("status"),
         "attempts": item.get("attempts", 0),
         "maxAttempts": item.get("max_attempts"),
         "leaseUntil": item.get("lease_until"),
         "bindingId": item.get("bindingId"),
+        "boundAt": item.get("boundAt"),
+        "bindingGeneration": item.get("bindingGeneration"),
         "channelId": item.get("channelId"),
         "platform": item.get("platform"),
         "userId": item.get("userId"),
@@ -928,9 +943,10 @@ def validate_notification_delivery(
     event_id: str,
     service: Annotated[dict[str, str], Depends(_service_identity)],
 ) -> dict[str, object]:
-    _, worker_id = _worker_identity(service)
+    channel_id, worker_id = _worker_identity(service)
     try:
-        return validate_delivery(event_id, worker_id)
+        return validate_with_filling_preview(event_id, worker_id, channel_id=channel_id,
+                                             platform=service["platform"])
     except (OutboxConflictError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

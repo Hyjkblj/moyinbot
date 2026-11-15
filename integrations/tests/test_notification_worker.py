@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -64,7 +65,7 @@ def test_render_notification_matches_backend_deadline_event_names():
         }
     )
     assert "还剩约 1 小时" in text
-    assert "/moyin open flow-1" not in text
+    assert "/moyin open flow-1" in text
 
 
 @pytest.mark.asyncio
@@ -85,7 +86,9 @@ async def test_worker_acknowledges_after_successful_delivery():
 
 @pytest.mark.asyncio
 async def test_worker_does_not_send_or_ack_when_backend_validation_fails():
-    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    from integrations.astrbot_plugin_moyin.notification_errors import (
+        NotificationDeliveryError,
+    )
     client = FakeClient()
     sent = []
     async def invalid(_event_id):
@@ -204,7 +207,7 @@ def test_overdue_notification_uses_mild_emotional_tone_without_changing_facts():
     assert "有点着急" in text
     assert "物理作业" in text
     assert "2026-11-03T23:59:00+00:00" in text
-    assert "/moyin open flow-2" not in text
+    assert "/moyin open flow-2" in text
 
 
 @pytest.mark.asyncio
@@ -214,3 +217,262 @@ async def test_worker_stop_cancels_poll_loop():
     await worker.start()
     await worker.stop()
     assert worker._task is None
+
+
+@pytest.fixture
+def personal_event():
+    return {
+        "id": "event-key.lease-token", "eventKey": "event-key", "userId": "wx-1",
+        "bindingId": "binding-1", "accountRole": "student", "accountId": 7,
+        "channelId": "channel-1", "platform": "weixin_oc",
+        "boundAt": "2026-11-01T09:00:00+00:00", "bindingGeneration": "generation-1",
+        "eventType": "deadline_reminder", "payload": {
+            "flowName": "体测登记", "deadlineAt": "2026-11-30 17:00",
+            "h5Url": "https://moyin.example/student/flows/physical-test",
+        },
+    }
+
+
+def filling_preview():
+    return {
+        "status": "ready", "eventKey": "event-key", "asOf": "2026-11-15T00:00:00+00:00",
+        "items": [{
+            "nodeTitle": "体测表", "fieldLabel": "参加次数", "status": "ready",
+            "suggestedValue": "7", "unit": "次", "operation": "count_distinct_events",
+            "basis": "统计本学期本人 7 条独立有效体测记录。",
+        }], "hasMore": False,
+    }
+
+
+def validated_event(event):
+    return {
+        "valid": True, "eventKey": event["eventKey"],
+        "recipient": {key: event[key] for key in (
+            "bindingId", "accountRole", "accountId", "userId", "channelId", "platform",
+            "boundAt", "bindingGeneration",
+        )},
+        "fillingPreview": filling_preview(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_worker_renders_only_after_successful_validation(monkeypatch, personal_event):
+    from integrations.astrbot_plugin_moyin import notification_worker
+
+    client = FakeClient()
+    calls = []
+
+    async def validate(_event_id):
+        calls.append("validated")
+        return validated_event(personal_event)
+
+    original = notification_worker.render_notification
+
+    def render(event, filling_preview=None):
+        assert calls == ["validated"]
+        calls.append("rendered")
+        return original(event, filling_preview)
+
+    client.validate_notification = validate
+    monkeypatch.setattr(notification_worker, "render_notification", render)
+    sent = AsyncMock(return_value=True)
+    worker = NotificationWorker(client, send_event=sent)
+    await worker.deliver(personal_event)
+    assert calls == ["validated", "rendered"]
+    assert sent.await_args.args[0] is personal_event
+    assert "建议填写 7次" in sent.await_args.args[1]
+    assert client.acks == [personal_event["id"]]
+    assert client.failures == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [False, None, 1, "true"])
+async def test_worker_rejects_nontrue_validation_result(personal_event, valid):
+    client = FakeClient()
+    client.validate_notification = AsyncMock(return_value={"valid": valid, "eventKey": "event-key"})
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    sent.assert_not_awaited()
+    assert not client.acks
+    assert client.failures == [(personal_event["id"], "通知发送前校验未通过。", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,value", [
+    ("bindingId", "another-binding"), ("accountRole", "teacher"), ("accountId", 8),
+    ("accountId", "7"), ("userId", "wx-2"), ("channelId", "channel-2"),
+    ("platform", "wecom_ai_bot"), ("boundAt", "2026-11-02T09:00:00+00:00"),
+    ("bindingGeneration", "generation-2"),
+])
+async def test_worker_rejects_changed_preview_recipient(personal_event, key, value):
+    client = FakeClient()
+    response = validated_event(personal_event)
+    response["recipient"][key] = value
+    client.validate_notification = AsyncMock(return_value=response)
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_event=sent).deliver(personal_event)
+    sent.assert_not_awaited()
+    assert not client.acks
+    assert client.failures == [(personal_event["id"], "通知收件人身份已变化，已停止投递。", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["eventKey", "previewEventKey"])
+async def test_worker_rejects_cross_event_preview(personal_event, changed):
+    client = FakeClient()
+    response = validated_event(personal_event)
+    if changed == "eventKey":
+        response["eventKey"] = "another-event"
+    else:
+        response["fillingPreview"]["eventKey"] = "another-event"
+    client.validate_notification = AsyncMock(return_value=response)
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    sent.assert_not_awaited()
+    assert not client.acks
+    assert client.failures[0][2] is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_validation_sends_base_without_unbound_preview(personal_event):
+    client = FakeClient()
+    client.validate_notification = AsyncMock(return_value={
+        "valid": True, "eventKey": "event-key", "fillingPreview": filling_preview(),
+    })
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    assert "体测登记" in sent.await_args.args[1]
+    assert "建议填写" not in sent.await_args.args[1]
+    assert client.acks == [personal_event["id"]]
+
+
+@pytest.mark.asyncio
+async def test_legacy_claim_handle_matches_validation_event_key_without_preview(personal_event):
+    client = FakeClient()
+    del personal_event["eventKey"]
+    client.validate_notification = AsyncMock(return_value={"valid": True, "eventKey": "event-key"})
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    assert "体测登记" in sent.await_args.args[1]
+    assert "建议填写" not in sent.await_args.args[1]
+    assert client.acks == [personal_event["id"]]
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_incomplete_recipient_in_validation(personal_event):
+    client = FakeClient()
+    response = validated_event(personal_event)
+    del response["recipient"]["bindingId"]
+    client.validate_notification = AsyncMock(return_value=response)
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    sent.assert_not_awaited()
+    assert not client.acks and client.failures[0][2] is False
+
+
+@pytest.mark.asyncio
+async def test_recipient_can_validate_claim_without_optional_generation_fields(personal_event):
+    client = FakeClient()
+    response = validated_event(personal_event)
+    del personal_event["boundAt"]
+    del personal_event["bindingGeneration"]
+    client.validate_notification = AsyncMock(return_value=response)
+    sent = AsyncMock(return_value=True)
+    await NotificationWorker(client, send_message=sent).deliver(personal_event)
+    assert "建议填写 7次" in sent.await_args.args[1]
+    assert client.acks == [personal_event["id"]]
+
+
+@pytest.mark.parametrize("message_key", ["message", "text", "body"])
+def test_supplied_message_still_gets_validated_filling_preview(personal_event, message_key):
+    personal_event["payload"][message_key] = "请完成你的体测登记。"
+    personal_event["payload"]["fillingPreview"] = {
+        "status": "ready", "items": [{"suggestedValue": "999999"}],
+    }
+    text = render_notification(personal_event, filling_preview())
+    assert text.startswith("请完成你的体测登记。")
+    assert "建议填写 7次" in text and "999999" not in text
+    assert personal_event["payload"]["h5Url"] in text
+    assert personal_event["payload"]["deadlineAt"] in text
+
+
+def test_payload_preview_is_never_rendered(personal_event):
+    personal_event["payload"]["fillingPreview"] = filling_preview()
+    assert "建议填写" not in render_notification(personal_event)
+
+
+@pytest.mark.parametrize("status", ["empty", "unavailable"])
+def test_unavailable_preview_is_omitted(personal_event, status):
+    preview = filling_preview()
+    preview["status"] = status
+    text = render_notification(personal_event, preview)
+    assert "个人历史" not in text and "建议填写" not in text
+    assert personal_event["payload"]["h5Url"] in text
+
+
+@pytest.mark.parametrize("status", ["insufficient_evidence", "unmapped", "partial", "conflict"])
+def test_incomplete_or_conflicting_facts_never_become_suggested_numbers(personal_event, status):
+    preview = filling_preview()
+    preview["items"][0].update(status=status, suggestedValue="999999")
+    text = render_notification(personal_event, preview)
+    assert "999999" not in text and "建议填写" not in text
+    assert "请按实际情况填写" in text
+    if status in {"insufficient_evidence", "unmapped"}:
+        assert "暂无可靠历史，请按实际情况填写" in text
+
+
+def test_ready_preview_requires_supported_operation_and_complete_value(personal_event):
+    preview = filling_preview()
+    preview["items"][0]["operation"] = "guess"
+    text = render_notification(personal_event, preview)
+    assert "建议填写" not in text and "暂无可靠历史" in text
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r", "\t", "\x85", "\u2028", "\u2029"])
+def test_ready_preview_rejects_multiline_or_control_values(personal_event, separator):
+    preview = filling_preview()
+    preview["items"][0].update(operation="latest_value", suggestedValue=f"7{separator}999999")
+    text = render_notification(personal_event, preview)
+    assert "999999" not in text and "建议填写" not in text
+    assert "暂无可靠历史，请按实际情况填写" in text
+
+
+def test_latest_value_does_not_duplicate_recorded_unit(personal_event):
+    preview = filling_preview()
+    preview["items"][0].update(operation="latest_value", suggestedValue="7次", unit="次")
+    text = render_notification(personal_event, preview)
+    assert "建议填写 7次。" in text and "7次次" not in text
+
+
+def test_count_qualifier_survives_long_basis_clipping(personal_event):
+    preview = filling_preview()
+    preview["items"][0]["basis"] = "登记来源" * 100
+    text = render_notification(personal_event, preview)
+    assert "按现存有效登记记录统计。" in text
+    assert "本次待填及你的历史参考（提交前请核对）" in text
+    assert len(text) <= 4000
+
+
+def test_long_body_preserves_complete_deadline_and_navigation(personal_event):
+    personal_event["payload"]["message"] = "很长的通知正文" * 1000
+    text = render_notification(personal_event, filling_preview())
+    assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
+    assert personal_event["payload"]["deadlineAt"] in text
+    assert personal_event["payload"]["h5Url"] in text
+    assert "建议填写 7次" in text
+
+
+def test_many_preview_rows_are_removed_as_complete_lines(personal_event):
+    preview = filling_preview()
+    prototype = preview["items"][0]
+    preview["items"] = [{**prototype, "fieldLabel": f"第{index}个填写项", "basis": "可靠依据" * 40}
+                        for index in range(100)]
+    text = render_notification(personal_event, preview)
+    assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
+    assert text.endswith("更多字段请打开填写入口查看。")
+    assert personal_event["payload"]["h5Url"] in text
+    assert personal_event["payload"]["deadlineAt"] in text
+    lines = [line for line in text.splitlines() if "建议填写" in line]
+    assert 0 < len(lines) < 100
+    assert all("建议填写 7次。按现存有效登记记录统计。依据：" in line
+               and line.endswith("可靠依据" * 40) for line in lines)

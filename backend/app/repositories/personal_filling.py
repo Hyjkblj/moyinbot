@@ -1,0 +1,323 @@
+"""Version-bound rules and read-only personal form evidence.
+
+Only rule definitions use authenticated JSON commands. Student answers are
+read from existing SQL snapshots and are never copied into the outbox/state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from app.core.database import get_connection
+from app.core.extension_state import command, current_state, subject_identity, subject_key
+from app.domain.flow_deadlines import resolve_deadlines
+from app.domain.form_fields import normalize_form_answers, normalize_form_fields
+from app.domain.personal_filling import FillingRulesRequest
+from app.domain.workflow_runtime import incoming_nodes, pending_node_status
+from app.repositories.branch_state import resolve_routes
+from app.repositories.flow_runtime_state import version_config
+from app.repositories.node_configuration import current_config
+
+FILLING_EVENT_TYPES = {"published", "deadline_reminder", "deadline_overdue",
+                       "review_rejected", "review_approved"}
+WRITABLE_STATES = {"available", "draft", "in_progress", "rejected", "locked", "scheduled"}
+
+
+class FillingRulesConflict(ValueError):
+    pass
+
+
+class FillingRulesNotFound(KeyError):
+    pass
+
+
+class FillingTargetUnavailable(ValueError):
+    pass
+
+
+class FillingHistoryUnavailable(ValueError):
+    pass
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def form_node(config: dict, node_key: str) -> dict:
+    node = next((node for node in config["nodes"]
+                 if node["id"] == node_key and node.get("kind") == "form"), None)
+    if node is None:
+        raise ValueError("规则引用的表单不存在")
+    return node
+
+
+def schema_hash(node: dict) -> str:
+    return digest({key: node.get(key) for key in ("id", "kind", "title", "requirement", "infoFields")})
+
+
+def _text_field(node: dict, field_id: str) -> dict:
+    field = next((field for field in normalize_form_fields(node.get("infoFields", []))
+                  if field["id"] == field_id), None)
+    if field is None or field.get("type") not in {"text", "textarea"}:
+        raise ValueError("首期规则仅支持已存在的文本字段")
+    return field
+
+
+def _owner_version(connection, flow_id: str, version_id: str, teacher_id: int):
+    if version_id == "draft":
+        row = connection.execute(
+            "SELECT id FROM flows WHERE id=? AND owner_id=? AND kind='normal' AND status!='archived'",
+            (flow_id, str(teacher_id)),
+        ).fetchone()
+        if row is None:
+            raise FillingRulesNotFound("无权配置该流程草稿")
+        return current_config(connection, flow_id)
+    row = connection.execute(
+        """SELECT v.id FROM flows f JOIN flow_versions v ON v.flow_id=f.id
+           WHERE f.id=? AND v.id=? AND f.owner_id=? AND f.kind='normal'
+             AND f.status='published' AND v.status='published'
+             AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                               WHERE vv.flow_id=f.id AND vv.status='published')""",
+        (flow_id, version_id, str(teacher_id)),
+    ).fetchone()
+    if row is None:
+        raise FillingRulesNotFound("无权配置该发布版本")
+    return version_config(connection, version_id)
+
+
+def _rules_key(subject: str, flow_id: str, version_id: str) -> str:
+    return f"subjects/{subject}/fillingRules/{flow_id}/{version_id}"
+
+
+def _rules_view(document: dict | None) -> dict:
+    document = document or {}
+    rules = []
+    for stored in document.get("rules", []):
+        rule = {key: value for key, value in stored.items() if key != "targetSchemaHash"}
+        rule["sources"] = [{key: value for key, value in source.items() if key != "schemaHash"}
+                           for source in rule["sources"]]
+        rules.append(rule)
+    return {"generation": document.get("generation", 0), "rules": rules,
+            "targetVersionNo": document.get("targetVersionNo")}
+
+
+@command
+def get_filling_rules(flow_id: str, version_id: str, teacher_id: int) -> dict:
+    subject = subject_key("teacher", teacher_id)
+    with get_connection() as connection:
+        _owner_version(connection, flow_id, version_id, teacher_id)
+    return _rules_view(current_state().get(_rules_key(subject, flow_id, version_id)))
+
+
+@command
+def put_filling_rules(flow_id: str, version_id: str, teacher_id: int, payload: dict) -> dict:
+    request = FillingRulesRequest.model_validate(payload)
+    subject = subject_key("teacher", teacher_id)
+    key = _rules_key(subject, flow_id, version_id)
+    rules = []
+    with get_connection() as connection:
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
+        target_config = _owner_version(connection, flow_id, version_id, teacher_id)
+        old = current_state().get(key)
+        if request.expectedGeneration != (old or {}).get("generation", 0):
+            raise FillingRulesConflict("填写参考规则已变化，请刷新后再保存")
+        target_version_no = connection.execute(
+            "SELECT COALESCE(MAX(version_no),0)+1 FROM flow_versions WHERE flow_id=? AND status!='preview'", (flow_id,),
+        ).fetchone()[0] if version_id == "draft" else None
+        for item in request.rules:
+            rule = item.model_dump(mode="json")
+            target = form_node(target_config, item.targetNodeKey)
+            _text_field(target, item.targetFieldId)
+            rule["targetSchemaHash"] = schema_hash(target)
+            for source in rule["sources"]:
+                row = connection.execute(
+                    """SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+                       WHERE v.id=? AND v.status='published' AND f.status='published'
+                         AND f.kind='normal' AND f.owner_id=?""",
+                    (source["flowVersionId"], str(teacher_id)),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("来源须为本人拥有的正式发布表单")
+                node = form_node(version_config(connection, source["flowVersionId"]), source["nodeKey"])
+                for field_key in ("valueFieldId", "eventKeyFieldId", "dateFieldId"):
+                    if source.get(field_key):
+                        _text_field(node, source[field_key])
+                source["schemaHash"] = schema_hash(node)
+            rules.append(rule)
+    document = {"subjectKey": subject, "flowId": flow_id, "flowVersionId": version_id,
+                "generation": request.expectedGeneration + 1, "rules": rules,
+                "targetVersionNo": target_version_no}
+    current_state().put(key, document)
+    return _rules_view(document)
+
+
+def notification_rules(connection, flow_id: str, version_id: str) -> dict:
+    """Called only inside the already authenticated outbox command."""
+    row = connection.execute("SELECT owner_id FROM flows WHERE id=?", (flow_id,)).fetchone()
+    if row is None:
+        return {}
+    try:
+        subject = subject_key("teacher", int(row["owner_id"]), connection)
+    except ValueError:
+        return {}
+    document = current_state().get(_rules_key(subject, flow_id, version_id))
+    if document is None:
+        # Configure before publication so the existing publication notification
+        # can contain suggestions. A prepared rule targets exactly the next
+        # version number, never all future versions of a similarly named form.
+        draft = current_state().get(_rules_key(subject, flow_id, "draft")) or {}
+        version = connection.execute("SELECT version_no FROM flow_versions WHERE id=? AND flow_id=?",
+                                     (version_id, flow_id)).fetchone()
+        if version and version["version_no"] == draft.get("targetVersionNo"):
+            document = draft
+    document = document or {}
+    return document if document.get("flowId", flow_id) == flow_id else {}
+
+
+def notification_target(connection, context: dict, *, now: datetime | None = None) -> dict | None:
+    """Authorize and project the precise current event target without writes."""
+    if context["eventType"] not in FILLING_EVENT_TYPES:
+        return None
+    role, account_id = subject_identity(context["subjectKey"])
+    if role != "student":
+        return None
+    if subject_key(role, account_id, connection) != context["subjectKey"]:
+        raise FillingTargetUnavailable("通知账号代次已变化")
+    payload = context["payload"]
+    row = connection.execute(
+        """SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
+                  i.status AS instance_status, a.must_change_password, a.phone
+           FROM student_accounts a
+           JOIN flow_roster_entries r ON r.student_no=a.student_no AND r.name=a.name AND r.status='active'
+           JOIN flows f ON f.id=r.flow_id AND f.status='published' AND f.kind='normal'
+           JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+           LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.student_account_id=a.id
+           WHERE a.id=? AND a.status='active' AND a.account_kind='normal'
+             AND f.id=? AND v.id=?
+             AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                               WHERE vv.flow_id=f.id AND vv.status='published')
+             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+        (account_id, payload.get("flowId"), payload.get("flowVersionId")),
+    ).fetchone()
+    if row is None:
+        raise FillingTargetUnavailable("通知目标已失效或不再有访问权限")
+    # Approval notifications remain useful after the whole flow completed.
+    if (row["instance_status"] in {"completed", "cancelled", "invalidated"}
+            and not (context["eventType"] == "review_approved" and row["instance_status"] == "completed")):
+        raise FillingTargetUnavailable("通知目标已完成或失效")
+    config = version_config(connection, row["version_id"])
+    instance_id = row["instance_id"]
+    nodes = connection.execute("SELECT * FROM node_instances WHERE flow_instance_id=?",
+                               (instance_id,)).fetchall() if instance_id else []
+    by_key = {item["node_key"]: dict(item) for item in nodes}
+    if instance_id:
+        _, skipped, ready = resolve_routes(connection, instance_id, config)
+    else:
+        skipped = set()
+        ready = {key for key, parents in incoming_nodes(config).items() if not parents}
+    deadlines = resolve_deadlines(config)
+    if instance_id:
+        deadlines.update({item["node_key"]: item["deadline_at"] for item in connection.execute(
+            "SELECT node_key,deadline_at FROM node_deadline_overrides WHERE flow_instance_id=?", (instance_id,))})
+    drafts = {item["node_key"]: json.loads(item["payload"]) for item in connection.execute(
+        """SELECT n.node_key,d.payload FROM node_drafts d JOIN node_instances n ON n.id=d.node_instance_id
+           WHERE n.flow_instance_id=?""", (instance_id,))} if instance_id else {}
+    filled = {}
+    event_type = context["eventType"]
+    node_id = payload.get("nodeInstanceId")
+    if event_type != "published":
+        stored = next((item for item in nodes if item["id"] == node_id), None)
+        if (stored is None or payload.get("nodeKey") != stored["node_key"]
+                or payload.get("flowInstanceId", instance_id) != instance_id):
+            raise FillingTargetUnavailable("通知节点不属于当前学生目标")
+        if event_type.startswith("review_"):
+            submission = connection.execute(
+                """SELECT id,status FROM node_submissions WHERE node_instance_id=?
+                   AND attempt_no=? AND attempt_no>?""",
+                (node_id, stored["attempt_no"], stored["attempt_reset_no"]),
+            ).fetchone()
+            expected = "approved" if event_type == "review_approved" else "rejected"
+            if (submission is None or submission["id"] != payload.get("submissionId")
+                    or submission["status"] != expected or stored["status"] != expected):
+                raise FillingTargetUnavailable("审核通知来源已变化")
+        else:
+            key = stored["node_key"]
+            if (key not in ready or key in skipped or stored["status"] not in WRITABLE_STATES | {"audit_error", "expired"}
+                    or deadlines.get(key) != payload.get("deadlineAt")):
+                raise FillingTargetUnavailable("截止提醒目标已变化")
+    fields = []
+    for node in config["nodes"]:
+        key = node["id"]
+        if node.get("kind") != "form" or key not in ready or key in skipped:
+            continue
+        stored = by_key.get(key)
+        if event_type != "published" and (not stored or stored["id"] != node_id):
+            continue
+        if event_type == "review_approved" or (stored and stored["status"] not in WRITABLE_STATES):
+            continue
+        if pending_node_status(True, node.get("startAt"), deadlines.get(key), now or datetime.now(UTC), kind="form") != "available":
+            continue
+        # Drafts are never history. Inspect only whether a current target field
+        # already contains an answer, then discard values from the projection.
+        answers = normalize_form_answers(node, drafts.get(key) or {}, strict=False)
+        filled[key] = []
+        for field in normalize_form_fields(node.get("infoFields", [])):
+            answer = answers.get(field["answerKey"])
+            has_answer = (bool(answer.strip()) if isinstance(answer, str)
+                          else isinstance(answer, dict) and bool(answer.get("selectedOptionId") or answer.get("selectedOptionIds")))
+            if has_answer:
+                filled[key].append(field["id"])
+                continue
+            fields.append({"nodeKey": key, "nodeTitle": node.get("title") or "信息填写",
+                           "nodeInstanceId": stored["id"] if stored else None,
+                           "field": field, "schemaHash": schema_hash(node)})
+    if row["must_change_password"] or not row["phone"]:
+        fields = []
+    return {"flowId": row["flow_id"], "flowVersionId": row["version_id"],
+            "flowInstanceId": instance_id, "fields": fields,
+            "targetHash": digest({"config": config, "nodes": by_key, "ready": sorted(ready),
+                                  "skipped": sorted(skipped), "deadlines": deadlines, "filledFields": filled})}
+
+
+def source_record(connection, account_id: int, source: dict) -> tuple[dict | None, dict]:
+    """One current attempt per explicitly mapped source; never count attempts."""
+    row = connection.execute(
+        """SELECT v.flow_id, f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+           JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
+           JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+           WHERE v.id=? AND a.id=? AND a.status='active' AND a.account_kind='normal'
+             AND v.status='published' AND f.status='published' AND f.kind='normal'""",
+        (source["flowVersionId"], account_id),
+    ).fetchone()
+    if row is None:
+        raise FillingHistoryUnavailable("填写参考来源已删除或权限已变化")
+    config = version_config(connection, source["flowVersionId"])
+    node = form_node(config, source["nodeKey"])
+    if schema_hash(node) != source["schemaHash"]:
+        raise FillingRulesConflict("来源字段定义已变化，请重新核对规则")
+    record = connection.execute(
+        """SELECT i.id AS instance_id,i.status AS instance_status,n.id AS node_instance_id,
+                  n.status AS node_status,n.attempt_no,n.attempt_reset_no,s.id AS submission_id,
+                  s.status,s.payload_snapshot,s.submitted_at
+           FROM flow_instances i JOIN node_instances n ON n.flow_instance_id=i.id AND n.node_key=?
+           LEFT JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
+           WHERE i.flow_version_id=? AND i.student_account_id=?
+             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+        (source["nodeKey"], source["flowVersionId"], account_id),
+    ).fetchone()
+    signature = {"source": source, "ownerId": row["owner_id"], "record": dict(record) if record else None}
+    if record is None:
+        return None, signature
+    _, skipped, ready = resolve_routes(connection, record["instance_id"], config)
+    signature.update(skipped=sorted(skipped), ready=sorted(ready))
+    if (record["instance_status"] in {"cancelled", "invalidated"}
+            or record["node_status"] != "approved" or record["status"] != "approved"
+            or record["attempt_no"] <= record["attempt_reset_no"]
+            or source["nodeKey"] in skipped or source["nodeKey"] not in ready):
+        return None, signature
+    return {**dict(record), "flowId": row["flow_id"], "node": node}, signature
