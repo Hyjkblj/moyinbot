@@ -15,7 +15,6 @@ export function ExportTaskList({ jobs, error, downloading, submitting, onRefresh
 }) {
   return <>
     <h3>我的导出任务</h3>
-    <p className="export-task-help">打包完成自动下载 · 文件保留 7 天</p>
     {error && <p role="alert" className="export-task-error">{error} <button type="button" onClick={onRefresh}>刷新</button></p>}
     {!jobs.length && <p className="export-task-help">暂无导出任务</p>}
     <div className="export-task-list">{jobs.map((job) => <article key={job.id}>

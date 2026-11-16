@@ -355,9 +355,11 @@ def test_real_cookie_scopes_activity_and_timeline_to_each_student(client):
 
 @pytest.mark.parametrize("path", ["/activity", "/insights-timeline"])
 def test_private_endpoints_require_student_session_even_with_teacher_cookie(client, path):
-    assert client.get("/api/student/observations" + path).status_code == 401
+    result = client.get("/api/student/observations" + path)
+    assert result.status_code == 401 and result.headers["cache-control"] == "no-store"
     _login(client)
-    assert client.get("/api/student/observations" + path).status_code == 401
+    result = client.get("/api/student/observations" + path)
+    assert result.status_code == 401 and result.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize("path", ["", "/activity", "/insights-timeline"])
@@ -378,3 +380,11 @@ def test_malformed_timeline_filters_are_explicit_422(client, query):
     client.cookies.set("oa_session", create_session(1))
     response = client.get("/api/student/observations/insights-timeline", params=query)
     assert response.status_code == 422, response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("path", ["/activity", "/insights-timeline"])
+def test_private_endpoints_validation_errors_also_disable_caching(client, path):
+    client.cookies.set("oa_session", create_session(1))
+    response = client.get("/api/student/observations" + path, params={"month": "2026-111"})
+    assert response.status_code == 422 and response.headers["cache-control"] == "no-store"

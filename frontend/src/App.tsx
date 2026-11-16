@@ -4,7 +4,7 @@ import { mapServerFlow } from "./features/academic-flow/flowMapping";
 import { RequiredPhoneBinding } from "./features/auth/SmsPasswordRecovery";
 import { ProfilePage } from "./features/auth/ProfilePage";
 import { ModelCardsAdminPage } from "./features/admin/ModelCardsAdminPage";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AcademicFlowDesigner } from "./features/academic-flow/AcademicFlowDesigner";
 import { createAcademicProcess } from "./features/academic-flow/academicFlowData";
@@ -179,7 +179,11 @@ export function App() {
   const initialRoute = getRouteFromPathname();
   const [screen, setScreen] = useState<Screen>(initialRoute.screen);
   const [authRole, setAuthRole] = useState<AuthRole>(initialRoute.authRole);
-  const [authReady, setAuthReady] = useState(false);
+  const [authReadyRole, setAuthReadyRole] = useState<AuthRole | null>(null);
+  const authSessionRole = screen === "academicFlowStudentRuntime"
+    && new URLSearchParams(window.location.search).get("preview") === "1" ? "teacher" : authRole;
+  const authReady = authReadyRole === authSessionRole;
+  const authRestore = useRef<AbortController | null>(null);
   const [teacherIdentity, setTeacherIdentity] = useState<AuthIdentity | null>(null);
   const [studentIdentity, setStudentIdentity] = useState<AuthIdentity | null>(null);
   useStudentPresence(authReady && authRole === "student" ? studentIdentity?.id ?? null : null);
@@ -297,19 +301,21 @@ export function App() {
   }, [teacherIdentity]);
 
   useEffect(() => {
-    let cancelled = false;
-    Promise.allSettled([authApi.me("teacher"), authApi.me("student")]).then(([teacher, student]) => {
-      if (cancelled) return;
-      if (teacher.status === "fulfilled") {
-        setTeacherIdentity(teacher.value);
-      }
-      if (student.status === "fulfilled") setStudentIdentity(student.value);
-      setAuthReady(true);
+    const abort = new AbortController();
+    authRestore.current = abort;
+    void authApi.me(authSessionRole, abort.signal).then((identity) => {
+      if (abort.signal.aborted) return;
+      if (authSessionRole === "teacher") setTeacherIdentity(identity);
+      else setStudentIdentity(identity);
+    }).catch(() => {
+      if (abort.signal.aborted) return;
+      if (authSessionRole === "teacher") setTeacherIdentity(null);
+      else setStudentIdentity(null);
+    }).finally(() => {
+      if (!abort.signal.aborted) setAuthReadyRole(authSessionRole);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [applyRoute]);
+    return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
+  }, [authSessionRole]);
 
   const stats = useMemo(() => {
     const submitted = students.filter((student) => student.submitStatus !== "未提交").length;
@@ -356,6 +362,9 @@ export function App() {
   }, []);
 
   const completeAuthentication = (role: AuthRole, identity: AuthIdentity) => {
+    authRestore.current?.abort();
+    setAuthRole(role);
+    setAuthReadyRole(role);
     if (role === "teacher") {
       setTeacherIdentity(identity);
       openAcademicFlow();
@@ -1015,6 +1024,7 @@ export function App() {
       teacherId={assistantStudent ? null : teacherIdentity?.id ?? null}
       audience={assistantStudent ? "student" : "teacher"}
       pageKey={`${screen}:${activeAcademicProcessId ?? ""}:${activeRuntimeInstanceId ?? ""}`}
+      onOpenTeacherFlow={openAcademicProcess}
       onOpenStudentFlow={async (flowId) => {
         const instance = await workflowApi.enterFlow(flowId);
         setRuntimeInstance(instance);

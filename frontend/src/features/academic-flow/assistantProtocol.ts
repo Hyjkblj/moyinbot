@@ -10,6 +10,7 @@ export type AssistantAction = {
 };
 
 export type ChatContext =
+  | { kind: "general" }
   | { kind: "student_node"; nodeInstanceId: string; fieldIds: string[] }
   | { kind: "teacher_flow"; flowId: string; scope: "saved_draft" | "published_version"; versionId?: string; nodeKey?: string }
   | { kind: "teacher_export"; jobId: string };
@@ -39,6 +40,22 @@ export type TeacherAssistantSummary = {
   manualReviewItemCount: number | null;
   manualReviewStudentCount: number | null;
   actions: AssistantAction[];
+};
+
+export type TeacherAssistantFlows = {
+  items: {
+    flowId: string;
+    versionId: string;
+    flowName: string;
+    versionNo: number;
+    publishedAt: string;
+    participantCount: number;
+    completedCount: number;
+    inProgressCount: number;
+    notEnteredCount: number;
+  }[];
+  hasMore: boolean;
+  asOf: string;
 };
 
 export type ChatTurn = { message: string; reply: AssistantReply };
@@ -71,6 +88,7 @@ export type ActionScope = {
 
 // Even a well-formed model response may only navigate within the mounted task.
 export function isAssistantActionAllowed(action: AssistantAction, scope: ActionScope): boolean {
+  if (scope.kind === "general") return false;
   if (scope.kind === "student_node") {
     if (action.kind === "locate_field") return Boolean(action.fieldId && scope.fieldIds?.includes(action.fieldId));
     if (action.kind === "open_review_detail") return Boolean(scope.nodeInstanceId && action.nodeInstanceId === scope.nodeInstanceId);

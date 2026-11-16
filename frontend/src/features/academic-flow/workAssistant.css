@@ -72,8 +72,9 @@
 .assistant-reference-row > small[role="status"] { display: block; margin-top: 8px; color: #344054; }
 .assistant-request-error { color: #b42318; font-size: 12px; }
 .assistant-reference-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; color: #596579; font-size: 12px; }
-.assistant-reference-intro { margin-bottom: 24px; }
-.assistant-reference-intro p { color: #596579; font-size: 12px; }
+.assistant-teacher-flows { margin-bottom: 24px; }
+.assistant-flow-progress { margin: 6px 0 0; font-size: 12px; color: #596579; }
+.assistant-flow-completed { display: inline-block; margin-left: 8px; color: #067647; font-weight: 600; }
 .assistant-flow-states > article { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid #eaecf0; }
 .assistant-flow-states > article > div { min-width: 0; }
 .assistant-flow-states strong { font-weight: 500; overflow-wrap: anywhere; }

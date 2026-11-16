@@ -226,6 +226,63 @@ def teacher_summary(version_id: str, teacher_id: int, node_key: str | None = Non
         return result
 
 
+def teacher_flow_list(teacher_id: int, offset: int = 0, limit: int = 20) -> dict:
+    """A page of effective published versions, including completed versions.
+
+    Counts use the current exact registered roster. Reading this list never enters
+    instances or advances runtime state, and costs three queries per nonempty page.
+    """
+    if not 0 <= offset <= 10000 or not 1 <= limit <= 50:
+        raise ValueError("流程列表分页参数无效")
+    with readonly() as (db, deadline):
+        versions = db.execute("""SELECT f.id AS flow_id,f.name,v.id AS version_id,
+            v.version_no,v.published_at FROM flows f JOIN flow_versions v ON v.flow_id=f.id
+            JOIN teacher_accounts t ON t.id=f.owner_id AND t.status='active'
+            WHERE f.owner_id=? AND f.kind='normal' AND f.status!='archived' AND v.status='published'
+            ORDER BY v.published_at DESC,v.id ASC LIMIT ? OFFSET ?""",
+            (str(teacher_id), limit + 1, offset)).fetchall()
+        page = versions[:limit]
+        if not page:
+            return {"items": [], "hasMore": False, "asOf": datetime.now(UTC).isoformat()}
+        flow_ids = sorted({row["flow_id"] for row in page})
+        version_ids = [row["version_id"] for row in page]
+        flow_marks = ",".join("?" for _ in flow_ids)
+        version_marks = ",".join("?" for _ in version_ids)
+        roster = db.execute(f"""SELECT r.flow_id,COUNT(DISTINCT a.id) AS participant_count
+            FROM flow_roster_entries r JOIN student_accounts a
+                ON a.student_no=r.student_no AND a.name=r.name
+            WHERE r.flow_id IN ({flow_marks}) AND r.status='active'
+                AND a.status='active' AND a.account_kind='normal' GROUP BY r.flow_id""",
+            flow_ids).fetchall()
+        instances = db.execute(f"""SELECT i.flow_version_id,
+            COUNT(DISTINCT CASE WHEN i.status='completed' THEN i.student_account_id END) AS completed_count,
+            COUNT(DISTINCT CASE WHEN i.status='in_progress' THEN i.student_account_id END) AS in_progress_count
+            FROM flow_instances i JOIN flow_versions v ON v.id=i.flow_version_id
+            JOIN student_accounts a ON a.id=i.student_account_id
+            WHERE i.flow_version_id IN ({version_marks}) AND i.status IN ('in_progress','completed')
+                AND a.status='active' AND a.account_kind='normal'
+                AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=v.flow_id
+                    AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+                AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
+            GROUP BY i.flow_version_id""", version_ids).fetchall()
+        if time.monotonic() > deadline:
+            raise AssistantQueryUnavailable("流程列表查询超时，请稍后重试")
+        roster_counts = {row["flow_id"]: row["participant_count"] for row in roster}
+        instance_counts = {row["flow_version_id"]: row for row in instances}
+        items = []
+        for row in page:
+            counts = instance_counts.get(row["version_id"])
+            participant = roster_counts.get(row["flow_id"], 0)
+            completed = counts["completed_count"] if counts else 0
+            in_progress = counts["in_progress_count"] if counts else 0
+            items.append({"flowId": row["flow_id"], "versionId": row["version_id"],
+                          "flowName": row["name"], "versionNo": row["version_no"],
+                          "publishedAt": row["published_at"], "participantCount": participant,
+                          "completedCount": completed, "inProgressCount": in_progress,
+                          "notEnteredCount": participant - completed - in_progress})
+        return {"items": items, "hasMore": len(versions) > limit, "asOf": datetime.now(UTC).isoformat()}
+
+
 def _node_material(node: dict) -> dict:
     return {"title": _bounded(node.get("title"), 200), "kind": node.get("kind"),
             "requirement": _bounded(node.get("requirement")),
@@ -244,7 +301,9 @@ def task_snapshot(context: dict, audience: str, account_id: int) -> dict:
         if account is None:
             raise AssistantAccessError("账号已失效")
         identity = [audience, account_id, account["created_at"]]
-        if context["kind"] == "student_node":
+        if context["kind"] == "general":
+            result = {"material": {}, "facts": [], "actions": [], "scope": {"kind": "general"}}
+        elif context["kind"] == "student_node":
             row = _web_identity(db, context["nodeInstanceId"], account_id)
             if row["instance_status"] not in {"in_progress", "completed"}:
                 raise AssistantAccessError("当前流程实例已失效")

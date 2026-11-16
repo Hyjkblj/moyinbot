@@ -24,10 +24,7 @@ export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow
         <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.auditSummary ? "请解释当前节点的退回或审核异常说明，以及下一步应该如何处理。" : "请解释当前节点的填写要求和注意事项。")}>问助手</button></div>
       </section>
       <FillingReferences session={session} preview={preview} onLocate={onLocate} onAsk={onAsk} />
-    </> : <>
-      <section className="assistant-reference-intro"><h3>填写时可查看历史参考</h3><p>打开流程中的填写节点，在这里查看本人的参考值和依据。</p></section>
-      <StudentFlowStates onOpenFlow={onOpenFlow} />
-    </>}
+    </> : <StudentFlowStates onOpenFlow={onOpenFlow} />}
   </div>;
 }
 
@@ -121,7 +118,6 @@ function StudentFlowStates({ onOpenFlow }: { onOpenFlow?: (flowId: string) => Pr
   };
   return <section className="assistant-flow-states" aria-label="本人的流程状态">
     <div className="assistant-section-heading"><h3>我的流程</h3><button onClick={() => setRevision((value) => value + 1)} type="button">刷新</button></div>
-    <p className="assistant-muted">当前未完成的流程；可操作节点与截止时间请进入查看。</p>
     {error ? <p role="status" className="assistant-request-error">{error}</p>
       : !flows ? <p role="status" className="assistant-muted">正在读取流程状态…</p>
         : !pending.length ? <p className="assistant-muted">当前没有未完成的流程。</p>

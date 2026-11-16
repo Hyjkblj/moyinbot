@@ -1,4 +1,4 @@
-"""Strict public request contracts for task-scoped web Chat."""
+"""Strict public request contracts for authenticated web Chat."""
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -9,6 +9,10 @@ class StrictModel(BaseModel):
 
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class GeneralContext(StrictModel):
+    kind: Literal["general"]
 
 
 class StudentNodeContext(StrictModel):
@@ -50,7 +54,8 @@ class HistoryMessage(StrictModel):
 class AssistRequest(StrictModel):
     audience: Literal["student", "teacher"]
     requestId: Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")]
-    context: Annotated[StudentNodeContext | TeacherFlowContext | TeacherExportContext, Field(discriminator="kind")]
+    context: Annotated[GeneralContext | StudentNodeContext | TeacherFlowContext | TeacherExportContext,
+                       Field(discriminator="kind")]
     contextKey: str | None = Field(default=None, min_length=1, max_length=100)
     message: str = Field(min_length=1, max_length=2000)
     selectedText: str = Field(default="", max_length=2000)
@@ -60,7 +65,7 @@ class AssistRequest(StrictModel):
     def valid_conversation(self):
         if not self.message.strip():
             raise ValueError("请输入问题")
-        if (self.context.kind == "student_node") != (self.audience == "student"):
+        if self.context.kind != "general" and ((self.context.kind == "student_node") != (self.audience == "student")):
             raise ValueError("上下文与登录角色不一致")
         if sum(len(item.content) for item in self.history) > 8000:
             raise ValueError("历史对话过长，请清空后重试")

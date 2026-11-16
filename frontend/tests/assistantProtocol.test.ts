@@ -33,6 +33,14 @@ test("export chat only returns to the teacher export list", () => {
   assert.equal(isAssistantActionAllowed(action("open_flow", { flowId: "own" }), { kind: "teacher_export" }), false);
 });
 
+test("general chat cannot offer business navigation or actions", () => {
+  for (const kind of ["locate_field", "open_student_flow", "open_review_detail", "open_flow", "open_review_queue", "open_export_tasks"] as const) {
+    assert.equal(isAssistantActionAllowed(action(kind, {
+      flowId: "own", versionId: "v1", nodeInstanceId: "own-node", fieldId: "count", nodeKey: "manual",
+    }), { kind: "general" }), false);
+  }
+});
+
 test("history keeps at most four complete pairs in chronological order", () => {
   const turns = Array.from({ length: 7 }, (_, i) => ({ message: `q${i}`, reply: reply(`a${i}`) }));
   const history = assistantHistory(turns);

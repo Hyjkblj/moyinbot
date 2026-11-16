@@ -87,8 +87,8 @@ export const authApi = {
       body: JSON.stringify(payload("student", credentials)),
     });
   },
-  me(role: AuthRole) {
-    return request<AuthIdentity>(`/api/auth/${role}/me`);
+  me(role: AuthRole, signal?: AbortSignal) {
+    return request<AuthIdentity>(`/api/auth/${role}/me`, { signal });
   },
   logout(role: AuthRole) {
     const pending = pendingLogouts.get(role);

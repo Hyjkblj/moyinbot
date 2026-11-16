@@ -12,7 +12,8 @@ function FactRows({ facts }: { facts: AssistantReplyFacts }) {
 }
 type AssistantReplyFacts = ChatTurn["reply"]["facts"];
 
-function requestContext(session: WorkAssistantSession, fieldIds?: string[]): ChatContext {
+function requestContext(session: WorkAssistantSession | null, fieldIds?: string[]): ChatContext {
+  if (!session) return { kind: "general" };
   if (session.kind === "student_node") return {
     kind: session.kind, nodeInstanceId: session.nodeInstanceId,
     fieldIds: (fieldIds ?? (session.emptyFieldIds.length ? session.emptyFieldIds : session.textFieldIds)).slice(0, 20),
@@ -21,7 +22,8 @@ function requestContext(session: WorkAssistantSession, fieldIds?: string[]): Cha
   return { kind: session.kind, flowId: session.flowId, scope: session.scope, versionId: session.versionId, nodeKey: session.nodeKey };
 }
 
-function actionScope(session: WorkAssistantSession): ActionScope {
+function actionScope(session: WorkAssistantSession | null): ActionScope {
+  if (!session) return { kind: "general" };
   if (session.kind === "student_node") return { kind: session.kind, nodeInstanceId: session.nodeInstanceId, fieldIds: session.textFieldIds };
   if (session.kind === "teacher_flow") return { kind: session.kind, flowId: session.flowId, versionId: session.versionId, reviewNodeKeys: session.reviewNodeKeys };
   return { kind: session.kind };
@@ -71,7 +73,7 @@ export function AssistantChat({ session, audience, active, question, onAction }:
   const clear = () => { stop(); setTurns([]); setError(""); setMessage(""); setSelectedText(""); setFieldIds(undefined); contextKey.current = undefined; };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!session || controller.current || !message.trim()) return;
+    if (controller.current || !message.trim()) return;
     const outgoing = message.trim();
     const abort = new AbortController();
     controller.current = abort;
@@ -97,7 +99,9 @@ export function AssistantChat({ session, audience, active, question, onAction }:
       }
       if (reason instanceof ApiError && [401, 403, 404, 409].includes(reason.status)) {
         setTurns([]); contextKey.current = undefined;
-        setError(reason.status === 409 ? "任务或依据已变化，旧对话已清除。请刷新任务后重新提问。" : "当前任务已无法访问，请重新登录或返回任务。");
+        setError(reason.status === 401 ? "登录已失效，请重新登录后再试。"
+          : reason.status === 409 ? "当前内容或依据已变化，旧对话已清除，请重新提问。"
+            : session ? "当前任务已无法访问，请返回流程核对权限。" : "当前账号暂不能使用工作助手，请核对登录身份。");
       } else setError(reason instanceof Error ? reason.message : "回答失败，问题已保留，请重试。");
     } finally {
       window.clearTimeout(timeout);
@@ -105,21 +109,20 @@ export function AssistantChat({ session, audience, active, question, onAction }:
     }
   };
 
-  if (!session) return <div className="assistant-placeholder"><strong>当前任务 Chat</strong><p>请先打开一个流程或节点。教师也可以从导出任务进入提问。</p></div>;
   const scope = actionScope(session);
-  return <section className="assistant-chat" aria-label="当前任务 Chat">
+  return <section className="assistant-chat" aria-label={session ? "当前任务 Chat" : "通用 Chat"}>
     <div className="assistant-chat-context">
-      <div><strong>{session.flowName}</strong><small>{session.kind === "student_node" ? session.nodeTitle
-        : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small></div>
+      <div><strong>{session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
+        : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
       <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>清空对话</button>
     </div>
-    <p className="assistant-chat-disclosure">由 DeepSeek 生成，将发送本次问题及必要的任务内容。请核对后使用。</p>
-    <div className="assistant-chat-transcript" role="log" aria-label="本任务对话" aria-relevant="additions">
-      {!turns.length && <p className="assistant-muted">{session.kind === "student_node" ? "可询问填写要求、历史参考的依据或退回意见。" : "可询问已保存配置、进度口径或导出状态。"}</p>}
+    <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "本次对话将发送至 DeepSeek，不自动读取流程或个人记录。"}</p>
+    <div className="assistant-chat-transcript" role="log" aria-label="助手对话" aria-relevant="additions">
+      {!turns.length && <p className="assistant-muted">{!session ? "有什么可以帮你？" : session.kind === "student_node" ? "可询问填写要求、历史参考的依据或退回意见。" : "可询问已保存配置、进度口径或导出状态。"}</p>}
       {turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>
         <div className="assistant-chat-question"><small>你</small><p>{turn.message}</p></div>
         <div className="assistant-chat-answer"><small>工作助手 · {new Date(turn.reply.asOf).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small>
-          {turn.reply.degraded && <p className="assistant-chat-fallback">本次使用业务事实说明，模型解释暂不可用。</p>}
+          {turn.reply.degraded && <p className="assistant-chat-fallback">{session ? "本次使用业务事实说明，模型解释暂不可用。" : "模型回答暂不可用，请稍后重试。"}</p>}
           <Markdown allowedElements={allowedMarkdown} unwrapDisallowed skipHtml>{turn.reply.answer}</Markdown>
           {turn.reply.facts.length > 0 && <FactRows facts={turn.reply.facts.slice(0, 4)} />}
           {turn.reply.facts.length > 4 && <details className="assistant-chat-citations"><summary>其余 {turn.reply.facts.length - 4} 项业务事实</summary><FactRows facts={turn.reply.facts.slice(4)} /></details>}
@@ -131,8 +134,8 @@ export function AssistantChat({ session, audience, active, question, onAction }:
     </div>
     <form className="assistant-chat-compose" onSubmit={(event) => void submit(event)}>
       {selectedText && <label className="assistant-selected-text">本次附带的文字（可修改）<textarea value={selectedText} onChange={(event) => setSelectedText(event.target.value)} maxLength={2_000} rows={3} /><button type="button" onClick={() => setSelectedText("")}>移除附带文字</button></label>}
-      <label className="assistant-chat-input-label" htmlFor="assistant-chat-message">询问当前任务</label>
-      <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder="例如：这个参考值是如何得出的？" disabled={sending} />
+      <label className="assistant-chat-input-label" htmlFor="assistant-chat-message">{session ? "询问当前任务" : "发送消息"}</label>
+      <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder={session ? "例如：这个参考值是如何得出的？" : "输入你的问题…"} disabled={sending} />
       <div className="assistant-chat-compose-actions">
         <button type="button" disabled={sending} onMouseDown={(event) => event.preventDefault()} onClick={() => {
           const text = selectedPageText();

@@ -1,5 +1,5 @@
 import { ApiError } from "./api";
-import type { AssistantReply, ChatContext, TeacherAssistantSummary } from "./assistantProtocol";
+import type { AssistantReply, ChatContext, TeacherAssistantFlows, TeacherAssistantSummary } from "./assistantProtocol";
 
 async function assistantRequest<T>(path: string, init: RequestInit): Promise<T> {
   // This API never inherits a teacher's student-preview token from sessionStorage.
@@ -29,4 +29,8 @@ export function sendAssistantMessage(payload: {
 
 export function getTeacherAssistantSummary(versionId: string, signal: AbortSignal) {
   return assistantRequest<TeacherAssistantSummary>(`/api/workflow-admin/versions/${encodeURIComponent(versionId)}/assistant-summary`, { signal });
+}
+
+export function getTeacherAssistantFlows(offset: number, signal: AbortSignal) {
+  return assistantRequest<TeacherAssistantFlows>(`/api/workflow-admin/assistant-flows?offset=${offset}&limit=20`, { signal });
 }

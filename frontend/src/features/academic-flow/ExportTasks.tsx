@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { workflowApi } from "./api";
+import { ApiError, workflowApi } from "./api";
 import { saveDownload } from "./download";
 import type { ExportJob } from "./runtimeTypes";
 import { WorkAssistantContext, type AssistantQuestion, type WorkAssistantSession } from "./WorkAssistantContext";
@@ -26,9 +26,10 @@ export function useExportTasks() {
   return value;
 }
 
-export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, pageKey }: {
+export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, onOpenTeacherFlow, pageKey }: {
   teacherId: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
   onOpenStudentFlow?: (flowId: string) => Promise<void>;
+  onOpenTeacherFlow?: (flowId: string) => void;
   pageKey: string;
 }) {
   const [jobs, setJobs] = useState<ExportJob[]>([]);
@@ -40,6 +41,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const taskKey = currentSession ? JSON.stringify([currentSession.kind, currentSession.nodeInstanceId, currentSession.flowVersionId,
     currentSession.attemptNo, currentSession.status, currentSession.deadline, currentSession.textFieldIds]) : teacherSession?.key ?? "no-task";
   const [question, setQuestion] = useState<AssistantQuestion | null>(null);
+  const [chatScope, setChatScope] = useState<"general" | "task">("general");
   const questionSequence = useRef(0);
   const [exportJobId, setExportJobId] = useState<string | null>(null);
   const [businessRevision, setBusinessRevision] = useState(0);
@@ -50,6 +52,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const [tab, setTab] = useState<"notifications" | "chat" | "companions">("notifications");
   const ask = useCallback((message: string, fieldIds?: string[]) => {
     setExportJobId(null);
+    setChatScope("task");
     setQuestion({ id: ++questionSequence.current, message, fieldIds });
     setTab("chat"); setOpen(true);
   }, []);
@@ -118,7 +121,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     if (alive.current) setJobs(next);
   }, []);
   useEffect(() => {
-    if (teacherId === null) return;
+    if (teacherId === null || audience !== "teacher" || !visible) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -127,12 +130,16 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
         if (!cancelled) setJobs(next);
       } catch (reason) {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "导出任务读取失败");
+        if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
+          if (!cancelled) setJobs([]);
+          return;
+        }
       }
       if (!cancelled) timer = setTimeout(() => void poll(), 3000);
     };
     void poll();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [teacherId]);
+  }, [teacherId, audience, visible]);
   const start = async (versionId: string) => {
     if (teacherId === null || activeRequests.current.has(versionId)) return;
     openTasks();
@@ -188,9 +195,10 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const unread = jobs.filter((job) => !job.seen && ["completed", "failed"].includes(job.status));
   const notice = unread[0];
   const selectedJob = audience === "teacher" ? jobs.find((job) => job.id === exportJobId) : undefined;
-  const chatSession: WorkAssistantSession | null = selectedJob ? {
+  const availableChatSession: WorkAssistantSession | null = selectedJob ? {
     kind: "teacher_export", key: `export:${selectedJob.id}:${selectedJob.status}`, jobId: selectedJob.id, flowName: selectedJob.flowName,
   } : currentSession ?? teacherSession;
+  const chatSession = chatScope === "task" ? availableChatSession : null;
   const onAction = (action: AssistantAction, target = chatSession) => {
     if (!target) return;
     const scope = target.kind === "student_node" ? { kind: target.kind, nodeInstanceId: target.nodeInstanceId, fieldIds: target.textFieldIds }
@@ -248,7 +256,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
             resize(size.width + (event.key === "ArrowLeft" ? 20 : event.key === "ArrowRight" ? -20 : 0),
               size.height + (event.key === "ArrowUp" ? 20 : event.key === "ArrowDown" ? -20 : 0));
           }}>⤢</button>
-        <header><div><strong>工作助手</strong><small>{audience === "teacher" ? "教师工作空间" : "学生工作空间"}</small></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
+        <header><div><strong>工作助手</strong></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
         <nav className="assistant-tabs" aria-label="助手栏目">
           <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}>通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
           <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
@@ -260,16 +268,21 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <p>未来在这里与宠物和 Agent 互动。</p>
         </div>}
         <div className="assistant-chat-pane" hidden={tab !== "chat"}>
-          {selectedJob && teacherSession && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
-          <AssistantChat key={selectedJob ? chatSession?.key : taskKey} session={chatSession} audience={audience} active={open && tab === "chat"} question={question} onAction={onAction} />
+          {availableChatSession && <div className="assistant-scope-options" aria-label="对话范围">
+            <button type="button" aria-pressed={!chatSession} onClick={() => { setChatScope("general"); setExportJobId(null); setQuestion(null); }}>通用对话</button>
+            <button type="button" aria-pressed={!!chatSession} onClick={() => { setChatScope("task"); setQuestion(null); }}>当前任务</button>
+          </div>}
+          {selectedJob && teacherSession && chatScope === "task" && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
+          <AssistantChat key={chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}`} session={chatSession} audience={audience} active={open && tab === "chat"} question={chatSession ? question : null} onAction={onAction} />
         </div>
         {open && tab === "notifications" && (audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
           onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />
-          : <TeacherAssistantContent session={teacherSession ? { ...teacherSession, openProgress: () => { setOpen(false); teacherSession.openProgress(); } } : null} revision={businessRevision} onAsk={ask} onAction={(action) => onAction(action, teacherSession)}>
+          : <TeacherAssistantContent session={teacherSession ? { ...teacherSession, openProgress: () => { setOpen(false); teacherSession.openProgress(); } } : null} revision={businessRevision} onAsk={ask} onAction={(action) => onAction(action, teacherSession)}
+            onOpenFlow={onOpenTeacherFlow ? (flowId) => { onOpenTeacherFlow(flowId); setOpen(false); } : undefined}>
             <ExportTaskList jobs={jobs} error={error} downloading={downloading} submitting={submitting}
               onRefresh={() => void refresh().then(() => setError("")).catch(() => {})}
               onDownload={(job) => void download(job)} onStart={(id) => void start(id)} onSeen={(id) => void seen(id)}
-              onAsk={(job) => { setExportJobId(job.id); setQuestion({ id: ++questionSequence.current, message: "请解释这项导出任务的状态，以及下一步该如何处理。" }); setTab("chat"); setOpen(true); }} />
+              onAsk={(job) => { setExportJobId(job.id); setChatScope("task"); setQuestion({ id: ++questionSequence.current, message: "请解释这项导出任务的状态，以及下一步该如何处理。" }); setTab("chat"); setOpen(true); }} />
           </TeacherAssistantContent>)}
       </section>
     </div> : null;

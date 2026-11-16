@@ -3,12 +3,14 @@ import { ApiError } from "./api";
 import { getTeacherAssistantSummary } from "./assistantApi";
 import type { AssistantAction, TeacherAssistantSummary } from "./assistantProtocol";
 import type { TeacherFlowSession } from "./WorkAssistantContext";
+import { TeacherAssistantFlowList } from "./TeacherAssistantFlowList";
 
-export function TeacherAssistantContent({ session, revision, onAsk, onAction, children }: {
+export function TeacherAssistantContent({ session, revision, onAsk, onAction, onOpenFlow, children }: {
   session: TeacherFlowSession | null;
   revision: number;
   onAsk: (question: string) => void;
   onAction: (action: AssistantAction) => void;
+  onOpenFlow?: (flowId: string) => void;
   children: ReactNode;
 }) {
   const [summary, setSummary] = useState<TeacherAssistantSummary | null>(null);
@@ -71,7 +73,8 @@ export function TeacherAssistantContent({ session, revision, onAsk, onAction, ch
       <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.scope === "saved_draft" ? "请解释当前已保存流程的主要步骤和要求。" : "请解释当前流程进度和人工待审核数量的统计口径。")}>问助手</button>
         {versionId && <button type="button" onClick={session.openProgress}>查看完整进度</button>}
       </div>
-    </section> : <p className="assistant-muted">打开流程后，可在这里查看当前版本的进度和人工审核入口。</p>}
+    </section> : null}
+    <TeacherAssistantFlowList revision={revision} onOpenFlow={onOpenFlow} />
     <section className="assistant-export-content" aria-label="我的导出任务">{children}</section>
   </div>;
 }

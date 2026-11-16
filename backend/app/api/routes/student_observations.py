@@ -3,6 +3,9 @@ import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from app.core.extension_state import StateConflict
 from app.repositories.cognitive_sequence import subject_session, task_timeline
@@ -19,7 +22,27 @@ from app.repositories.student_observations import behavior_metrics, task_perform
 from app.services.local_semantic_model import release_status
 from app.services.security import get_current_student
 
-router = APIRouter()
+
+class PrivateObservationRoute(APIRoute):
+    """Keep private responses uncacheable, including dependency/validation errors."""
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                result = await original(request)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
+                                    headers={**(exc.headers or {}), "Cache-Control": "no-store"})
+            except RequestValidationError:
+                return JSONResponse(status_code=422, content={"detail": "个人观察请求参数无效"},
+                                    headers={"Cache-Control": "no-store"})
+            result.headers["Cache-Control"] = "no-store"
+            return result
+        return handler
+
+
+router = APIRouter(route_class=PrivateObservationRoute)
 CurrentStudent = Annotated[dict, Depends(get_current_student)]
 
 

@@ -1,4 +1,4 @@
-"""Real-session, task-scoped web assistance, independent from AstrBot."""
+"""Real-session web assistance, independent from AstrBot."""
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -11,6 +11,7 @@ from app.domain.assistant_chat import AssistRequest
 from app.repositories.assistant_context import (
     AssistantContextConflict,
     AssistantQueryUnavailable,
+    teacher_flow_list,
     teacher_summary,
 )
 from app.repositories.personal_filling import FillingAccessDenied, FillingTargetUnavailable
@@ -122,3 +123,10 @@ async def assistant_summary(version_id: str, request: Request,
         raise HTTPException(422, "版本标识无效")
     teacher = await asyncio.to_thread(_identity, request, "teacher")
     return await asyncio.to_thread(teacher_summary, version_id, int(teacher["id"]), nodeKey)
+
+
+@teacher_router.get("/assistant-flows")
+async def assistant_flows(request: Request, offset: int = Query(default=0, ge=0, le=10000),
+                          limit: int = Query(default=20, ge=1, le=50)):
+    teacher = await asyncio.to_thread(_identity, request, "teacher")
+    return await asyncio.to_thread(teacher_flow_list, int(teacher["id"]), offset, limit)
