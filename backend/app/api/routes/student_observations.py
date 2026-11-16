@@ -1,31 +1,44 @@
 """Only current student sessions can read the four safe presentation sections."""
 import json
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.core.extension_state import StateConflict
 from app.repositories.cognitive_sequence import subject_session, task_timeline
-from app.repositories.sequence_sources import ingest_client_events
 from app.repositories.learning_analysis import collect_learning_analysis
-from app.repositories.student_assessment import (assessment_preference_projection, emotion_projection,
-    set_assessment_preference, set_emotion_preference)
-from app.repositories.student_observations import task_performance
-from app.services.security import get_current_student
+from app.repositories.sequence_sources import ingest_client_events
+from app.repositories.student_assessment import (
+    assessment_preference_projection,
+    emotion_projection,
+    set_assessment_preference,
+    set_emotion_preference,
+)
+from app.repositories.student_insight_timeline import insights_timeline, submission_activity
+from app.repositories.student_observations import behavior_metrics, task_performance
 from app.services.local_semantic_model import release_status
+from app.services.security import get_current_student
 
 router = APIRouter()
+CurrentStudent = Annotated[dict, Depends(get_current_student)]
 
 
 @router.get("/observations")
-def observations(response: Response, student: dict = Depends(get_current_student)):
+def observations(request: Request, response: Response, student: CurrentStudent):
     response.headers["Cache-Control"] = "no-store"
+    if "x-flow-preview-token" in request.headers:
+        raise HTTPException(403, "教师预览不提供个人观察", headers={"Cache-Control": "no-store"})
     account_id = int(student["id"])
     preference = assessment_preference_projection(account_id)
     learning = collect_learning_analysis(account_id)["projection"] if preference["enabled"] else {
         "status": "disabled", "message": "开启个人学习评估后，可查看私人的学习表现分析。",
-        "categories": [], "mastery": None, "practice": {}, "subsequentAttempts": {}}
+        "categories": [], "mastery": None, "practice": {}, "subsequentAttempts": {},
+        "scoreSeries": [], "behaviorMetrics": []}
     model = release_status()
     task = task_performance(account_id)
+    if preference["enabled"]:
+        learning["behaviorMetrics"] = behavior_metrics(task)
+        learning["behaviorScope"] = "current_visible_task_snapshot"
     emotion = emotion_projection(account_id, model["fingerprint"], model["status"] == "approved")
     # A concurrent opt-out invalidates this response as well as stored results.
     if assessment_preference_projection(account_id)["version"] != preference["version"]:
@@ -38,7 +51,7 @@ def observations(response: Response, student: dict = Depends(get_current_student
 
 
 @router.put("/observations/preferences")
-def update_assessment_preference(body: dict, response: Response, student: dict = Depends(get_current_student)):
+def update_assessment_preference(body: dict, response: Response, student: CurrentStudent):
     response.headers["Cache-Control"] = "no-store"
     try:
         return set_assessment_preference(int(student["id"]), body.get("enabled"))
@@ -47,7 +60,7 @@ def update_assessment_preference(body: dict, response: Response, student: dict =
 
 
 @router.put("/observations/preferences/emotion")
-def update_emotion_preference(body: dict, response: Response, student: dict = Depends(get_current_student)):
+def update_emotion_preference(body: dict, response: Response, student: CurrentStudent):
     response.headers["Cache-Control"] = "no-store"
     model = release_status()
     if body.get("enabled") is True and model["status"] != "approved":
@@ -59,7 +72,7 @@ def update_emotion_preference(body: dict, response: Response, student: dict = De
 
 
 @router.get("/observations/timeline")
-def timeline(response: Response, cursor: str | None = Query(default=None, max_length=1000), student: dict = Depends(get_current_student)):
+def timeline(response: Response, student: CurrentStudent, cursor: str | None = Query(default=None, max_length=1000)):
     response.headers["Cache-Control"] = "no-store"
     try:
         before = json.loads(cursor) if cursor else None
@@ -71,8 +84,36 @@ def timeline(response: Response, cursor: str | None = Query(default=None, max_le
         raise HTTPException(422, "时间线分页参数无效") from exc
 
 
+@router.get("/observations/activity")
+def activity(request: Request, response: Response, student: CurrentStudent,
+             month: str | None = Query(default=None, max_length=7)):
+    response.headers["Cache-Control"] = "no-store"
+    if "x-flow-preview-token" in request.headers:
+        raise HTTPException(403, "教师预览不提供个人活动", headers={"Cache-Control": "no-store"})
+    try:
+        return submission_activity(int(student["id"]), month)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(422, "活动月份无效", headers={"Cache-Control": "no-store"}) from exc
+
+
+@router.get("/observations/insights-timeline")
+def business_timeline(request: Request, response: Response, student: CurrentStudent,
+                      month: str | None = Query(default=None, max_length=7),
+                      date: str | None = Query(default=None, max_length=10),
+                      kind: str | None = Query(default=None, max_length=20),
+                      cursor: str | None = Query(default=None, max_length=1000)):
+    response.headers["Cache-Control"] = "no-store"
+    if "x-flow-preview-token" in request.headers:
+        raise HTTPException(403, "教师预览不提供个人时间线", headers={"Cache-Control": "no-store"})
+    try:
+        return insights_timeline(int(student["id"]), month=month, day=date, kind=kind,
+                                 before=json.loads(cursor) if cursor else None)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(422, "时间线筛选或分页参数无效", headers={"Cache-Control": "no-store"}) from exc
+
+
 @router.get("/sequence-session")
-def sequence_session(response: Response, instance_id: str = Query(min_length=1, max_length=100), student: dict = Depends(get_current_student)):
+def sequence_session(response: Response, student: CurrentStudent, instance_id: str = Query(min_length=1, max_length=100)):
     response.headers["Cache-Control"] = "no-store"
     try:
         return subject_session(int(student["id"]), instance_id)
@@ -81,7 +122,7 @@ def sequence_session(response: Response, instance_id: str = Query(min_length=1, 
 
 
 @router.post("/sequence-events")
-async def client_events(request: Request, response: Response, student: dict = Depends(get_current_student)):
+async def client_events(request: Request, response: Response, student: CurrentStudent):
     response.headers["Cache-Control"] = "no-store"
     raw = await request.body()
     if len(raw) > 1024 * 1024:

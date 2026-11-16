@@ -96,18 +96,12 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
         </header>
         <section className="student-account-main">
           <div className="student-account-heading">
-            <p>个人账户</p>
-            <h1>我的学生中心</h1>
-            <span>处理填写流程，查看自己的学习记录。</span>
+            <h1>{activeSection === "flows" ? "我的填写流程" : sections.find(section => section.id === activeSection)?.label}</h1>
           </div>
+          {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}
           <div className="student-account-content student-account-panels">
             <section className="student-flows-panel" id="student-panel-flows" role="tabpanel"
               aria-labelledby="student-tab-flows" tabIndex={0} hidden={activeSection !== "flows"}>
-              <div className="student-panel-heading">
-                <h2>我的填写流程</h2>
-                <p>这里展示所有包含你的已发布 OA 流程。</p>
-              </div>
-              {notice ? <p className="role-auth-error">{notice}</p> : null}
               <div className="student-flow-list-heading">
                 <span>流程列表</span>
                 <span>首次发布时间 · 从新到旧</span>
@@ -142,7 +136,7 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
                   : flows.length === 0 && !notice ? <div className="student-account-empty">暂无可填写的 OA 流程</div> : null}
               </div>
             </section>
-            <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} />
+            <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} onOpenFlow={flowId => void openFlow(flowId)} opening={openingFlowId !== null} />
           </div>
         </section>
       </div>

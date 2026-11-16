@@ -1,9 +1,9 @@
 """Bounded, read-only current facts; never converts workflow approval to mastery."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime, timedelta
-import json
 
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, subject_key
@@ -12,6 +12,7 @@ from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade, s
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
+from app.repositories.student_insight_facts import SUBMISSION_KINDS
 from app.repositories.student_progress import _VISIBLE
 
 MAPPING_VERSION = "task-category-p1-v1"
@@ -20,23 +21,41 @@ CATEGORIES = {"answer_sheet": "答题任务（仅总分）", "single_choice": "�
 LIMIT = 300
 
 
+def safe_categories(node, view):
+    """Aggregate only the question results already released to this student."""
+    if "questionResults" not in view:
+        return []
+    types = {q["id"]: q["type"] for q in node["answerSheet"]["questions"]}
+    buckets = {}
+    for question in view["questionResults"]:
+        category = types[question["questionId"]]
+        bucket = buckets.setdefault(category, {"category": category, "label": CATEGORIES[category],
+                                               "awardedPoints": 0, "maxPoints": 0})
+        bucket["awardedPoints"] += question["awardedPoints"]
+        bucket["maxPoints"] += question["maxPoints"]
+    return list(buckets.values())
+
+
 def collect_learning_analysis(account_id, expected_subject=None):
     # This is a current SQL snapshot, not a reconstruction of what was known at
     # an earlier prediction cutoff. Recomputed outcomes become available now.
     as_of = now()
     start = (datetime.fromisoformat(as_of) - timedelta(days=30)).isoformat()
     categories, signals, groups, configs = {}, [], defaultdict(list), {}
+    score_series = []
     excluded, retained = 0, 0
     with get_connection() as conn:
+        conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
         subject = subject_key("student", account_id, conn)
         if expected_subject is not None and subject != expected_subject:
             raise StateConflict("学习分析期间账号代次发生变化")
         rows = conn.execute("""SELECT s.id AS submission_id, s.attempt_no, s.status,
                 s.submitted_at, s.payload_snapshot, n.id AS node_instance_id, n.node_key,
-                n.attempt_no AS current_attempt, visible.flow_version_id, visible.instance_id
-            FROM (SELECT i.id AS instance_id, v.id AS flow_version_id
-            """ + _VISIBLE + """ AND a.id=?) visible
+                n.attempt_no AS current_attempt, n.attempt_reset_no,
+                visible.flow_version_id, visible.instance_id,visible.flow_id,visible.flow_name
+            FROM (SELECT i.id AS instance_id, v.id AS flow_version_id,f.id AS flow_id,f.name AS flow_name
+            """ + _VISIBLE + """ AND a.id=? AND i.status NOT IN ('cancelled','invalidated')) visible
             JOIN node_instances n ON n.flow_instance_id=visible.instance_id
             JOIN node_submissions s ON s.node_instance_id=n.id
             WHERE s.attempt_no>n.attempt_reset_no AND s.attempt_no<=n.attempt_no
@@ -53,6 +72,8 @@ def collect_learning_analysis(account_id, expected_subject=None):
             node = next((n for n in configs[version]["nodes"] if str(n["id"]) == str(row["node_key"])), None)
             if node is None:
                 excluded += 1
+                continue
+            if node.get("kind") not in SUBMISSION_KINDS:
                 continue
             if row["instance_id"] not in skipped_by_instance:
                 skipped_by_instance[row["instance_id"]] = resolve_routes(conn, row["instance_id"], configs[version])[1]
@@ -85,6 +106,29 @@ def collect_learning_analysis(account_id, expected_subject=None):
                     continue
                 scored_nodes += 1
                 rubric = digest([key["gradingHash"], key["generation"], grade["graderVersion"], node["answerSheet"]])
+                points = []
+                for attempt, _ in attempts:
+                    try:
+                        attempt_grade = calculate_answer_sheet_grade(node, key["gradingKey"], json.loads(attempt["payload_snapshot"]))
+                        attempt_view = student_grade_view(attempt_grade, feedback)
+                        if attempt_view is None or not attempt_view["maxScore"]:
+                            excluded += 1
+                            continue
+                        points.append({"id": digest([subject, "score-point", attempt["submission_id"], rubric]),
+                            "attemptNo": attempt["attempt_no"], "submittedAt": timestamp(attempt["submitted_at"]),
+                            "score": attempt_view["score"], "maxScore": attempt_view["maxScore"],
+                            "categories": safe_categories(node, attempt_view)})
+                    except (ValueError, KeyError, TypeError):
+                        excluded += 1
+                if points:
+                    score_series.append({"id": digest([subject, current["node_instance_id"], current["attempt_reset_no"], rubric]),
+                        "flowId": current["flow_id"], "flowName": current["flow_name"],
+                        "nodeId": current["node_instance_id"], "nodeName": node.get("title") or "答题节点",
+                        "resetEpoch": current["attempt_reset_no"], "rubricId": digest([subject, rubric]),
+                        # The current grader always approves a valid submission;
+                        # its retained legacy passingScore is not an active rule.
+                        "passingScore": None,
+                        "recalculated": True, "points": points})
                 base = {"authority": "objective_outcome", "subjectKey": subject,
                     "occurredAt": timestamp(current["submitted_at"]), "availableAt": as_of,
                     "disclosedAt": as_of, "availabilityBasis": "current_snapshot_recalculation",
@@ -142,6 +186,9 @@ def collect_learning_analysis(account_id, expected_subject=None):
         "message": "展示最近30天当前可见任务的实际表现；评分标准修订后，历史提交按当前标准重新计算。"
             if task_nodes else "最近30天暂无可用于分析的任务记录。",
         "windowStart": start, "windowEnd": as_of, "asOf": available_at, "categories": category_view,
+        "scoreSeries": score_series, "recalculated": True,
+        "coverage": {"boundedSelection": len(rows) > LIMIT, "excluded": excluded,
+                     "retainedSubmissions": retained, "limit": LIMIT},
         "practice": {"taskNodes": task_nodes, "submissionCount": submission_count, "repeatedNodes": repeated_nodes,
             "rejectionThenApprovedNodes": rejection_then_approved},
         "subsequentAttempts": {"comparedNodes": compared, "improvedNodes": improved,
