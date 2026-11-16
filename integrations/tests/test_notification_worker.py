@@ -280,7 +280,7 @@ async def test_worker_renders_only_after_successful_validation(monkeypatch, pers
     await worker.deliver(personal_event)
     assert calls == ["validated", "rendered"]
     assert sent.await_args.args[0] is personal_event
-    assert "建议填写 7次" in sent.await_args.args[1]
+    assert "参考 7次" in sent.await_args.args[1]
     assert client.acks == [personal_event["id"]]
     assert client.failures == []
 
@@ -342,7 +342,7 @@ async def test_legacy_validation_sends_base_without_unbound_preview(personal_eve
     sent = AsyncMock(return_value=True)
     await NotificationWorker(client, send_message=sent).deliver(personal_event)
     assert "体测登记" in sent.await_args.args[1]
-    assert "建议填写" not in sent.await_args.args[1]
+    assert "：参考 " not in sent.await_args.args[1]
     assert client.acks == [personal_event["id"]]
 
 
@@ -354,7 +354,7 @@ async def test_legacy_claim_handle_matches_validation_event_key_without_preview(
     sent = AsyncMock(return_value=True)
     await NotificationWorker(client, send_message=sent).deliver(personal_event)
     assert "体测登记" in sent.await_args.args[1]
-    assert "建议填写" not in sent.await_args.args[1]
+    assert "：参考 " not in sent.await_args.args[1]
     assert client.acks == [personal_event["id"]]
 
 
@@ -379,7 +379,7 @@ async def test_recipient_can_validate_claim_without_optional_generation_fields(p
     client.validate_notification = AsyncMock(return_value=response)
     sent = AsyncMock(return_value=True)
     await NotificationWorker(client, send_message=sent).deliver(personal_event)
-    assert "建议填写 7次" in sent.await_args.args[1]
+    assert "参考 7次" in sent.await_args.args[1]
     assert client.acks == [personal_event["id"]]
 
 
@@ -391,14 +391,14 @@ def test_supplied_message_still_gets_validated_filling_preview(personal_event, m
     }
     text = render_notification(personal_event, filling_preview())
     assert text.startswith("请完成你的体测登记。")
-    assert "建议填写 7次" in text and "999999" not in text
+    assert "参考 7次" in text and "999999" not in text
     assert personal_event["payload"]["h5Url"] in text
     assert personal_event["payload"]["deadlineAt"] in text
 
 
 def test_payload_preview_is_never_rendered(personal_event):
     personal_event["payload"]["fillingPreview"] = filling_preview()
-    assert "建议填写" not in render_notification(personal_event)
+    assert "：参考 " not in render_notification(personal_event)
 
 
 @pytest.mark.parametrize("status", ["empty", "unavailable"])
@@ -406,7 +406,7 @@ def test_unavailable_preview_is_omitted(personal_event, status):
     preview = filling_preview()
     preview["status"] = status
     text = render_notification(personal_event, preview)
-    assert "个人历史" not in text and "建议填写" not in text
+    assert "个人历史" not in text and "：参考 " not in text
     assert personal_event["payload"]["h5Url"] in text
 
 
@@ -415,7 +415,7 @@ def test_incomplete_or_conflicting_facts_never_become_suggested_numbers(personal
     preview = filling_preview()
     preview["items"][0].update(status=status, suggestedValue="999999")
     text = render_notification(personal_event, preview)
-    assert "999999" not in text and "建议填写" not in text
+    assert "999999" not in text and "：参考 " not in text
     assert "请按实际情况填写" in text
     if status in {"insufficient_evidence", "unmapped"}:
         assert "暂无可靠历史，请按实际情况填写" in text
@@ -425,7 +425,7 @@ def test_ready_preview_requires_supported_operation_and_complete_value(personal_
     preview = filling_preview()
     preview["items"][0]["operation"] = "guess"
     text = render_notification(personal_event, preview)
-    assert "建议填写" not in text and "暂无可靠历史" in text
+    assert "：参考 " not in text and "暂无可靠历史" in text
 
 
 @pytest.mark.parametrize("separator", ["\n", "\r", "\t", "\x85", "\u2028", "\u2029"])
@@ -433,24 +433,41 @@ def test_ready_preview_rejects_multiline_or_control_values(personal_event, separ
     preview = filling_preview()
     preview["items"][0].update(operation="latest_value", suggestedValue=f"7{separator}999999")
     text = render_notification(personal_event, preview)
-    assert "999999" not in text and "建议填写" not in text
+    assert "999999" not in text and "：参考 " not in text
     assert "暂无可靠历史，请按实际情况填写" in text
 
 
-def test_latest_value_does_not_duplicate_recorded_unit(personal_event):
+def test_latest_value_keeps_original_value_and_does_not_duplicate_unit(personal_event):
     preview = filling_preview()
     preview["items"][0].update(operation="latest_value", suggestedValue="7次", unit="次")
     text = render_notification(personal_event, preview)
-    assert "建议填写 7次。" in text and "7次次" not in text
+    assert "参考 7次（最近有效记录原值）" in text and "7次次" not in text
 
 
-def test_count_qualifier_survives_long_basis_clipping(personal_event):
+def test_short_count_qualifier_replaces_long_basis_without_mutating_preview(personal_event):
     preview = filling_preview()
     preview["items"][0]["basis"] = "登记来源" * 100
     text = render_notification(personal_event, preview)
-    assert "按现存有效登记记录统计。" in text
-    assert "本次待填及你的历史参考（提交前请核对）" in text
-    assert len(text) <= 4000
+    assert "参考 7次（指定来源现存有效登记去重）" in text
+    assert "待填参考（提交前请核对）" in text
+    assert "登记来源" not in text and "依据：" not in text
+    assert preview["items"][0]["basis"] == "登记来源" * 100
+    assert text.count("体测表") == 1 and len(text) < 350
+
+
+def test_multiple_nodes_keep_each_fields_node_title(personal_event):
+    preview = filling_preview()
+    prototype = preview["items"][0]
+    preview["items"] = [
+        {**prototype, "nodeKey": "fitness", "nodeTitle": "体测表"},
+        {**prototype, "nodeKey": "activity", "nodeTitle": "活动表"},
+    ]
+    text = render_notification(personal_event, preview)
+    assert "体测表 / 参加次数：参考 7次" in text
+    assert "活动表 / 参加次数：参考 7次" in text
+    # Equal display titles do not merge distinct form nodes.
+    preview["items"][1]["nodeTitle"] = "体测表"
+    assert render_notification(personal_event, preview).count("体测表 / 参加次数") == 2
 
 
 def test_long_body_preserves_complete_deadline_and_navigation(personal_event):
@@ -459,20 +476,21 @@ def test_long_body_preserves_complete_deadline_and_navigation(personal_event):
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert personal_event["payload"]["deadlineAt"] in text
     assert personal_event["payload"]["h5Url"] in text
-    assert "建议填写 7次" in text
+    assert "参考 7次" in text
 
 
 def test_many_preview_rows_are_removed_as_complete_lines(personal_event):
     preview = filling_preview()
     prototype = preview["items"][0]
-    preview["items"] = [{**prototype, "fieldLabel": f"第{index}个填写项", "basis": "可靠依据" * 40}
+    preview["items"] = [{**prototype, "fieldLabel": f"第{index}个填写项" + "长字段" * 12,
+                         "basis": "可靠依据" * 40}
                         for index in range(100)]
     text = render_notification(personal_event, preview)
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert text.endswith("更多字段请打开填写入口查看。")
     assert personal_event["payload"]["h5Url"] in text
     assert personal_event["payload"]["deadlineAt"] in text
-    lines = [line for line in text.splitlines() if "建议填写" in line]
+    lines = [line for line in text.splitlines() if "：参考 " in line]
     assert 0 < len(lines) < 100
-    assert all("建议填写 7次。按现存有效登记记录统计。依据：" in line
-               and line.endswith("可靠依据" * 40) for line in lines)
+    assert all(line.endswith("参考 7次（指定来源现存有效登记去重）。") for line in lines)
+    assert "可靠依据" not in text

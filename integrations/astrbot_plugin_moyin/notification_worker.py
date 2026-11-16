@@ -96,7 +96,17 @@ def render_notification(
     if isinstance(filling_preview, dict) and filling_preview.get("status") == "ready":
         items = filling_preview.get("items")
         if isinstance(items, list) and items:
-            header = "\n\n本次待填及你的历史参考（提交前请核对）："
+            header = "\n\n待填参考（提交前请核对）："
+            # A single form needs its title only once. Keep per-row titles for
+            # multiple nodes, including distinct nodes with the same title.
+            node_scopes = {
+                (str(item.get("nodeKey") or ""),
+                 " ".join(str(item.get("nodeTitle") or "").split())[:80])
+                for item in items if isinstance(item, dict) and item.get("fieldLabel")
+            }
+            shared_title = next(iter(node_scopes))[1] if len(node_scopes) == 1 else ""
+            if shared_title:
+                header += f"\n{shared_title}："
             more = "\n更多字段请打开填写入口查看。"
             section = ""
             omitted = bool(filling_preview.get("hasMore"))
@@ -109,7 +119,8 @@ def render_notification(
                 if not field_label:
                     omitted = True
                     continue
-                label = f"{node_title} / {field_label}" if node_title else field_label
+                label = (f"{node_title} / {field_label}"
+                         if node_title and not shared_title else field_label)
                 status = item.get("status")
                 value = item.get("suggestedValue")
                 if (
@@ -119,21 +130,19 @@ def render_notification(
                     and item.get("operation") in {"latest_value", "count_distinct_events"}
                 ):
                     unit = " ".join(str(item.get("unit") or "").split())[:20]
-                    basis = " ".join(str(item.get("basis") or "").split())[:220]
                     display_value = value.strip()
                     if unit and not display_value.endswith(unit):
                         display_value += unit
-                    line = f"\n{label}：建议填写 {display_value}。"
-                    if item.get("operation") == "count_distinct_events":
-                        line += "按现存有效登记记录统计。"
-                    if basis:
-                        line += f"依据：{basis}"
+                    qualifier = ("指定来源现存有效登记去重"
+                                 if item.get("operation") == "count_distinct_events"
+                                 else "最近有效记录原值")
+                    line = f"\n- {label}：参考 {display_value}（{qualifier}）。"
                 elif status == "partial":
-                    line = f"\n{label}：历史记录不完整，暂无可靠建议，请按实际情况填写。"
+                    line = f"\n- {label}：历史记录不完整，请按实际情况填写。"
                 elif status == "conflict":
-                    line = f"\n{label}：历史记录存在冲突，暂无可靠建议，请按实际情况填写。"
+                    line = f"\n- {label}：历史记录存在冲突，请按实际情况填写。"
                 else:
-                    line = f"\n{label}：暂无可靠历史，请按实际情况填写。"
+                    line = f"\n- {label}：暂无可靠历史，请按实际情况填写。"
                 candidate = text + header + section + line + more
                 if len(candidate) > 4000 or len(candidate.encode("utf-8")) > 20480:
                     omitted = True
