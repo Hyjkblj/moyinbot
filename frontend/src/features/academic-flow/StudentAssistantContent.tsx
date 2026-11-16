@@ -6,11 +6,12 @@ import { useFillingPreview } from "./useFillingPreview";
 
 export type FillingPreviewState = ReturnType<typeof useFillingPreview>;
 
-export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow }: {
+export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow, onAsk }: {
   session: AssistantSession | null;
   preview: FillingPreviewState;
   onLocate: (fieldId: string) => void;
   onOpenFlow?: (flowId: string) => Promise<void>;
+  onAsk: (message: string, fieldIds?: string[]) => void;
 }) {
   return <div className="assistant-student-content">
     {session ? <>
@@ -20,8 +21,9 @@ export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow
         <span>{session.statusLabel}</span>
         {session.auditSummary && <p>{session.auditSummary}</p>}
         {session.deadline && <small>截止 {new Date(session.deadline).toLocaleString("zh-CN")}</small>}
+        <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.auditSummary ? "请解释当前节点的退回或审核异常说明，以及下一步应该如何处理。" : "请解释当前节点的填写要求和注意事项。")}>问助手</button></div>
       </section>
-      <FillingReferences session={session} preview={preview} onLocate={onLocate} />
+      <FillingReferences session={session} preview={preview} onLocate={onLocate} onAsk={onAsk} />
     </> : <>
       <section className="assistant-reference-intro"><h3>填写时可查看历史参考</h3><p>打开流程中的填写节点，在这里查看本人的参考值和依据。</p></section>
       <StudentFlowStates onOpenFlow={onOpenFlow} />
@@ -29,8 +31,9 @@ export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow
   </div>;
 }
 
-function FillingReferences({ session, preview, onLocate }: {
+function FillingReferences({ session, preview, onLocate, onAsk }: {
   session: AssistantSession; preview: FillingPreviewState; onLocate: (fieldId: string) => void;
+  onAsk: (message: string, fieldIds?: string[]) => void;
 }) {
   const empty = new Set(session.emptyFieldIds);
   const items = preview.data?.items.filter((item) => empty.has(item.fieldId)) ?? [];
@@ -48,7 +51,7 @@ function FillingReferences({ session, preview, onLocate }: {
                 : preview.data?.status === "unavailable" ? <p className="assistant-muted">历史参考暂不可用，请按实际情况填写。</p>
                   : preview.data ? <>
                     <p className="assistant-muted">{readyCount ? `${readyCount} 项可参考 · 请核对本次实际情况` : "暂无可靠建议，请按实际情况填写。"}</p>
-                    {items.map((item) => <ReferenceRow key={`${preview.data!.asOf}:${item.fieldId}`} item={item} onLocate={onLocate} expiresAt={preview.expiresAt} />)}
+                    {items.map((item) => <ReferenceRow key={`${preview.data!.asOf}:${item.fieldId}`} item={item} onLocate={onLocate} onAsk={onAsk} expiresAt={preview.expiresAt} />)}
                     {!items.length && <p className="assistant-muted">本组字段已填写，可查看其他组。</p>}
                     <small className="assistant-query-time">查询于 {new Date(preview.data.asOf).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small>
                   </> : null}
@@ -60,7 +63,10 @@ function FillingReferences({ session, preview, onLocate }: {
   </section>;
 }
 
-function ReferenceRow({ item, onLocate, expiresAt }: { item: FillingReference; onLocate: (fieldId: string) => void; expiresAt: number }) {
+function ReferenceRow({ item, onLocate, onAsk, expiresAt }: {
+  item: FillingReference; onLocate: (fieldId: string) => void; expiresAt: number;
+  onAsk: (message: string, fieldIds?: string[]) => void;
+}) {
   const [copyState, setCopyState] = useState("");
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -83,6 +89,7 @@ function ReferenceRow({ item, onLocate, expiresAt }: { item: FillingReference; o
     <div className="assistant-reference-actions">
       {ready && <button onClick={() => void copy()} type="button">复制原值</button>}
       <button onClick={() => onLocate(item.fieldId)} type="button">定位字段</button>
+      <button onClick={() => onAsk(`请解释“${item.fieldLabel}”的历史参考和统计口径；没有可靠依据时请说明。`, [item.fieldId])} type="button">解释这个参考</button>
     </div>
     <details><summary>查看依据</summary><p>{item.basis}</p></details>
     {copyState && <small role="status">{copyState}</small>}

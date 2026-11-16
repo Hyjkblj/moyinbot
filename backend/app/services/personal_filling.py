@@ -196,6 +196,12 @@ def _student_preview_snapshot(context: dict, field_ids: list[str] | None, deadli
 
 def student_filling_preview(node_instance_id: str, account_id: int, field_ids: list[str] | None = None) -> dict:
     """Read current references without any Bot binding, notification or writes."""
+    return student_filling_snapshot(node_instance_id, account_id, field_ids)[0]
+
+
+def student_filling_snapshot(node_instance_id: str, account_id: int,
+                             field_ids: list[str] | None = None) -> tuple[dict, str]:
+    """Internal Chat revalidation token; never serialize source identities to browsers."""
     context = student_filling_context(node_instance_id, account_id)
     deadline = time.monotonic() + QUERY_SECONDS
     _, fingerprint = _student_preview_snapshot(context, field_ids, deadline)
@@ -204,7 +210,7 @@ def student_filling_preview(node_instance_id: str, account_id: int, field_ids: l
         raise FillingTargetUnavailable("填写参考来源已变化，请刷新后重试")
     if context != student_filling_context(node_instance_id, account_id):
         raise FillingTargetUnavailable("账号、节点或填写参考规则已变化，请刷新后重试")
-    return preview
+    return preview, current_fingerprint
 
 
 def validate_with_filling_preview(event_id: str, worker_id: str, *, channel_id: str, platform: str) -> dict:

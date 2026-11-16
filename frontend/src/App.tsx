@@ -1014,6 +1014,7 @@ export function App() {
       key={`${assistantStudent ? "student" : "teacher"}:${assistantIdentity?.id ?? "anonymous"}:${assistantPreview}`}
       teacherId={assistantStudent ? null : teacherIdentity?.id ?? null}
       audience={assistantStudent ? "student" : "teacher"}
+      pageKey={`${screen}:${activeAcademicProcessId ?? ""}:${activeRuntimeInstanceId ?? ""}`}
       onOpenStudentFlow={async (flowId) => {
         const instance = await workflowApi.enterFlow(flowId);
         setRuntimeInstance(instance);

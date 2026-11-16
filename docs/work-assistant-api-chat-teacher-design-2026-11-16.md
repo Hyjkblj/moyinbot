@@ -248,7 +248,7 @@ ASSISTANT_CHAT_API_KEY=由服务器私密配置注入
 ASSISTANT_CHAT_MODEL=供应商支持的实际模型名
 ```
 
-这些是拟增加的设置名，目前不能直接粘贴到现有严格校验的 `.env` 中启用。实现后才纳入 Settings；更新时只增加明确的 Chat 设置，不覆盖已有配置。
+上述设置名已在本次本地实现中纳入 Settings；旧服务器需要先同步本次代码，不能仅在此前填写参考版本中加入设置。用户已选择 DeepSeek，实际配置示例与默认值见[使用说明](./work-assistant-api-chat-usage-2026-11-16.md)。本次未修改本机或服务器私密配置。
 
 `BASE_URL` 由可信部署配置指定，浏览器不能传入。生产连接使用经过核实的 HTTPS 地址，不跟随携带授权头的跨域重定向；不允许用户通过文件 URL 或提问切换模型端点。模型密钥不进入前端、业务快照、URL、错误详情或常规日志。
 
@@ -313,11 +313,13 @@ ASSISTANT_CHAT_MODEL=供应商支持的实际模型名
 
 本期设计不代表上述功能已上线。现有 `32dab4c` 的服务器运行核验仅覆盖此前填写参考版本，不能作为新 Chat、教师摘要或第三方模型真实调用的验收证据。
 
+2026-11-16 实施状态：上述首期范围已在本地实现，原 501 已替换；本地累计 88 项后端相关用例、18 项前端相关测试通过，类型检查、生产构建和本次后端 Ruff 通过。两个未改动旧前端测试的运行阻碍、配置步骤和真实验收限制见[使用说明](./work-assistant-api-chat-usage-2026-11-16.md)。本次没有真实 DeepSeek 密钥，因此未执行真实供应商调用；未部署服务器，浏览器人工验收仍待完成。
+
 ## 13. 源码依据
 
 - [原工作助手外壳、教师导出与 Chat 占位](../frontend/src/features/academic-flow/ExportTasks.tsx)
 - [当前学生任务上下文](../frontend/src/features/academic-flow/WorkAssistantContext.tsx)
-- [现有 Chat 501 占位](../backend/app/api/routes/ai.py)
+- [Chat 真实角色路由与只读教师摘要入口（本次替换原 501）](../backend/app/api/routes/ai.py)
 - [师生 Cookie 与真实身份依赖](../backend/app/services/security.py)
 - [学生填写参考与流程入口](../backend/app/api/routes/student_flows.py)
 - [教师导出接口](../backend/app/api/routes/export_jobs.py)

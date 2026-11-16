@@ -1,0 +1,87 @@
+export type AssistantAction = {
+  id: string;
+  kind: "locate_field" | "open_student_flow" | "open_review_detail" | "open_flow" | "open_review_queue" | "open_export_tasks";
+  label: string;
+  fieldId?: string;
+  flowId?: string;
+  nodeInstanceId?: string;
+  versionId?: string;
+  nodeKey?: string;
+};
+
+export type ChatContext =
+  | { kind: "student_node"; nodeInstanceId: string; fieldIds: string[] }
+  | { kind: "teacher_flow"; flowId: string; scope: "saved_draft" | "published_version"; versionId?: string; nodeKey?: string }
+  | { kind: "teacher_export"; jobId: string };
+
+export type AssistantReply = {
+  requestId: string;
+  contextKey: string;
+  asOf: string;
+  answer: string;
+  facts: { id: string; label: string; value: string | number | null; unit?: string; basis: string }[];
+  citations: { id: string; label: string; excerpt: string }[];
+  actions: AssistantAction[];
+  degraded: boolean;
+};
+
+export type TeacherAssistantSummary = {
+  flowId: string;
+  versionId: string;
+  flowName: string;
+  asOf: string;
+  complete: boolean;
+  unavailableReason: string | null;
+  participantCount: number | null;
+  completedCount: number | null;
+  inProgressCount: number | null;
+  notEnteredCount: number | null;
+  manualReviewItemCount: number | null;
+  manualReviewStudentCount: number | null;
+  actions: AssistantAction[];
+};
+
+export type ChatTurn = { message: string; reply: AssistantReply };
+
+// Browser history is untrusted input; send only bounded, complete user/assistant pairs.
+export function assistantHistory(turns: ChatTurn[]) {
+  const messages: { role: "user" | "assistant"; content: string }[] = [];
+  let length = 0;
+  for (const turn of turns.slice(-4).reverse()) {
+    const pair = [
+      { role: "user" as const, content: turn.message },
+      { role: "assistant" as const, content: turn.reply.answer.slice(0, 2_000) },
+    ];
+    const size = pair.reduce((sum, entry) => sum + entry.content.length, 0);
+    if (length + size > 8_000) break;
+    messages.unshift(...pair);
+    length += size;
+  }
+  return messages;
+}
+
+export type ActionScope = {
+  kind: ChatContext["kind"];
+  flowId?: string;
+  versionId?: string;
+  nodeInstanceId?: string;
+  fieldIds?: string[];
+  reviewNodeKeys?: string[];
+};
+
+// Even a well-formed model response may only navigate within the mounted task.
+export function isAssistantActionAllowed(action: AssistantAction, scope: ActionScope): boolean {
+  if (scope.kind === "student_node") {
+    if (action.kind === "locate_field") return Boolean(action.fieldId && scope.fieldIds?.includes(action.fieldId));
+    if (action.kind === "open_review_detail") return Boolean(scope.nodeInstanceId && action.nodeInstanceId === scope.nodeInstanceId);
+    return false;
+  }
+  if (action.kind === "open_export_tasks") return true;
+  if (scope.kind !== "teacher_flow") return false;
+  if (action.kind === "open_flow") return Boolean(scope.flowId && action.flowId === scope.flowId);
+  if (action.kind === "open_review_queue") {
+    return Boolean(scope.versionId && action.versionId === scope.versionId && action.nodeKey
+      && scope.reviewNodeKeys?.includes(action.nodeKey));
+  }
+  return false;
+}

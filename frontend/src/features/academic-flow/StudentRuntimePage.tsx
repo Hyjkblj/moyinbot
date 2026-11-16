@@ -588,7 +588,7 @@ function RuntimeNodeDialog({
   useLayoutEffect(() => {
     if (!assistantHost || preview) return;
     return register({
-      key: contextKey, visitKey, instanceId, flowVersionId, flowName,
+      kind: "student_node", key: contextKey, visitKey, instanceId, flowVersionId, flowName,
       nodeInstanceId: runtime.id, nodeKey: node.id, nodeTitle: node.title,
       attemptNo: runtime.attemptNo, status: runtime.status, statusLabel: statusLabels[runtime.status],
       auditSummary: runtime.status === "rejected" || runtime.status === "audit_error" ? runtime.audit?.reason ?? null : null,
@@ -600,6 +600,11 @@ function RuntimeNodeDialog({
           .find((element) => element.dataset.formFieldId === fieldId);
         field?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
         (field?.querySelector<HTMLElement>("input, textarea, select, button") ?? field)?.focus({ preventScroll: true });
+      }),
+      openReview: () => window.requestAnimationFrame(() => {
+        const detail = workspaceRef.current?.querySelector<HTMLElement>("[data-assistant-review]");
+        detail?.scrollIntoView({ block: "center", behavior: "auto" });
+        detail?.focus({ preventScroll: true });
       }),
     });
   }, [assistantHost, register, contextKey, visitKey, instanceId, flowVersionId, flowName, runtime.id,
@@ -844,10 +849,12 @@ function RuntimeNodeDialog({
         ) : null}
         {runtime.progressResetReason != null ? <p className="runtime-state-hint">教师已撤销通过，需要重新完成。{runtime.progressResetReason ? `原因：${runtime.progressResetReason}` : ""}</p> : null}
         {runtime.requiresResubmission && runtime.progressResetReason == null && runtime.status !== "approved" ? <p className="runtime-state-hint">前置材料已变更，本节点需要重新完成，原提交记录仍保留。</p> : null}
+        <div data-assistant-review tabIndex={-1}>
         {runtime.audit && !replacingAuditMaterial && !awaitingReview && !(["file", "confirmation"].includes(node.kind) && runtime.reviewTimeline?.length && runtime.status !== "audit_error") ? <AuditResult audit={runtime.audit} /> : null}
         {(node.kind === "file" || (node.kind === "confirmation" && Boolean(node.fileReviewSteps?.length))) && !awaitingReview ? <ReviewProgress runtime={runtime} onPreviewReview={onPreviewReview} /> : null}
         {["file", "confirmation"].includes(node.kind) && runtime.status === "approved" ? <CompletedReviewFeedback runtime={runtime} /> : null}
         {["file", "confirmation"].includes(node.kind) && !runtime.reviewTimeline?.length ? <ManualFeedbackList feedback={(runtime.feedback ?? []).filter((item) => !item.historical)} student /> : null}
+        </div>
         {node.kind === "confirmation" && !scanRequired && writable ? referenceFiles.map((asset) => <NodeReferenceCard key={asset.assetId} asset={asset} nodeInstanceId={runtime.id} label="参考示例" />) : null}
         {node.kind === "announcement" && node.requirement?.trim() ? (
           <section aria-label="公告正文" className="runtime-announcement-body runtime-node-description">

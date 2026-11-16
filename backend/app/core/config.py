@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     deepseek_api_url: str = ""
     deepseek_api_key: str = ""
     deepseek_model: str = ""
+    assistant_chat_enabled: bool = False
+    assistant_chat_base_url: str = "https://api.deepseek.com"
+    assistant_chat_api_key: str = ""
+    assistant_chat_model: str = "deepseek-flash"
+    assistant_chat_timeout_seconds: float = Field(default=30.0, ge=1, le=60)
+    assistant_chat_max_output_tokens: int = Field(default=1200, ge=128, le=4096)
+    assistant_chat_per_minute: int = Field(default=6, ge=1, le=60)
+    assistant_chat_per_day: int = Field(default=60, ge=1, le=1000)
+    assistant_chat_max_concurrency: int = Field(default=8, ge=1, le=32)
     vision_api_base_url: str = ""
     vision_api_key: str = ""
     # Service-to-service credentials used by AstrBot's Moyin integration.

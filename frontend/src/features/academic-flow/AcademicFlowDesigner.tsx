@@ -84,6 +84,7 @@ import type { RevisionImpact } from "./runtimeTypes";
 import { NodeProgressDialog } from "./NodeProgressDialog";
 import { TeacherProgressPanel } from "./TeacherProgressPanel";
 import { useExportTasks } from "./ExportTasks";
+import { useWorkAssistant } from "./WorkAssistantContext";
 import { NoChangesDialog } from "./NoChangesDialog";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
 
@@ -285,6 +286,12 @@ export function AcademicFlowDesigner({
     (node) => node.id === nodePackageDialogNodeId,
   ) ?? null;
   const serverFlowId = workingProcess.serverId ?? workingProcess.id;
+  const { register: registerAssistant, notifyBusinessChange } = useWorkAssistant();
+  const [assistantScopeChoice, setAssistantScopeChoice] = useState<{ flowId: string; scope: "saved_draft" | "published_version" } | null>(null);
+  const assistantScope = assistantScopeChoice?.flowId === serverFlowId ? assistantScopeChoice.scope
+    : process.publishedVersionId ? "published_version" : "saved_draft";
+  const savedAssistantRevision = useMemo(() => performance.now(), [process.draftConfig, process.name, process.description]);
+  const savedAssistantNodeKey = process.draftConfig.nodes.some((node) => node.id === inspectorNodeId) ? inspectorNodeId : null;
   const existingNodeIds = workingProcess.nodes.map((node) => node.id);
   const protectedNodeIds = workingProcess.published ? workingProcess.publishedNodeIds : [];
   const protectedEdgeIds = process.published ? process.edges.map((edge) => edge.id) : [];
@@ -292,6 +299,23 @@ export function AcademicFlowDesigner({
     () => filterPublishedRuntimeNodes(process.nodes, process.publishedNodeIds),
     [process.nodes, process.publishedNodeIds],
   );
+  const assistantNodeKey = assistantScope === "saved_draft" ? savedAssistantNodeKey
+    : publishedRuntimeNodes.some((node) => node.id === inspectorNodeId) ? inspectorNodeId : null;
+  const assistantNodeTitle = (assistantScope === "saved_draft" ? process.draftConfig.nodes : publishedRuntimeNodes)
+    .find((node) => node.id === assistantNodeKey)?.title;
+  const assistantReviewKeys = JSON.stringify(publishedRuntimeNodes.filter((node) => ["form", "file", "confirmation"].includes(node.kind)).map((node) => node.id));
+  useLayoutEffect(() => registerAssistant({
+    kind: "teacher_flow", key: JSON.stringify([serverFlowId, assistantScope, process.publishedVersionId, assistantNodeKey, savedAssistantRevision]),
+    flowId: serverFlowId, flowName: process.name, scope: assistantScope,
+    versionId: assistantScope === "published_version" ? process.publishedVersionId : undefined,
+    publishedVersionId: process.publishedVersionId, nodeKey: assistantNodeKey ?? undefined,
+    nodeTitle: assistantNodeTitle, reviewNodeKeys: JSON.parse(assistantReviewKeys) as string[],
+    changeScope: (scope) => setAssistantScopeChoice({ flowId: serverFlowId, scope }),
+    openFlow: () => { setInspectorNodeId(null); setProgressNodeId(null); setShowProgress(false); },
+    openProgress: () => setShowProgress(true),
+    openReview: (nodeKey) => { setInspectorNodeId(null); setManualReviewNodeId(nodeKey); },
+  }), [registerAssistant, serverFlowId, assistantScope, process.publishedVersionId, process.name,
+    assistantNodeKey, assistantNodeTitle, savedAssistantRevision, assistantReviewKeys]);
   const publishButtonState = getPublishButtonState({
     hasUnpublishedChanges: hasPendingRevision,
     operationLocked,
@@ -1022,7 +1046,7 @@ export function AcademicFlowDesigner({
             onDownloadPackage={exportTasks.start}
             onOpenExportTasks={exportTasks.openTasks}
             nodes={publishedRuntimeNodes}
-            onClose={() => setShowProgress(false)}
+            onClose={() => { setShowProgress(false); notifyBusinessChange(); }}
             versionId={workingProcess.publishedVersionId}
           />
         ) : null}
@@ -1035,8 +1059,8 @@ export function AcademicFlowDesigner({
         ) : null}
         {actionError ? <DesignerErrorDialog message={actionError} onClose={() => setActionError("")} /> : null}
         {manualReviewNodeId && workingProcess.publishedVersionId ? (hasSequentialManualReview(workingProcess.nodes.find((node) => node.id === manualReviewNodeId))
-          ? <FileReviewDialog nodeKey={manualReviewNodeId} versionId={workingProcess.publishedVersionId} onClose={() => setManualReviewNodeId(null)} />
-          : <ManualReviewDialog nodeKey={manualReviewNodeId} versionId={workingProcess.publishedVersionId} onClose={() => setManualReviewNodeId(null)} />) : null}
+          ? <FileReviewDialog nodeKey={manualReviewNodeId} versionId={workingProcess.publishedVersionId} onClose={() => { setManualReviewNodeId(null); notifyBusinessChange(); }} />
+          : <ManualReviewDialog nodeKey={manualReviewNodeId} versionId={workingProcess.publishedVersionId} onClose={() => { setManualReviewNodeId(null); notifyBusinessChange(); }} />) : null}
         {nodePackageDialogNode && workingProcess.publishedVersionId ? (
           <NodePackageDownloadDialog
             nodeKey={nodePackageDialogNode.id}

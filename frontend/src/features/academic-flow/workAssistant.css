@@ -1,4 +1,55 @@
 .assistant-student-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
+.assistant-teacher-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
+.assistant-teacher-content h3 { margin: 0; font-size: 14px; line-height: 1.5; }
+.assistant-teacher-content p { line-height: 1.6; overflow-wrap: anywhere; }
+.assistant-teacher-summary { padding-bottom: 18px; border-bottom: 1px solid #eaecf0; margin-bottom: 20px; }
+.assistant-scope-options { display: flex; gap: 8px; margin: 12px 0; }
+.assistant-scope-options button[aria-pressed="true"] { background: #eff6ff; border-color: #93b4f4; }
+.assistant-summary-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.assistant-summary-counts > div { padding: 10px; border-radius: 8px; background: #f8fafc; }
+.assistant-summary-counts dt { color: #596579; font-size: 12px; }
+.assistant-summary-counts dd { margin: 6px 0 0; font-size: 20px; font-variant-numeric: tabular-nums; }
+.assistant-summary-review { font-size: 12px; }
+.assistant-summary-basis { font-size: 12px; color: #596579; }
+.assistant-summary-basis summary { cursor: pointer; color: #175cd3; padding: 4px 0; }
+.assistant-export-content .export-task-list { overflow: visible; }
+.assistant-chat-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 12px; }
+.assistant-chat-pane[hidden] { display: none; }
+.assistant-chat { min-height: 0; display: flex; flex-direction: column; flex: 1; }
+.assistant-chat-context { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; }
+.assistant-chat-context > div { min-width: 0; }
+.assistant-chat-context strong { font-size: 13px; overflow-wrap: anywhere; }
+.assistant-chat-context small { display: block; margin-top: 4px; font-size: 11px; color: #596579; }
+.assistant-chat-context > button { flex-shrink: 0; }
+.assistant-chat-disclosure { flex-shrink: 0; margin: 10px 0; font-size: 11px; color: #667085; line-height: 1.5; }
+.assistant-chat-transcript { min-height: 40px; flex: 1; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.assistant-chat-turn { margin-bottom: 16px; }
+.assistant-chat-turn p { margin: 8px 0; line-height: 1.6; }
+.assistant-chat-turn small { font-size: 11px; color: #596579; }
+.assistant-chat-question { background: #eff6ff; padding: 10px 12px; border-radius: 10px; margin-bottom: 12px; }
+.assistant-chat-question p { white-space: pre-wrap; }
+.assistant-chat-answer { padding: 0 2px; }
+.assistant-chat-answer pre { overflow-x: auto; padding: 10px; border-radius: 6px; background: #f8fafc; }
+.assistant-chat-answer ul, .assistant-chat-answer ol { padding-left: 22px; }
+.assistant-chat-facts { margin: 12px 0; border: 1px solid #e4e7ec; border-radius: 8px; }
+.assistant-chat-facts > div { display: flex; gap: 10px; justify-content: space-between; padding: 10px; }
+.assistant-chat-facts > div + div { border-top: 1px solid #eaecf0; }
+.assistant-chat-facts dt { color: #344054; font-size: 12px; }
+.assistant-chat-facts dd { margin: 0; color: #175cd3; font-weight: 600; }
+.assistant-chat-citations { color: #596579; font-size: 12px; }
+.assistant-chat-citations summary { color: #175cd3; cursor: pointer; padding: 4px 0; }
+.assistant-chat-citations section { padding: 8px 0; }
+.assistant-chat-citations p { white-space: pre-wrap; }
+.assistant-chat-compose { border-top: 1px solid #eaecf0; padding-top: 10px; margin-top: 8px; flex-shrink: 0; max-height: 55%; overflow-y: auto; }
+.assistant-chat-compose textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 60px; max-height: 130px; border: 1px solid #cfd7e5; border-radius: 8px; padding: 8px; font: inherit; color: #172033; background: #fff; }
+.assistant-chat-compose textarea:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.assistant-chat-input-label { display: block; font-size: 12px; color: #596579; margin: 0 0 6px; }
+.assistant-chat-compose-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.assistant-chat-compose-actions button[type="submit"] { background: #175cd3; color: #fff; border-color: #175cd3; }
+.assistant-chat-fallback { font-size: 11px; color: #596579; }
+.assistant-selected-text { display: block; margin-bottom: 12px; font-size: 12px; color: #596579; }
+.assistant-selected-text textarea { margin: 6px 0; }
+.assistant-return-task { margin-bottom: 10px; align-self: flex-start; }
 .assistant-student-content h3 { margin: 0; font-size: 14px; line-height: 1.5; color: #172033; }
 .assistant-student-content p { margin: 8px 0; line-height: 1.6; overflow-wrap: anywhere; }
 .assistant-muted, .assistant-query-time { color: #596579; font-size: 12px; }

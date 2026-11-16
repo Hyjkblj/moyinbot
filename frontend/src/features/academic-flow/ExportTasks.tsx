@@ -3,9 +3,13 @@ import { createPortal } from "react-dom";
 import { workflowApi } from "./api";
 import { saveDownload } from "./download";
 import type { ExportJob } from "./runtimeTypes";
-import { WorkAssistantContext, type AssistantSession } from "./WorkAssistantContext";
+import { WorkAssistantContext, type AssistantQuestion, type WorkAssistantSession } from "./WorkAssistantContext";
 import { useFillingPreview } from "./useFillingPreview";
 import { StudentAssistantContent } from "./StudentAssistantContent";
+import { TeacherAssistantContent } from "./TeacherAssistantContent";
+import { AssistantChat } from "./AssistantChat";
+import { ExportTaskList } from "./ExportTaskList";
+import { isAssistantActionAllowed, type AssistantAction } from "./assistantProtocol";
 import "./workAssistant.css";
 
 
@@ -22,20 +26,36 @@ export function useExportTasks() {
   return value;
 }
 
-export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow }: {
+export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, pageKey }: {
   teacherId: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
   onOpenStudentFlow?: (flowId: string) => Promise<void>;
+  pageKey: string;
 }) {
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
-  const [session, setSession] = useState<AssistantSession | null>(null);
-  const currentSession = audience === "student" && visible ? session : null;
-  const register = useCallback((next: AssistantSession) => {
+  const [session, setSession] = useState<WorkAssistantSession | null>(null);
+  const currentSession = audience === "student" && visible && session?.kind === "student_node" ? session : null;
+  const teacherSession = audience === "teacher" && visible && session?.kind === "teacher_flow" ? session : null;
+  const taskKey = currentSession ? JSON.stringify([currentSession.kind, currentSession.nodeInstanceId, currentSession.flowVersionId,
+    currentSession.attemptNo, currentSession.status, currentSession.deadline, currentSession.textFieldIds]) : teacherSession?.key ?? "no-task";
+  const [question, setQuestion] = useState<AssistantQuestion | null>(null);
+  const questionSequence = useRef(0);
+  const [exportJobId, setExportJobId] = useState<string | null>(null);
+  const [businessRevision, setBusinessRevision] = useState(0);
+  const register = useCallback((next: WorkAssistantSession) => {
     setSession(next);
     return () => setSession((current) => current === next ? null : current);
   }, []);
-  const workspaceValue = useMemo(() => ({ open, register }), [open, register]);
+  const [tab, setTab] = useState<"notifications" | "chat" | "companions">("notifications");
+  const ask = useCallback((message: string, fieldIds?: string[]) => {
+    setExportJobId(null);
+    setQuestion({ id: ++questionSequence.current, message, fieldIds });
+    setTab("chat"); setOpen(true);
+  }, []);
+  const notifyBusinessChange = useCallback(() => setBusinessRevision((value) => value + 1), []);
+  const workspaceValue = useMemo(() => ({ open, register, ask, notifyBusinessChange }), [open, register, ask, notifyBusinessChange]);
+  useEffect(() => { setExportJobId(null); setQuestion(null); }, [pageKey, taskKey]);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const closePanel = useCallback(() => { setOpen(false); window.requestAnimationFrame(() => launcherRef.current?.focus()); }, []);
   const [size, setSize] = useState({ width: 360, height: 440 });
@@ -44,7 +64,6 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     width: Math.min(Math.max(280, width), Math.max(0, window.innerWidth - 40)),
     height: Math.min(Math.max(280, height), Math.max(0, window.innerHeight - 110)),
   });
-  const [tab, setTab] = useState<"notifications" | "chat" | "companions">("notifications");
   const openTasks = useCallback(() => { setTab("notifications"); setOpen(true); }, []);
   const activeVisit = currentSession?.visitKey;
   useEffect(() => {
@@ -168,7 +187,25 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const running = jobs.filter((job) => ["pending", "running"].includes(job.status)).length;
   const unread = jobs.filter((job) => !job.seen && ["completed", "failed"].includes(job.status));
   const notice = unread[0];
-  const labels = { pending: "排队中", running: "正在打包", completed: "已完成", failed: "失败", expired: "已过期" };
+  const selectedJob = audience === "teacher" ? jobs.find((job) => job.id === exportJobId) : undefined;
+  const chatSession: WorkAssistantSession | null = selectedJob ? {
+    kind: "teacher_export", key: `export:${selectedJob.id}:${selectedJob.status}`, jobId: selectedJob.id, flowName: selectedJob.flowName,
+  } : currentSession ?? teacherSession;
+  const onAction = (action: AssistantAction, target = chatSession) => {
+    if (!target) return;
+    const scope = target.kind === "student_node" ? { kind: target.kind, nodeInstanceId: target.nodeInstanceId, fieldIds: target.textFieldIds }
+      : target.kind === "teacher_flow" ? { kind: target.kind, flowId: target.flowId, versionId: target.versionId, reviewNodeKeys: target.reviewNodeKeys } : { kind: target.kind };
+    if (!isAssistantActionAllowed(action, scope)) return;
+    if (action.kind === "open_export_tasks") { openTasks(); return; }
+    if (target.kind === "student_node") {
+      if (action.kind === "locate_field" && action.fieldId) locate(action.fieldId);
+      if (action.kind === "open_review_detail") { setOpen(false); target.openReview(); }
+    } else if (target.kind === "teacher_flow") {
+      setOpen(false);
+      if (action.kind === "open_flow") target.openFlow();
+      if (action.kind === "open_review_queue" && action.nodeKey) target.openReview(action.nodeKey);
+    }
+  };
   const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""}`} onMouseDown={(event) => event.stopPropagation()}>
       <button ref={launcherRef} type="button" className="export-task-launcher" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="work-assistant-panel" aria-label={audience === "student" ? `工作助手${readyCount ? `，${readyCount} 项填写参考` : ""}` : `工作助手，${running} 个任务进行中，${unread.length} 条未读通知`} title="工作助手">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -191,7 +228,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <button type="button" onClick={() => void seen(notice.id)}>知道了</button>
         </div>
       </section>}
-      {open && <section id="work-assistant-panel" className="export-task-panel" aria-label="工作助手" style={{ width: size.width, height: size.height }}>
+      <section id="work-assistant-panel" className="export-task-panel" aria-label="工作助手" style={{ width: size.width, height: size.height, display: open ? undefined : "none" }}>
         <button type="button" className="assistant-resize" aria-label="调整弹窗大小，使用方向键或拖动" title="拖动调整大小"
           onPointerDown={(event) => {
             const bounds = event.currentTarget.parentElement!.getBoundingClientRect();
@@ -217,28 +254,24 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
           <button type="button" aria-pressed={tab === "companions"} onClick={() => setTab("companions")}>伙伴</button>
         </nav>
-        {tab !== "notifications" ? <div className="assistant-placeholder">
-          <strong>{tab === "chat" ? "Chat" : "伙伴"}</strong>
+        {tab === "companions" && <div className="assistant-placeholder">
+          <strong>伙伴</strong>
           <span>暂未开放</span>
-          <p>{tab === "chat" ? "未来在这里与助手对话。" : "未来在这里与宠物和 Agent 互动。"}</p>
-        </div> : audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate}
-          onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} /> : <>
-        <p className="export-task-help">打包完成自动下载 · 文件保留 7 天</p>
-        {error && <p role="alert" className="export-task-error">{error} <button type="button" onClick={() => void refresh().then(() => setError("")).catch(() => {})}>刷新</button></p>}
-        {!jobs.length && <p className="export-task-help">暂无导出任务</p>}
-        <div className="export-task-list">{jobs.map((job) => <article key={job.id}>
-          <div className="export-task-heading"><strong>{job.flowName}</strong><span className={`export-task-state is-${job.status}`}>{labels[job.status]}</span></div>
-          <small>{new Date(job.createdAt).toLocaleString("zh-CN")}</small>
-          {job.status === "completed" && job.expiresAt && <small>有效至 {new Date(job.expiresAt).toLocaleString("zh-CN")}</small>}
-          {job.error && <p className="export-task-error">{job.error}</p>}
-          <div className="export-task-actions">
-            {job.status === "completed" && <button type="button" disabled={!!downloading} onClick={() => void download(job)}>{downloading === job.id ? "正在下载…" : "下载 ZIP"}</button>}
-            {["failed", "expired", "completed"].includes(job.status) && <button type="button" disabled={submitting.includes(job.versionId) || jobs.some((item) => item.versionId === job.versionId && ["pending", "running"].includes(item.status))} onClick={() => void start(job.versionId)}>{job.status === "failed" ? "重试" : "重新打包"}</button>}
-            {!job.seen && ["completed", "failed"].includes(job.status) && <button type="button" onClick={() => void seen(job.id)}>标为已读</button>}
-          </div>
-        </article>)}</div>
-        </>}
-      </section>}
+          <p>未来在这里与宠物和 Agent 互动。</p>
+        </div>}
+        <div className="assistant-chat-pane" hidden={tab !== "chat"}>
+          {selectedJob && teacherSession && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
+          <AssistantChat key={selectedJob ? chatSession?.key : taskKey} session={chatSession} audience={audience} active={open && tab === "chat"} question={question} onAction={onAction} />
+        </div>
+        {open && tab === "notifications" && (audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
+          onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />
+          : <TeacherAssistantContent session={teacherSession ? { ...teacherSession, openProgress: () => { setOpen(false); teacherSession.openProgress(); } } : null} revision={businessRevision} onAsk={ask} onAction={(action) => onAction(action, teacherSession)}>
+            <ExportTaskList jobs={jobs} error={error} downloading={downloading} submitting={submitting}
+              onRefresh={() => void refresh().then(() => setError("")).catch(() => {})}
+              onDownload={(job) => void download(job)} onStart={(id) => void start(id)} onSeen={(id) => void seen(id)}
+              onAsk={(job) => { setExportJobId(job.id); setQuestion({ id: ++questionSequence.current, message: "请解释这项导出任务的状态，以及下一步该如何处理。" }); setTab("chat"); setOpen(true); }} />
+          </TeacherAssistantContent>)}
+      </section>
     </div> : null;
   return <ExportTasksContext.Provider value={{ jobs, submitting, start: (id) => void start(id), openTasks }}>
     <WorkAssistantContext.Provider value={workspaceValue}>

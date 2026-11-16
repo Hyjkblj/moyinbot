@@ -44,6 +44,7 @@ api_router.include_router(
 api_router.include_router(templates.router, prefix="/templates", tags=["templates"])
 api_router.include_router(submissions.router, prefix="/submissions", tags=["submissions"])
 api_router.include_router(ai.router, prefix="/ai", tags=["ai"])
+api_router.include_router(ai.teacher_router, prefix="/workflow-admin", tags=["work-assistant"])
 api_router.include_router(workflows.router, prefix="/workflows", tags=["workflows"])
 api_router.include_router(
     workflow_groups.router,
