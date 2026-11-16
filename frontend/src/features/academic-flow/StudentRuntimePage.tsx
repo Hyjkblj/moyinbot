@@ -5,7 +5,7 @@ import { FileReviewDialog } from "./FileReviewDialog";
 import { hasSequentialManualReview } from "./FileReviewStepsEditor";
 import { ManualFeedbackList } from "./ManualFeedbackList";
 import { ManualReviewDialog } from "./ManualReviewDialog";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import Markdown from "react-markdown";
 import { CompletedReviewFeedback, ReviewProgress } from "./ReviewProgress";
 import { AnnouncementMarkdown } from "./AnnouncementMarkdown";
@@ -13,7 +13,8 @@ import { FileFormatIcon } from "./FileFormatIcon";
 
 import type { AcademicFlowNode } from "../../types";
 import { ApiError, FLOW_PREVIEW_TOKEN_KEY, workflowApi } from "./api";
-import { validateFormAnswers } from "./formFields";
+import { normalizeFormFields, validateFormAnswers } from "./formFields";
+import { useWorkAssistant } from "./WorkAssistantContext";
 import { answerSheetMaxScore, validateAnswerSheetSubmission } from "./answerSheet";
 import { AnswerSheetGradeResult, countUnansweredQuestions, RuntimeAnswerSheet } from "./RuntimeAnswerSheet";
 import { ReadonlyFormFields, RuntimeFormFields } from "./RuntimeFormFields";
@@ -381,6 +382,9 @@ export function StudentRuntimePage({
           fieldErrors={fieldErrorsByNode[activeRuntime.id] ?? {}}
           key={activeRuntime.id}
           instanceId={instance.id}
+          flowName={instance.name}
+          flowVersionId={instance.flowVersionId}
+          preview={preview}
           node={activeNode}
           onBeginFormAmendment={() => beginFormAmendment(activeRuntime)}
           onClose={() => {
@@ -430,6 +434,9 @@ function RuntimeNodeDialog({
   draft,
   fieldErrors,
   instanceId,
+  flowName,
+  flowVersionId,
+  preview,
   node,
   onPreviewReview,
   onBeginFormAmendment,
@@ -450,6 +457,9 @@ function RuntimeNodeDialog({
   draft: Record<string, unknown>;
   fieldErrors: Record<string, string>;
   instanceId: string;
+  flowName: string;
+  flowVersionId: string;
+  preview: boolean;
   node: AcademicFlowNode;
   onPreviewReview?: () => void;
   onBeginFormAmendment: () => void;
@@ -465,6 +475,29 @@ function RuntimeNodeDialog({
   onUpdate: (field: string, value: unknown, fieldId?: string) => void;
   runtime: RuntimeNodeInstance;
 }) {
+  const { open: assistantOpen, register } = useWorkAssistant();
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const visitKey = useId();
+  useEffect(() => { workspaceRef.current?.querySelector<HTMLElement>(".runtime-node-dialog > header > button")?.focus(); }, []);
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    // Portal children share the DOM dialog, but not this component's React ancestry.
+    const trapTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented || document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      const focusable = Array.from(workspace.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]'))
+        .filter((element) => element.getClientRects().length > 0);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !workspace.contains(document.activeElement))) {
+        event.preventDefault(); last?.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !workspace.contains(document.activeElement))) {
+        event.preventDefault(); first?.focus();
+      }
+    };
+    workspace.addEventListener("keydown", trapTab);
+    return () => workspace.removeEventListener("keydown", trapTab);
+  }, []);
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -541,6 +574,36 @@ function RuntimeNodeDialog({
     ? { label: completionLabel, submittedAt: formatDateTime(runtime.submittedAt) }
     : undefined;
   const displayedPayload = readonly ? runtime.submission : draft;
+  const fields = useMemo(() => normalizeFormFields(node.infoFields ?? [])
+    .filter((field) => field.type === "text" || field.type === "textarea"), [node.infoFields]);
+  const textIdsKey = JSON.stringify(fields.map((field) => field.id));
+  const emptyIdsKey = JSON.stringify(fields.filter((field) => {
+    const value = draft[field.answerKey];
+    return value === null || value === undefined || (typeof value === "string" && !value.trim());
+  }).map((field) => field.id));
+  const referenceEnabled = !preview && node.kind === "form" && writableStatuses.has(runtime.status) && !deadlinePassed;
+  const persistedRevision = useMemo(() => performance.now(), [runtime.draft]);
+  const contextKey = JSON.stringify([instanceId, flowVersionId, runtime.id, runtime.attemptNo, runtime.status,
+    runtime.effectiveDeadline, runtime.effectiveStartAt, persistedRevision, node.infoFields, referenceEnabled]);
+  useLayoutEffect(() => {
+    if (!assistantHost || preview) return;
+    return register({
+      key: contextKey, visitKey, instanceId, flowVersionId, flowName,
+      nodeInstanceId: runtime.id, nodeKey: node.id, nodeTitle: node.title,
+      attemptNo: runtime.attemptNo, status: runtime.status, statusLabel: statusLabels[runtime.status],
+      auditSummary: runtime.status === "rejected" || runtime.status === "audit_error" ? runtime.audit?.reason ?? null : null,
+      deadline: runtime.effectiveDeadline, referenceEnabled,
+      textFieldIds: JSON.parse(textIdsKey) as string[], emptyFieldIds: JSON.parse(emptyIdsKey) as string[],
+      host: assistantHost,
+      locate: (fieldId) => window.requestAnimationFrame(() => {
+        const field = Array.from(workspaceRef.current?.querySelectorAll<HTMLElement>("[data-form-field-id]") ?? [])
+          .find((element) => element.dataset.formFieldId === fieldId);
+        field?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+        (field?.querySelector<HTMLElement>("input, textarea, select, button") ?? field)?.focus({ preventScroll: true });
+      }),
+    });
+  }, [assistantHost, register, contextKey, visitKey, instanceId, flowVersionId, flowName, runtime.id,
+    runtime.attemptNo, runtime.status, runtime.effectiveDeadline, runtime.audit?.reason, node.id, node.title, referenceEnabled, textIdsKey, emptyIdsKey, preview]);
   const answerSheetTotalScore = node.kind === "answer_sheet" && node.answerSheet
     ? answerSheetMaxScore(node.answerSheet)
     : 0;
@@ -604,7 +667,7 @@ function RuntimeNodeDialog({
 
   useEffect(() => {
     if (
-      !(runtime.status === "audit_error" && runtime.effectiveDeadline)
+      !(runtime.effectiveDeadline && (runtime.status === "audit_error" || writableStatuses.has(runtime.status)))
       && runtime.status !== "scheduled"
       && !(approvedForm && runtime.effectiveDeadline)
     ) return;
@@ -735,11 +798,11 @@ function RuntimeNodeDialog({
   </>;
   return (
     <div className="runtime-node-dialog-backdrop" onMouseDown={onClose}>
+      <div className={`runtime-workspace${!preview && assistantOpen ? " is-assistant-open" : ""}`} role="dialog" aria-modal="true" aria-label={node.title}
+        ref={workspaceRef} onMouseDown={(event) => event.stopPropagation()}>
       <section
-        aria-modal="true"
         className={`runtime-node-dialog ${runtime.status}${node.kind === "file" ? " runtime-file-dialog" : ""}${node.kind === "file" || (node.kind === "confirmation" && scanRequired) ? " runtime-material-dialog" : ""}${completedBranch ? " runtime-branch-completed-dialog" : ""}`}
         onMouseDown={(event) => event.stopPropagation()}
-        role="dialog"
       >
         <header>
           <div>
@@ -1001,6 +1064,8 @@ function RuntimeNodeDialog({
           </div>
         ) : <p className="runtime-state-hint">{getStateHint(runtime.status)}</p>}
       </section>
+      {!preview && <div className="runtime-assistant-host" ref={setAssistantHost} />}
+      </div>
       <dialog
         aria-labelledby="runtime-submit-confirm-title"
         aria-describedby="runtime-submit-confirm-message"

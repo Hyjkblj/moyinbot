@@ -1,0 +1,60 @@
+.assistant-student-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
+.assistant-student-content h3 { margin: 0; font-size: 14px; line-height: 1.5; color: #172033; }
+.assistant-student-content p { margin: 8px 0; line-height: 1.6; overflow-wrap: anywhere; }
+.assistant-muted, .assistant-query-time { color: #596579; font-size: 12px; }
+.assistant-query-time { display: block; margin-top: 12px; }
+.assistant-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.assistant-current-task { padding-bottom: 16px; border-bottom: 1px solid #eaecf0; margin-bottom: 20px; }
+.assistant-current-task > p { font-size: 12px; color: #596579; }
+.assistant-current-task > span { color: #175cd3; font-size: 12px; }
+.assistant-current-task > small { display: block; margin-top: 8px; color: #596579; }
+.assistant-reference-row { padding: 16px 0; border-top: 1px solid #eaecf0; }
+.assistant-reference-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.assistant-reference-heading h4 { margin: 0; font-size: 13px; line-height: 1.6; font-weight: 600; overflow-wrap: anywhere; }
+.assistant-reference-heading > strong { font-size: 17px; line-height: 1.5; font-variant-numeric: tabular-nums; color: #175cd3; user-select: text; overflow-wrap: anywhere; }
+.assistant-reference-row > p { color: #596579; font-size: 12px; }
+.assistant-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.assistant-reference-row details { font-size: 12px; color: #596579; }
+.assistant-reference-row summary { width: fit-content; cursor: pointer; color: #175cd3; padding: 4px 0; }
+.assistant-reference-row summary:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.assistant-reference-row details p { white-space: pre-wrap; }
+.assistant-reference-row > small[role="status"] { display: block; margin-top: 8px; color: #344054; }
+.assistant-request-error { color: #b42318; font-size: 12px; }
+.assistant-reference-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; color: #596579; font-size: 12px; }
+.assistant-reference-intro { margin-bottom: 24px; }
+.assistant-reference-intro p { color: #596579; font-size: 12px; }
+.assistant-flow-states > article { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid #eaecf0; }
+.assistant-flow-states > article > div { min-width: 0; }
+.assistant-flow-states strong { font-weight: 500; overflow-wrap: anywhere; }
+.assistant-flow-states small { display: block; margin-top: 6px; color: #596579; }
+.assistant-flow-states > article > button { flex-shrink: 0; }
+.assistant-reference-dot { position: absolute; right: 1px; bottom: 1px; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: #175cd3; }
+.assistant-reference-nudge { position: absolute; right: 0; bottom: calc(100% + 12px); display: flex; width: max-content; max-width: calc(100vw - 40px); gap: 4px; padding: 6px; background: #fff; border-radius: 12px; box-shadow: 0 8px 28px rgb(16 24 40 / 18%); }
+.export-task-center .assistant-reference-nudge button { border: 0; text-align: left; }
+.runtime-workspace { position: relative; min-width: 0; width: min(620px, 100%); }
+.runtime-workspace > .runtime-node-dialog { width: 100%; }
+.runtime-workspace:has(.runtime-announcement-body) { width: min(760px, 100%); }
+.runtime-workspace.is-assistant-open { display: grid; grid-template-columns: minmax(0, 620px) minmax(300px, 360px); width: min(100%, 1000px); gap: 20px; align-items: start; }
+.runtime-workspace.is-assistant-open:has(.runtime-announcement-body) { grid-template-columns: minmax(0, 760px) minmax(300px, 360px); width: min(100%, 1140px); }
+.runtime-workspace .runtime-assistant-host .export-task-center { z-index: 1; }
+.runtime-workspace.is-assistant-open .runtime-assistant-host .export-task-center { position: relative; right: auto; bottom: auto; }
+.runtime-workspace.is-assistant-open .runtime-assistant-host .export-task-panel { position: relative; right: auto; bottom: auto; width: 100% !important; max-width: 100%; height: min(640px, calc(100dvh - 48px)) !important; max-height: calc(100dvh - 48px); border-radius: 12px; }
+.runtime-workspace.is-assistant-open .runtime-assistant-host .export-task-launcher,
+.runtime-workspace.is-assistant-open .runtime-assistant-host .assistant-resize { display: none; }
+.runtime-workspace.is-assistant-open .export-task-panel > header { padding-left: 0; }
+.runtime-workspace.is-assistant-open .export-task-panel > header > button { font-size: 12px; color: #175cd3; }
+.runtime-workspace.is-assistant-open .assistant-tabs { margin-bottom: 0; }
+.runtime-workspace .export-task-panel button { min-height: 32px; }
+.runtime-workspace .runtime-assistant-host:empty { display: none; }
+@media (max-width: 980px) {
+  .runtime-workspace.is-assistant-open { display: block; width: min(620px, 100%); }
+  .runtime-workspace.is-assistant-open:has(.runtime-announcement-body) { width: min(760px, 100%); }
+  .runtime-workspace.is-assistant-open > .runtime-node-dialog { display: none; }
+  .runtime-workspace.is-assistant-open .runtime-assistant-host .export-task-panel { height: calc(100dvh - 48px) !important; }
+}
+@media (max-width: 480px) {
+  .runtime-workspace.is-assistant-open .runtime-assistant-host .export-task-panel { height: calc(100dvh - 32px - env(safe-area-inset-bottom, 0px)) !important; max-height: calc(100dvh - 32px - env(safe-area-inset-bottom, 0px)); }
+  .runtime-workspace .export-task-center button { min-height: 40px; }
+  .assistant-reference-actions { gap: 12px; }
+  .runtime-assistant-host .export-task-center { bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+}

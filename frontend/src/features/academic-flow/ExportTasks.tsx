@@ -1,7 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { workflowApi } from "./api";
 import { saveDownload } from "./download";
 import type { ExportJob } from "./runtimeTypes";
+import { WorkAssistantContext, type AssistantSession } from "./WorkAssistantContext";
+import { useFillingPreview } from "./useFillingPreview";
+import { StudentAssistantContent } from "./StudentAssistantContent";
+import "./workAssistant.css";
 
 
 type ExportTasksValue = {
@@ -17,12 +22,22 @@ export function useExportTasks() {
   return value;
 }
 
-export function ExportTasksProvider({ teacherId, audience, visible, children }: {
+export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow }: {
   teacherId: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
+  onOpenStudentFlow?: (flowId: string) => Promise<void>;
 }) {
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
+  const [session, setSession] = useState<AssistantSession | null>(null);
+  const currentSession = audience === "student" && visible ? session : null;
+  const register = useCallback((next: AssistantSession) => {
+    setSession(next);
+    return () => setSession((current) => current === next ? null : current);
+  }, []);
+  const workspaceValue = useMemo(() => ({ open, register }), [open, register]);
+  const launcherRef = useRef<HTMLButtonElement>(null);
+  const closePanel = useCallback(() => { setOpen(false); window.requestAnimationFrame(() => launcherRef.current?.focus()); }, []);
   const [size, setSize] = useState({ width: 360, height: 440 });
   const resizeOrigin = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const resize = (width: number, height: number) => setSize({
@@ -31,14 +46,47 @@ export function ExportTasksProvider({ teacherId, audience, visible, children }: 
   });
   const [tab, setTab] = useState<"notifications" | "chat" | "companions">("notifications");
   const openTasks = useCallback(() => { setTab("notifications"); setOpen(true); }, []);
+  const activeVisit = currentSession?.visitKey;
+  useEffect(() => {
+    if (!open || !activeVisit) return;
+    const frame = window.requestAnimationFrame(() => currentSession?.host.querySelector<HTMLElement>(".export-task-panel > header > button")?.focus());
+    return () => window.cancelAnimationFrame(frame);
+    // Keep input-driven context updates from moving focus back to the panel header.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeVisit]);
   useEffect(() => {
     if (!open || !visible) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); setOpen(false); }
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePanel();
     };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [open, visible]);
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [open, visible, closePanel]);
+  const fillingPreview = useFillingPreview(currentSession, open && tab === "notifications");
+  const readyCount = fillingPreview.data?.items.filter((item) => item.status === "ready"
+    && currentSession?.emptyFieldIds.includes(item.fieldId)).length ?? 0;
+  const [nudgeVisit, setNudgeVisit] = useState("");
+  const nudged = useRef(new Set<string>());
+  useEffect(() => {
+    if (!currentSession) { nudged.current.clear(); setNudgeVisit(""); return; }
+    if (!readyCount || open || nudged.current.has(currentSession.visitKey)) return;
+    nudged.current.add(currentSession.visitKey);
+    setNudgeVisit(currentSession.visitKey);
+  }, [currentSession, readyCount, open]);
+  useEffect(() => {
+    if (!nudgeVisit) return;
+    const timer = window.setTimeout(() => setNudgeVisit(""), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [nudgeVisit]);
+  const locate = (fieldId: string) => {
+    if (!currentSession) return;
+    if (window.matchMedia("(max-width: 980px)").matches) setOpen(false);
+    currentSession.locate(fieldId);
+  };
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState<string | null>(null);
   const activeRequests = useRef(new Set<string>());
@@ -121,16 +169,19 @@ export function ExportTasksProvider({ teacherId, audience, visible, children }: 
   const unread = jobs.filter((job) => !job.seen && ["completed", "failed"].includes(job.status));
   const notice = unread[0];
   const labels = { pending: "排队中", running: "正在打包", completed: "已完成", failed: "失败", expired: "已过期" };
-  return <ExportTasksContext.Provider value={{ jobs, submitting, start: (id) => void start(id), openTasks }}>
-    {children}
-    {visible && <div className="export-task-center">
-      <button type="button" className="export-task-launcher" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="work-assistant-panel" aria-label={`工作助手，${running} 个任务进行中，${unread.length} 条未读通知`} title="工作助手">
+  const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""}`} onMouseDown={(event) => event.stopPropagation()}>
+      <button ref={launcherRef} type="button" className="export-task-launcher" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="work-assistant-panel" aria-label={audience === "student" ? `工作助手${readyCount ? `，${readyCount} 项填写参考` : ""}` : `工作助手，${running} 个任务进行中，${unread.length} 条未读通知`} title="工作助手">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M2 12v4m20-4v4M9 16h6" /><circle cx="9" cy="12" r=".8" /><circle cx="15" cy="12" r=".8" />
         </svg>
         {unread.length > 0 && <span className="assistant-unread" aria-hidden="true">{unread.length > 99 ? "99+" : unread.length}</span>}
         {running > 0 && <span className="assistant-running" aria-hidden="true" />}
+        {audience === "student" && readyCount > 0 && <span className="assistant-reference-dot" aria-hidden="true" />}
       </button>
+      {!open && readyCount > 0 && nudgeVisit === currentSession?.visitKey && <section className="assistant-reference-nudge" role="status">
+        <button onClick={openTasks} type="button">有 {readyCount} 项历史参考 · 查看</button>
+        <button aria-label="关闭参考提示" onClick={() => setNudgeVisit("")} type="button">×</button>
+      </section>}
       {notice && !open && <section className="export-task-toast" role="status">
         <strong>{notice.status === "completed" ? "材料已打包" : "材料打包失败"}</strong>
         <p>{notice.flowName}</p>
@@ -160,7 +211,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children }: 
             resize(size.width + (event.key === "ArrowLeft" ? 20 : event.key === "ArrowRight" ? -20 : 0),
               size.height + (event.key === "ArrowUp" ? 20 : event.key === "ArrowDown" ? -20 : 0));
           }}>⤢</button>
-        <header><div><strong>工作助手</strong><small>{audience === "teacher" ? "教师工作空间" : "学生工作空间"}</small></div><button type="button" onClick={() => setOpen(false)} aria-label="收起工作助手">−</button></header>
+        <header><div><strong>工作助手</strong><small>{audience === "teacher" ? "教师工作空间" : "学生工作空间"}</small></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
         <nav className="assistant-tabs" aria-label="助手栏目">
           <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}>通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
           <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
@@ -170,10 +221,8 @@ export function ExportTasksProvider({ teacherId, audience, visible, children }: 
           <strong>{tab === "chat" ? "Chat" : "伙伴"}</strong>
           <span>暂未开放</span>
           <p>{tab === "chat" ? "未来在这里与助手对话。" : "未来在这里与宠物和 Agent 互动。"}</p>
-        </div> : audience === "student" ? <div className="assistant-placeholder">
-          <strong>学生通知</strong><span>尚未接入</span>
-          <p>提交与审核结果请在对应流程中查看。</p>
-        </div> : <>
+        </div> : audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate}
+          onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} /> : <>
         <p className="export-task-help">打包完成自动下载 · 文件保留 7 天</p>
         {error && <p role="alert" className="export-task-error">{error} <button type="button" onClick={() => void refresh().then(() => setError("")).catch(() => {})}>刷新</button></p>}
         {!jobs.length && <p className="export-task-help">暂无导出任务</p>}
@@ -190,6 +239,11 @@ export function ExportTasksProvider({ teacherId, audience, visible, children }: 
         </article>)}</div>
         </>}
       </section>}
-    </div>}
+    </div> : null;
+  return <ExportTasksContext.Provider value={{ jobs, submitting, start: (id) => void start(id), openTasks }}>
+    <WorkAssistantContext.Provider value={workspaceValue}>
+      {children}
+      {currentSession ? createPortal(assistant, currentSession.host) : assistant}
+    </WorkAssistantContext.Provider>
   </ExportTasksContext.Provider>;
 }

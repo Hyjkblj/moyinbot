@@ -1,13 +1,14 @@
 """Version-bound rules and read-only personal form evidence.
 
-Only rule definitions use authenticated JSON commands. Student answers are
-read from existing SQL snapshots and are never copied into the outbox/state.
+Rule definitions and minimal authorization contexts use local JSON commands.
+Student answers are read from SQL snapshots and never copied into outbox/state.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,6 +40,14 @@ class FillingTargetUnavailable(ValueError):
 
 
 class FillingHistoryUnavailable(ValueError):
+    pass
+
+
+class FillingAccessDenied(PermissionError):
+    pass
+
+
+class FillingFieldSelectionError(ValueError):
     pass
 
 
@@ -157,7 +166,7 @@ def put_filling_rules(flow_id: str, version_id: str, teacher_id: int, payload: d
 
 
 def notification_rules(connection, flow_id: str, version_id: str) -> dict:
-    """Called only inside the already authenticated outbox command."""
+    """Read rules inside an authenticated local JSON command."""
     row = connection.execute("SELECT owner_id FROM flows WHERE id=?", (flow_id,)).fetchone()
     if row is None:
         return {}
@@ -177,6 +186,109 @@ def notification_rules(connection, flow_id: str, version_id: str) -> dict:
             document = draft
     document = document or {}
     return document if document.get("flowId", flow_id) == flow_id else {}
+
+
+def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
+    """Small identity query shared by the JSON context and read-only snapshot."""
+    row = connection.execute(
+        """SELECT f.id AS flow_id, f.owner_id, v.id AS version_id,
+                  i.id AS instance_id, i.status AS instance_status,
+                  n.id AS node_instance_id, n.node_key, n.status AS node_status,
+                  n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone
+           FROM node_instances n
+           JOIN flow_instances i ON i.id=n.flow_instance_id AND i.student_account_id=?
+           JOIN student_accounts a ON a.id=i.student_account_id
+             AND a.status='active' AND a.account_kind='normal'
+           JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
+           JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
+           WHERE n.id=?
+             AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                               WHERE vv.flow_id=f.id AND vv.status='published')
+             AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=f.id
+                        AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+        (account_id, node_instance_id),
+    ).fetchone()
+    if row is None:
+        raise FillingRulesNotFound("当前节点不存在或无权访问")
+    if row["must_change_password"] or not row["phone"]:
+        raise FillingAccessDenied("请先完成学生账号验证")
+    return {key: value for key, value in dict(row).items() if key not in {"must_change_password", "phone"}}
+
+
+@command
+def student_filling_context(node_instance_id: str, account_id: int) -> dict:
+    """Authenticated local JSON read; history computation stays outside its lock."""
+    try:
+        with get_connection() as connection:
+            connection.execute("PRAGMA query_only=ON")
+            connection.execute("PRAGMA busy_timeout=1000")
+            connection.execute("BEGIN")
+            try:
+                subject = subject_key("student", account_id, connection)
+            except ValueError as exc:
+                raise FillingAccessDenied("学生账号身份已变化") from exc
+            target = _web_identity(connection, node_instance_id, account_id)
+            rules = notification_rules(connection, target["flow_id"], target["version_id"])
+    except sqlite3.DatabaseError as exc:
+        # Marshal a registered exception through the JSON service, never a raw
+        # database error that the RPC client would turn into a plain ValueError.
+        raise FillingHistoryUnavailable("个人参考暂不可用") from exc
+    return {"subjectKey": subject, "targetIdentity": target, "rules": rules}
+
+
+def student_filling_target(connection, context: dict, field_ids: list[str] | None, *, now: datetime) -> dict:
+    """Project a real student's currently writable form without advancing state.
+
+    Unlike notification_target, server drafts do not filter fields: the browser
+    may have cleared a previously saved answer without saving the new draft.
+    """
+    role, account_id = subject_identity(context["subjectKey"])
+    try:
+        current_subject = subject_key(role, account_id, connection)
+    except ValueError as exc:
+        raise FillingAccessDenied("学生账号身份已变化") from exc
+    if role != "student" or current_subject != context["subjectKey"]:
+        raise FillingAccessDenied("学生账号代次已变化")
+    expected = context["targetIdentity"]
+    current = _web_identity(connection, expected["node_instance_id"], account_id)
+    if current != expected:
+        raise FillingTargetUnavailable("当前填写节点已变化，请刷新后重试")
+    if current["instance_status"] != "in_progress" or current["node_status"] not in WRITABLE_STATES:
+        raise FillingTargetUnavailable("当前节点不可填写")
+    config = version_config(connection, current["version_id"])
+    try:
+        node = form_node(config, current["node_key"])
+    except ValueError as exc:
+        raise FillingTargetUnavailable("当前节点暂不支持个人填写参考") from exc
+    _, skipped, ready = resolve_routes(connection, current["instance_id"], config)
+    deadlines = resolve_deadlines(config)
+    overrides = connection.execute(
+        "SELECT node_key,deadline_at FROM node_deadline_overrides WHERE flow_instance_id=?",
+        (current["instance_id"],),
+    ).fetchall()
+    deadlines.update({row["node_key"]: row["deadline_at"] for row in overrides})
+    key = current["node_key"]
+    if (key in skipped or key not in ready
+            or pending_node_status(True, node.get("startAt"), deadlines.get(key), now, kind="form") != "available"):
+        raise FillingTargetUnavailable("当前节点尚未开放、已截止或不在当前分支")
+    fields = [field for field in normalize_form_fields(node.get("infoFields", []))
+              if field["type"] in {"text", "textarea"}]
+    if field_ids is not None:
+        if (not 1 <= len(field_ids) <= 20 or len(set(field_ids)) != len(field_ids)
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 100 for key in field_ids)):
+            raise FillingFieldSelectionError("每次请选择 1 至 20 个不重复字段")
+        selected = set(field_ids)
+        if not selected <= {field["id"] for field in fields}:
+            raise FillingFieldSelectionError("所选字段不是当前节点的有效文本字段")
+        fields = [field for field in fields if field["id"] in selected]
+    return {"instanceId": current["instance_id"], "flowVersionId": current["version_id"],
+            "nodeInstanceId": current["node_instance_id"], "nodeKey": key,
+            "attemptNo": current["attempt_no"],
+            "fields": [{"nodeKey": key, "nodeTitle": node.get("title") or "信息填写",
+                        "field": field, "schemaHash": schema_hash(node)} for field in fields],
+            "targetHash": digest({"identity": current, "config": config,
+                                  "ready": sorted(ready), "skipped": sorted(skipped), "deadlines": deadlines})}
 
 
 def notification_target(connection, context: dict, *, now: datetime | None = None) -> dict | None:

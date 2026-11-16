@@ -1,4 +1,4 @@
-"""Ephemeral, deterministic filling references for an existing leased message."""
+"""Ephemeral deterministic references for leased notices and real student forms."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from app.repositories.personal_filling import (
     digest,
     notification_target,
     source_record,
+    student_filling_context,
+    student_filling_target,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,43 +126,85 @@ def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: 
             "evidenceHasMore": len(evidence) > 3, "coverage": "current_retained_registered_records"}
 
 
-def build_filling_preview(context: dict) -> tuple[dict, str]:
-    """Bounded SQL snapshot; no model calls or JSON single-writer lock."""
-    now, started = datetime.now(UTC), time.monotonic()
+def _field_items(connection, context: dict, fields: list[dict], now: datetime, deadline: float) -> tuple[list, list]:
+    """Shared field evaluation; authorization remains with each entry wrapper."""
     items, signatures = [], []
+    rules = context.get("rules") or {}
+    mapped = {(rule["targetNodeKey"], rule["targetFieldId"]): rule for rule in rules.get("rules", [])}
+    for target_field in fields[:MAX_FIELDS]:
+        if time.monotonic() > deadline:
+            raise TimeoutError("填写参考计算超时")
+        field = target_field["field"]
+        item = {"nodeTitle": target_field["nodeTitle"], "fieldLabel": field["label"],
+                "nodeKey": target_field["nodeKey"], "fieldId": field["id"],
+                "status": "unmapped", "suggestedValue": None,
+                "basis": "暂无已核对的历史字段规则，请按实际情况填写。"}
+        rule = mapped.get((target_field["nodeKey"], field["id"]))
+        if rule:
+            try:
+                if rule["targetSchemaHash"] != target_field["schemaHash"]:
+                    raise FillingRulesConflict("待填字段含义已变化")
+                item.update(_evaluate(connection, context, rule, now, signatures, deadline))
+            except (FillingTargetUnavailable, FillingHistoryUnavailable):
+                raise
+            except (ValueError, KeyError, StopIteration, TypeError):
+                item.update(status="conflict", suggestedValue=None,
+                            basis="历史字段规则、日期或记录有冲突，暂不建议数字，请按实际情况填写。")
+        items.append(item)
+    return items, signatures
+
+
+def build_filling_preview(context: dict) -> tuple[dict, str]:
+    """Bounded notification snapshot; no model calls or JSON writer lock."""
+    now, started = datetime.now(UTC), time.monotonic()
     with get_connection() as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("PRAGMA busy_timeout=1000")
         connection.set_progress_handler(lambda: int(time.monotonic() - started > QUERY_SECONDS), 1000)
         connection.execute("BEGIN")
         target = notification_target(connection, context, now=now)
-        rules = context.get("rules") or {}
-        mapped = {(rule["targetNodeKey"], rule["targetFieldId"]): rule for rule in rules.get("rules", [])}
         fields = target["fields"] if target else []
-        for target_field in fields[:MAX_FIELDS]:
-            if time.monotonic() - started > QUERY_SECONDS:
-                raise TimeoutError("填写参考计算超时")
-            field = target_field["field"]
-            item = {"nodeTitle": target_field["nodeTitle"], "fieldLabel": field["label"],
-                    "nodeKey": target_field["nodeKey"], "fieldId": field["id"],
-                    "status": "unmapped", "suggestedValue": None,
-                    "basis": "暂无已核对的历史字段规则，请按实际情况填写。"}
-            rule = mapped.get((target_field["nodeKey"], field["id"]))
-            if rule:
-                try:
-                    if rule["targetSchemaHash"] != target_field["schemaHash"]:
-                        raise FillingRulesConflict("待填字段含义已变化")
-                    item.update(_evaluate(connection, context, rule, now, signatures, started + QUERY_SECONDS))
-                except (FillingTargetUnavailable, FillingHistoryUnavailable):
-                    raise
-                except (ValueError, KeyError, StopIteration, TypeError):
-                    item.update(status="conflict", suggestedValue=None,
-                                basis="历史字段规则、日期或记录有冲突，暂不建议数字，请按实际情况填写。")
-            items.append(item)
+        items, signatures = _field_items(connection, context, fields, now, started + QUERY_SECONDS)
     preview = {"status": "ready" if items else "empty", "eventKey": context["eventKey"],
                "asOf": now.isoformat(), "items": items, "hasMore": len(fields) > MAX_FIELDS}
     return preview, digest({"subject": context["subjectKey"], "target": target,
-                            "rules": rules, "sources": signatures})
+                            "rules": context.get("rules") or {}, "sources": signatures})
+
+
+def _student_preview_snapshot(context: dict, field_ids: list[str] | None, deadline: float) -> tuple[dict, str]:
+    now = datetime.now(UTC)
+    with get_connection() as connection:
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("PRAGMA busy_timeout=1000")
+        connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        connection.execute("BEGIN")
+        target = student_filling_target(connection, context, field_ids, now=now)
+        fields = target["fields"]
+        items, signatures = _field_items(connection, context, fields, now, deadline)
+    if time.monotonic() > deadline:
+        raise TimeoutError("填写参考计算超时")
+    visible_keys = {"fieldId", "fieldLabel", "status", "suggestedValue", "unit", "operation", "basis"}
+    preview = {key: target[key] for key in (
+        "instanceId", "flowVersionId", "nodeInstanceId", "nodeKey", "attemptNo",
+    )}
+    preview.update(status="ready" if items else "empty", asOf=now.isoformat(),
+                   items=[{key: value for key, value in item.items() if key in visible_keys} for item in items],
+                   hasMore=len(fields) > MAX_FIELDS)
+    return preview, digest({"subject": context["subjectKey"], "target": target,
+                            "rules": context.get("rules") or {}, "sources": signatures})
+
+
+def student_filling_preview(node_instance_id: str, account_id: int, field_ids: list[str] | None = None) -> dict:
+    """Read current references without any Bot binding, notification or writes."""
+    context = student_filling_context(node_instance_id, account_id)
+    deadline = time.monotonic() + QUERY_SECONDS
+    _, fingerprint = _student_preview_snapshot(context, field_ids, deadline)
+    preview, current_fingerprint = _student_preview_snapshot(context, field_ids, deadline)
+    if fingerprint != current_fingerprint:
+        raise FillingTargetUnavailable("填写参考来源已变化，请刷新后重试")
+    if context != student_filling_context(node_instance_id, account_id):
+        raise FillingTargetUnavailable("账号、节点或填写参考规则已变化，请刷新后重试")
+    return preview
 
 
 def validate_with_filling_preview(event_id: str, worker_id: str, *, channel_id: str, platform: str) -> dict:

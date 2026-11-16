@@ -1,12 +1,14 @@
 import hashlib
+import sqlite3
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.extension_state import StateConflict, StateUnavailable
 from app.services.image_compression import compress_image_to_jpeg
 from app.domain.form_fields import FormAnswerValidationError
 from app.domain.answer_sheet import AnswerSheetSubmissionError
@@ -57,8 +59,43 @@ from app.services.security import get_authenticated_student, get_current_runtime
 from app.services.scan_materials import inspect_scan_material
 
 from app.services.student_presence import record_heartbeat
+from app.repositories.personal_filling import (
+    FillingAccessDenied,
+    FillingFieldSelectionError,
+    FillingHistoryUnavailable,
+    FillingRulesNotFound,
+    FillingTargetUnavailable,
+)
+from app.services.personal_filling import student_filling_preview
 
 router = APIRouter()
+
+
+@router.get("/node-instances/{node_instance_id}/filling-preview")
+def get_student_filling_preview(
+    node_instance_id: str,
+    request: Request,
+    response: Response,
+    field_ids: Annotated[list[str] | None, Query(alias="fieldIds", max_length=20)] = None,
+    student: dict[str, object] = Depends(get_current_student),
+) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store"
+    if "x-flow-preview-token" in request.headers:
+        raise HTTPException(403, "教师预览不提供个人历史参考", headers={"Cache-Control": "no-store"})
+    try:
+        return student_filling_preview(node_instance_id, int(student["id"]), field_ids)
+    except FillingAccessDenied as exc:
+        raise HTTPException(403, "学生身份已失效，请重新登录", headers={"Cache-Control": "no-store"}) from exc
+    except FillingRulesNotFound as exc:
+        raise HTTPException(404, "当前节点不存在或无权访问", headers={"Cache-Control": "no-store"}) from exc
+    except FillingFieldSelectionError as exc:
+        raise HTTPException(422, str(exc), headers={"Cache-Control": "no-store"}) from exc
+    except (FillingTargetUnavailable, StateConflict) as exc:
+        raise HTTPException(409, "当前填写状态或参考已变化，请刷新后重试",
+                            headers={"Cache-Control": "no-store"}) from exc
+    except (FillingHistoryUnavailable, StateUnavailable, TimeoutError, sqlite3.DatabaseError) as exc:
+        raise HTTPException(503, "个人参考暂不可用，仍可继续填写",
+                            headers={"Cache-Control": "no-store"}) from exc
 
 
 @router.post("/presence/heartbeat")
