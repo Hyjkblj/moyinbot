@@ -5,6 +5,7 @@ import { ApiError } from "./api";
 import { sendAssistantMessage } from "./assistantApi";
 import { assistantHistory, isAssistantActionAllowed, type ActionScope, type AssistantAction, type ChatContext, type ChatTurn } from "./assistantProtocol";
 import type { AssistantQuestion, WorkAssistantSession } from "./WorkAssistantContext";
+import { AssistantIcon } from "./AssistantIcon";
 
 const allowedMarkdown = ["p", "strong", "em", "ul", "ol", "li", "code", "pre", "blockquote", "br", "h3", "h4", "hr"];
 
@@ -116,11 +117,16 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     <div className="assistant-chat-context">
       <div><strong>{session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
-      <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>清空对话</button>
+      <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>{audience === "teacher" && <AssistantIcon name="clear" size={14} />}清空对话</button>
     </div>
-    <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>
+    {audience === "teacher" ? <details className="assistant-model-info"><summary>对话与隐私</summary><p>问题{session ? "及必要任务内容" : "及必要流程摘要"}将发送至 DeepSeek。流程状态以系统查询为准。</p></details>
+      : <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>}
     <div className="assistant-chat-transcript" role="log" aria-label="助手对话" aria-relevant="additions">
-      {!turns.length && <p className="assistant-muted">{!session ? "有什么可以帮你？" : session.kind === "student_node" ? "可询问填写要求、历史参考的依据或退回意见。" : "可询问已保存配置、进度口径或导出状态。"}</p>}
+      {!turns.length && (audience === "teacher" ? <div className="assistant-chat-welcome">
+        <span className="assistant-empty-mark"><AssistantIcon name="assistant" size={30} /></span>
+        <h3>今天需要处理什么？</h3>
+        <div className="assistant-question-shortcuts">{(session ? ["当前任务进展如何？", "请解释当前任务的主要要求。"] : ["哪些流程已全部完成？", "查看我的流程进度"]).map((prompt) => <button type="button" key={prompt} disabled={sending} onClick={() => { setMessage(prompt); setFieldIds(undefined); setError(""); inputRef.current?.focus(); }}><AssistantIcon name="chat" size={15} /><span>{prompt}</span></button>)}</div>
+      </div> : <p className="assistant-muted">{!session ? "有什么可以帮你？" : session.kind === "student_node" ? "可询问填写要求、历史参考的依据或退回意见。" : "可询问已保存配置、进度口径或导出状态。"}</p>)}
       {turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>
         <div className="assistant-chat-question"><small>你</small><p>{turn.message}</p></div>
         <div className="assistant-chat-answer"><small>工作助手 · {new Date(turn.reply.asOf).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small>
@@ -136,15 +142,15 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     </div>
     <form className="assistant-chat-compose" onSubmit={(event) => void submit(event)}>
       {selectedText && <label className="assistant-selected-text">本次附带的文字（可修改）<textarea value={selectedText} onChange={(event) => setSelectedText(event.target.value)} maxLength={2_000} rows={3} /><button type="button" onClick={() => setSelectedText("")}>移除附带文字</button></label>}
-      <label className="assistant-chat-input-label" htmlFor="assistant-chat-message">{session ? "询问当前任务" : "发送消息"}</label>
-      <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder={session ? "例如：这个参考值是如何得出的？" : "输入你的问题…"} disabled={sending} />
+      <label className={`assistant-chat-input-label${audience === "teacher" ? " assistant-sr-only" : ""}`} htmlFor="assistant-chat-message">{session ? "询问当前任务" : "发送消息"}</label>
+      <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder={audience === "teacher" ? "输入问题…" : session ? "例如：这个参考值是如何得出的？" : "输入你的问题…"} disabled={sending} />
       <div className="assistant-chat-compose-actions">
         <button type="button" disabled={sending} onMouseDown={(event) => event.preventDefault()} onClick={() => {
           const text = selectedPageText();
           if (text) { setSelectedText(text); setError(""); }
           else setError("请先选中需要询问的文字，再点击此处。不会自动发送整份表单。");
-        }}>附带选中文字</button>
-        {sending ? <button type="button" onClick={stop}>停止</button> : <button type="submit" disabled={!message.trim()}>发送</button>}
+        }}>{audience === "teacher" && <AssistantIcon name="attach" size={15} />}{audience === "teacher" ? "附带文字" : "附带选中文字"}</button>
+        {sending ? <button type="button" onClick={stop}>停止</button> : <button type="submit" disabled={!message.trim()}>{audience === "teacher" && <AssistantIcon name="send" size={15} />}发送</button>}
       </div>
       {sending && <p role="status" className="assistant-muted">正在生成回答…</p>}
       {error && <p role="alert" className="assistant-request-error">{error}</p>}

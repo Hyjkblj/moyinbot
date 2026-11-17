@@ -1,4 +1,6 @@
 .assistant-student-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
+.assistant-icon { flex: 0 0 auto; vertical-align: middle; }
+.assistant-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .assistant-teacher-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
 .assistant-teacher-content h3 { margin: 0; font-size: 14px; line-height: 1.5; }
 .assistant-teacher-content p { line-height: 1.6; overflow-wrap: anywhere; }
@@ -109,4 +111,117 @@
   .runtime-workspace .export-task-center button { min-height: 40px; }
   .assistant-reference-actions { gap: 12px; }
   .runtime-assistant-host .export-task-center { bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+}
+
+/* Teacher assistant: a compact blue-and-white work surface. */
+.is-teacher-assistant .export-task-panel {
+  --assistant-blue: #175cd3;
+  --assistant-ink: #1c304b;
+  --assistant-muted: #53657d;
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  color: var(--assistant-ink);
+  box-shadow: 0 16px 56px rgb(23 49 86 / 20%);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.is-teacher-assistant .export-task-panel ::selection { background: #dbeafe; color: #133b76; }
+.is-teacher-assistant .export-task-panel :is(button, textarea, summary):focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.is-teacher-assistant .export-task-panel :is(.assistant-teacher-content, .assistant-chat-transcript, .assistant-chat-compose) { scrollbar-width: thin; scrollbar-color: #c0cede transparent; scrollbar-gutter: stable; }
+.is-teacher-assistant .export-task-panel button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 34px; padding: 6px 10px; border: 1px solid #dce5ef; border-radius: 8px;
+  background: #fff; color: #234d84; font-size: 12px; font-weight: 500; line-height: 1.5;
+  cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease;
+}
+.is-teacher-assistant .export-task-panel button:hover:not(:disabled) { background: #edf4ff; border-color: #b6cdf0; }
+.is-teacher-assistant .export-task-panel button:disabled { opacity: .5; cursor: not-allowed; }
+.is-teacher-assistant .export-task-panel .assistant-primary,
+.is-teacher-assistant .export-task-panel button[type="submit"] { color: #fff; border-color: var(--assistant-blue); background: var(--assistant-blue); }
+.is-teacher-assistant .export-task-panel :is(.assistant-primary, button[type="submit"]):hover:not(:disabled) { background: #124daF; border-color: #124daf; }
+.is-teacher-assistant .export-task-panel > header { padding: 2px 0 18px; }
+.is-teacher-assistant .export-task-panel > header > div { display: flex; align-items: center; gap: 10px; }
+.is-teacher-assistant .export-task-panel > header strong { font-size: 17px; font-weight: 650; }
+.is-teacher-assistant .export-task-panel > header > button { width: 34px; padding: 0; border: 0; color: var(--assistant-muted); background: #f4f7fb; }
+.is-teacher-assistant .assistant-brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; color: #175cd3; background: #edf4ff; }
+.is-teacher-assistant .export-task-panel .assistant-resize { width: 20px; height: 20px; min-height: 20px; padding: 0; border: 0; border-radius: 0; color: #697e99; background: transparent; cursor: nwse-resize; }
+.is-teacher-assistant .assistant-tabs { padding: 0; gap: 0; border-radius: 0; background: transparent; border-bottom: 1px solid #e5ecf4; }
+.is-teacher-assistant .assistant-tabs button { min-width: 0; min-height: 42px; padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--assistant-muted); background: transparent; }
+.is-teacher-assistant .assistant-tabs button[aria-pressed="true"] { border-bottom-color: #175cd3; color: #175cd3; background: transparent; box-shadow: none; }
+.is-teacher-assistant .assistant-teacher-content { padding-top: 22px; padding-right: 2px; }
+.is-teacher-assistant :is(.assistant-section-heading h3, .assistant-export-content > h3) { display: flex; align-items: center; gap: 8px; color: var(--assistant-ink); font-size: 14px; }
+.is-teacher-assistant .assistant-section-heading h3 { min-width: 0; overflow-wrap: anywhere; }
+.is-teacher-assistant :is(.assistant-section-heading h3, .assistant-export-content > h3) > svg { color: #175cd3; }
+.is-teacher-assistant .assistant-section-heading > button { border-color: transparent; background: transparent; flex-shrink: 0; }
+.is-teacher-assistant .assistant-teacher-summary { padding-bottom: 22px; margin-bottom: 22px; border-color: #e5ecf4; }
+.is-teacher-assistant .assistant-scope-options { flex-wrap: wrap; gap: 6px; }
+.is-teacher-assistant .assistant-scope-options button { min-height: 30px; padding: 4px 9px; background: #f6f8fc; border-color: transparent; color: var(--assistant-muted); }
+.is-teacher-assistant .assistant-scope-options button[aria-pressed="true"] { background: #eaf2ff; color: #175cd3; border-color: #c5d9f6; }
+.is-teacher-assistant .assistant-summary-counts { gap: 0; padding: 2px 0; border-block: 1px solid #e5ecf4; }
+.is-teacher-assistant .assistant-summary-counts > div { padding: 12px 6px; background: transparent; border-radius: 0; }
+.is-teacher-assistant .assistant-summary-counts dt { color: var(--assistant-muted); }
+.is-teacher-assistant .assistant-summary-counts dd { margin-top: 3px; font-size: 22px; font-weight: 600; }
+.is-teacher-assistant .assistant-summary-counts > div:nth-child(2) dd { color: #067647; }
+.is-teacher-assistant .assistant-summary-review { padding: 10px 12px; border-radius: 8px; background: #edf4ff; color: #234d84; }
+.is-teacher-assistant .assistant-query-time { color: var(--assistant-muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+.is-teacher-assistant .assistant-reference-actions:empty { display: none; }
+.is-teacher-assistant .assistant-teacher-flows { margin-bottom: 28px; }
+.is-teacher-assistant .assistant-flow-states > article { padding: 16px 0; align-items: flex-start; border-color: #e5ecf4; }
+.is-teacher-assistant .assistant-flow-states > article:first-of-type { border-top: 0; }
+.is-teacher-assistant .assistant-flow-states > article > div { flex: 1; }
+.is-teacher-assistant .assistant-flow-states strong { font-size: 13px; font-weight: 550; }
+.is-teacher-assistant .assistant-flow-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; color: var(--assistant-muted); font-variant-numeric: tabular-nums; }
+.is-teacher-assistant .assistant-flow-completed { margin-left: 0; padding: 2px 6px; border-radius: 4px; background: #eaf7ef; color: #067647; font-size: 11px; }
+.is-teacher-assistant .assistant-flow-meter { display: block; appearance: none; width: 100%; height: 4px; margin-top: 10px; border: 0; border-radius: 4px; background: #eaf0f7; overflow: hidden; }
+.is-teacher-assistant .assistant-flow-meter::-webkit-progress-bar { background: #eaf0f7; }
+.is-teacher-assistant .assistant-flow-meter::-webkit-progress-value { background: #4d87de; border-radius: 4px; }
+.is-teacher-assistant .assistant-flow-meter::-moz-progress-bar { background: #4d87de; border-radius: 4px; }
+.is-teacher-assistant .assistant-export-content { padding-top: 22px; border-top: 1px solid #e5ecf4; }
+.is-teacher-assistant .export-task-list article { padding: 16px 0; border-color: #e5ecf4; }
+.is-teacher-assistant .export-task-list article:first-child { border-top: 0; }
+.is-teacher-assistant .export-task-heading { gap: 8px; }
+.is-teacher-assistant .export-task-heading strong { font-size: 13px; font-weight: 550; }
+.is-teacher-assistant .export-task-state { padding: 2px 6px; background: #edf4ff; border-radius: 4px; font-size: 11px; }
+.is-teacher-assistant .export-task-state.is-completed { background: #eaf7ef; }
+.is-teacher-assistant .export-task-state.is-failed { background: #fff0ed; }
+.is-teacher-assistant .export-task-state.is-expired { background: #f1f4f8; }
+.is-teacher-assistant .export-task-list small { font-size: 11px; color: var(--assistant-muted); }
+.is-teacher-assistant .export-task-actions { gap: 8px; margin-top: 12px; }
+.is-teacher-assistant .assistant-chat-pane { padding-top: 16px; }
+.is-teacher-assistant .assistant-chat-pane > .assistant-scope-options { margin-top: 0; }
+.is-teacher-assistant .assistant-chat-context { gap: 8px; }
+.is-teacher-assistant .assistant-chat-context strong { color: var(--assistant-ink); }
+.is-teacher-assistant .assistant-chat-context > button { min-height: 30px; padding: 4px 6px; background: transparent; border-color: transparent; color: var(--assistant-muted); }
+.is-teacher-assistant .assistant-model-info { flex-shrink: 0; margin: 6px 0 10px; color: var(--assistant-muted); font-size: 11px; }
+.is-teacher-assistant .assistant-model-info summary { cursor: pointer; width: fit-content; padding: 3px 0; }
+.is-teacher-assistant .assistant-model-info p { margin: 4px 0; line-height: 1.6; }
+.is-teacher-assistant .assistant-chat-transcript { padding-right: 2px; }
+.is-teacher-assistant .assistant-chat-welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(240px, 100%); padding: 20px 4px; box-sizing: border-box; }
+.is-teacher-assistant .assistant-empty-mark { display: grid; place-items: center; width: 60px; height: 60px; padding: 0; border-radius: 16px; color: #175cd3; background: #edf4ff; }
+.is-teacher-assistant .assistant-chat-welcome h3 { margin: 16px 0 20px; font-size: 16px; font-weight: 600; text-align: center; }
+.is-teacher-assistant .assistant-question-shortcuts { display: flex; flex-direction: column; align-self: stretch; gap: 8px; }
+.is-teacher-assistant .assistant-question-shortcuts button { justify-content: flex-start; padding: 10px 12px; background: #f6f8fc; border-color: transparent; text-align: left; }
+.is-teacher-assistant .assistant-question-shortcuts span { overflow-wrap: anywhere; }
+.is-teacher-assistant .assistant-chat-question { margin-left: 24px; padding: 10px 14px; background: #eaf2ff; border-radius: 12px 12px 4px 12px; }
+.is-teacher-assistant .assistant-chat-answer { padding: 2px 2px 8px; }
+.is-teacher-assistant .assistant-chat-turn small { color: var(--assistant-muted); }
+.is-teacher-assistant .assistant-chat-compose { padding-top: 12px; border-color: #e5ecf4; }
+.is-teacher-assistant .assistant-chat-compose textarea { border-color: #d6e1ee; border-radius: 10px; background: #f8faff; padding: 10px 12px; caret-color: #175cd3; }
+.is-teacher-assistant .assistant-chat-compose textarea::placeholder { color: #586e8a; }
+.is-teacher-assistant .assistant-chat-compose-actions { margin-top: 10px; }
+.is-teacher-assistant .assistant-chat-compose-actions > button:first-child { color: var(--assistant-muted); border-color: transparent; padding-left: 0; }
+.is-teacher-assistant .assistant-chat-compose-actions > button:last-child { padding-inline: 16px; }
+.is-teacher-assistant .assistant-placeholder { gap: 14px; }
+.is-teacher-assistant .assistant-placeholder strong { font-size: 16px; }
+.is-teacher-assistant .assistant-placeholder > span:not(.assistant-empty-mark) { background: transparent; font-size: 12px; color: var(--assistant-muted); padding: 0; }
+@media (max-width: 480px) {
+  .is-teacher-assistant .export-task-panel { padding: 16px; max-width: calc(100vw - 24px); }
+  .is-teacher-assistant .export-task-panel button { min-height: 40px; }
+  .is-teacher-assistant .assistant-chat-context { flex-wrap: wrap; }
+  .is-teacher-assistant .assistant-chat-welcome { padding-block: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-teacher-assistant .export-task-panel button { transition: none; }
 }

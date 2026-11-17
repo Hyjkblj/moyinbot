@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError } from "./api";
 import { getTeacherAssistantFlows } from "./assistantApi";
 import type { TeacherAssistantFlows } from "./assistantProtocol";
+import { AssistantIcon } from "./AssistantIcon";
 
 export function TeacherAssistantFlowList({ revision, onOpenFlow }: {
   revision: number;
@@ -44,7 +45,7 @@ export function TeacherAssistantFlowList({ revision, onOpenFlow }: {
 
   const current = loadedOffset === offset ? data : null;
   return <section className="assistant-flow-states assistant-teacher-flows" aria-label="我的流程">
-    <div className="assistant-section-heading"><h3>我的流程</h3><button type="button" onClick={() => setRefresh((value) => value + 1)}>刷新</button></div>
+    <div className="assistant-section-heading"><h3><AssistantIcon name="flow" size={17} />我的流程</h3><button type="button" onClick={() => setRefresh((value) => value + 1)}><AssistantIcon name="refresh" size={14} />刷新</button></div>
     {error ? <p role="status" className="assistant-request-error">{error}</p>
       : !current ? <p role="status" className="assistant-muted">正在读取流程状态…</p>
         : !current.items.length ? <p className="assistant-muted">{offset ? "本页暂无流程。" : "暂无已发布流程。"}</p>
@@ -53,6 +54,7 @@ export function TeacherAssistantFlowList({ revision, onOpenFlow }: {
               <p className="assistant-flow-progress">版本 {flow.versionNo} · 已完成 {flow.completedCount}/{flow.participantCount}
                 {flow.participantCount > 0 && flow.completedCount === flow.participantCount && <span className="assistant-flow-completed">全部完成</span>}
               </p>
+              {flow.participantCount > 0 && <progress className="assistant-flow-meter" value={Math.max(0, Math.min(flow.completedCount, flow.participantCount))} max={flow.participantCount} aria-label={`${flow.flowName}，已完成 ${flow.completedCount} / ${flow.participantCount}`} />}
             </div>
             {onOpenFlow && <button type="button" onClick={() => onOpenFlow(flow.flowId)}>查看</button>}
           </article>)}

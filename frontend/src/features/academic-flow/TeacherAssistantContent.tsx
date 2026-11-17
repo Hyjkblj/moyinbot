@@ -4,6 +4,7 @@ import { getTeacherAssistantSummary } from "./assistantApi";
 import type { AssistantAction, TeacherAssistantSummary } from "./assistantProtocol";
 import type { TeacherFlowSession } from "./WorkAssistantContext";
 import { TeacherAssistantFlowList } from "./TeacherAssistantFlowList";
+import { AssistantIcon } from "./AssistantIcon";
 
 export function TeacherAssistantContent({ session, revision, onAsk, onAction, onOpenFlow, children }: {
   session: TeacherFlowSession | null;
@@ -49,12 +50,12 @@ export function TeacherAssistantContent({ session, revision, onAsk, onAction, on
 
   return <div className="assistant-teacher-content">
     {session ? <section className="assistant-teacher-summary" aria-label="当前流程摘要">
-      <div className="assistant-section-heading"><h3>{session.flowName}</h3>{versionId && <button type="button" onClick={() => setRefresh((value) => value + 1)}>刷新</button>}</div>
+      <div className="assistant-section-heading"><h3>{session.flowName}</h3>{versionId && <button type="button" onClick={() => setRefresh((value) => value + 1)}><AssistantIcon name="refresh" size={14} />刷新</button>}</div>
       {session.publishedVersionId && <div className="assistant-scope-options" aria-label="助手解释的配置范围">
         <button type="button" aria-pressed={session.scope === "published_version"} onClick={() => session.changeScope("published_version")}>已发布版本</button>
         <button type="button" aria-pressed={session.scope === "saved_draft"} onClick={() => session.changeScope("saved_draft")}>已保存草稿</button>
       </div>}
-      {session.scope === "saved_draft" ? <p className="assistant-muted">{session.publishedVersionId ? "当前解释已保存草稿；运行进度请切到已发布版本。" : "尚未发布，暂无运行进度。"}未保存的修改不会自动发送。</p>
+      {session.scope === "saved_draft" ? <p className="assistant-muted">{session.publishedVersionId ? "已保存草稿 · 切到已发布版本查看进度" : "尚未发布 · 暂无运行进度"}</p>
         : error ? <p role="status" className="assistant-request-error">{error}</p>
           : !summary || loadedKey !== queryKey ? <p className="assistant-muted" role="status">正在读取当前流程摘要…</p>
             : <>
@@ -70,8 +71,8 @@ export function TeacherAssistantContent({ session, revision, onAsk, onAction, on
               <small className="assistant-query-time">查询于 {new Date(summary.asOf).toLocaleTimeString("zh-CN")}</small>
               <div className="assistant-reference-actions">{summary.actions.map((action) => <button type="button" key={action.id} onClick={() => onAction(action)}>{action.label}</button>)}</div>
             </>}
-      <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.scope === "saved_draft" ? "请解释当前已保存流程的主要步骤和要求。" : "请解释当前流程进度和人工待审核数量的统计口径。")}>问助手</button>
-        {versionId && <button type="button" onClick={session.openProgress}>查看完整进度</button>}
+      <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.scope === "saved_draft" ? "请解释当前已保存流程的主要步骤和要求。" : "请解释当前流程进度和人工待审核数量的统计口径。")}><AssistantIcon name="chat" size={15} />问助手</button>
+        {versionId && <button type="button" className="assistant-primary" onClick={session.openProgress}>查看完整进度</button>}
       </div>
     </section> : null}
     <TeacherAssistantFlowList revision={revision} onOpenFlow={onOpenFlow} />
