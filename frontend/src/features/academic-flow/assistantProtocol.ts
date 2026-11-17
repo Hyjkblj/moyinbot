@@ -10,7 +10,7 @@ export type AssistantAction = {
 };
 
 export type ChatContext =
-  | { kind: "general" }
+  | { kind: "general"; currentFlowId?: string; currentInstanceId?: string }
   | { kind: "student_node"; nodeInstanceId: string; fieldIds: string[] }
   | { kind: "teacher_flow"; flowId: string; scope: "saved_draft" | "published_version"; versionId?: string; nodeKey?: string }
   | { kind: "teacher_export"; jobId: string };
@@ -60,6 +60,11 @@ export type TeacherAssistantFlows = {
 
 export type ChatTurn = { message: string; reply: AssistantReply };
 
+export function homepageChatContext(audience: "student" | "teacher", flowId?: string | null, instanceId?: string | null): Extract<ChatContext, { kind: "general" }> {
+  return audience === "teacher" && flowId ? { kind: "general", currentFlowId: flowId }
+    : audience === "student" && instanceId ? { kind: "general", currentInstanceId: instanceId } : { kind: "general" };
+}
+
 // Browser history is untrusted input; send only bounded, complete user/assistant pairs.
 export function assistantHistory(turns: ChatTurn[]) {
   const messages: { role: "user" | "assistant"; content: string }[] = [];
@@ -67,7 +72,8 @@ export function assistantHistory(turns: ChatTurn[]) {
   for (const turn of turns.slice(-4).reverse()) {
     const pair = [
       { role: "user" as const, content: turn.message },
-      { role: "assistant" as const, content: turn.reply.answer.slice(0, 2_000) },
+      { role: "assistant" as const, content: turn.reply.citations.some((citation) => citation.id === "workspace-flows")
+        ? "上一轮为系统只读流程查询，具体结果未附带；请以当前查询为准。" : turn.reply.answer.slice(0, 2_000) },
     ];
     const size = pair.reduce((sum, entry) => sum + entry.content.length, 0);
     if (length + size > 8_000) break;

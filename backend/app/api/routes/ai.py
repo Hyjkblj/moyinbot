@@ -101,8 +101,10 @@ async def ai_assist(payload: AssistRequest, request: Request):
         raise HTTPException(503, "Chat 尚未配置或暂时关闭，请继续使用通知和原业务页面")
     context = payload.context.model_dump(exclude_none=True)
     account_id = int(identity["id"])
+    history = [item.model_dump() for item in payload.history]
     with assistant_chat.limits.reserve(payload.audience, account_id):
-        snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id)
+        snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
+                                           payload.message, history)
         if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
             raise AssistantContextConflict("任务版本已变化")
         generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
@@ -110,7 +112,8 @@ async def ai_assist(payload: AssistRequest, request: Request):
         current_identity = await asyncio.to_thread(_identity, request, payload.audience)
         if int(current_identity["id"]) != account_id:
             raise AssistantContextConflict("账号已变化")
-        current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id)
+        current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
+                                          payload.message, history)
         if current["verificationKey"] != snapshot["verificationKey"]:
             raise AssistantContextConflict("任务或来源已变化")
         return assistant_chat.response(payload, snapshot, generated)

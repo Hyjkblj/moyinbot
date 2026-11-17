@@ -38,12 +38,13 @@ function selectedPageText() {
   return window.getSelection()?.toString().slice(0, 2_000) ?? "";
 }
 
-export function AssistantChat({ session, audience, active, question, onAction }: {
+export function AssistantChat({ session, audience, active, question, onAction, generalContext }: {
   session: WorkAssistantSession | null;
   audience: "teacher" | "student";
   active: boolean;
   question: AssistantQuestion | null;
   onAction: (action: AssistantAction) => void;
+  generalContext?: Extract<ChatContext, { kind: "general" }>;
 }) {
   const [message, setMessage] = useState("");
   const [selectedText, setSelectedText] = useState("");
@@ -82,7 +83,7 @@ export function AssistantChat({ session, audience, active, question, onAction }:
     const timeout = window.setTimeout(() => abort.abort("timeout"), 40_000);
     try {
       const reply = await sendAssistantMessage({
-        audience, requestId, context: requestContext(session, fieldIds), contextKey: contextKey.current,
+        audience, requestId, context: session ? requestContext(session, fieldIds) : generalContext ?? { kind: "general" }, contextKey: contextKey.current,
         message: outgoing, selectedText, history: assistantHistory(turns),
       }, abort.signal);
       if (abort.signal.aborted || controller.current !== abort) return;
@@ -116,7 +117,7 @@ export function AssistantChat({ session, audience, active, question, onAction }:
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
       <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>清空对话</button>
     </div>
-    <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "本次对话将发送至 DeepSeek，不自动读取流程或个人记录。"}</p>
+    <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>
     <div className="assistant-chat-transcript" role="log" aria-label="助手对话" aria-relevant="additions">
       {!turns.length && <p className="assistant-muted">{!session ? "有什么可以帮你？" : session.kind === "student_node" ? "可询问填写要求、历史参考的依据或退回意见。" : "可询问已保存配置、进度口径或导出状态。"}</p>}
       {turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>

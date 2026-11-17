@@ -13,6 +13,8 @@ Identifier = Annotated[str, Field(min_length=1, max_length=160)]
 
 class GeneralContext(StrictModel):
     kind: Literal["general"]
+    currentFlowId: Identifier | None = None
+    currentInstanceId: Identifier | None = None
 
 
 class StudentNodeContext(StrictModel):
@@ -65,6 +67,11 @@ class AssistRequest(StrictModel):
     def valid_conversation(self):
         if not self.message.strip():
             raise ValueError("请输入问题")
+        if self.context.kind == "general" and (
+            (self.audience == "student" and self.context.currentFlowId is not None)
+            or (self.audience == "teacher" and self.context.currentInstanceId is not None)
+        ):
+            raise ValueError("当前页面提示与角色不一致")
         if self.context.kind != "general" and ((self.context.kind == "student_node") != (self.audience == "student")):
             raise ValueError("上下文与登录角色不一致")
         if sum(len(item.content) for item in self.history) > 8000:

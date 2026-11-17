@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantHistory, isAssistantActionAllowed, type AssistantAction, type AssistantReply } from "../src/features/academic-flow/assistantProtocol.ts";
+import { assistantHistory, homepageChatContext, isAssistantActionAllowed, type AssistantAction, type AssistantReply } from "../src/features/academic-flow/assistantProtocol.ts";
 
 const action = (kind: AssistantAction["kind"], rest: Partial<AssistantAction> = {}): AssistantAction => ({ id: "a", label: "打开", kind, ...rest });
 const reply = (answer: string): AssistantReply => ({ requestId: "r", contextKey: "c", asOf: "2026-11-16", answer, facts: [], citations: [], actions: [], degraded: false });
+
+test("homepage scope carries only the current role's page hint and works without one", () => {
+  assert.deepEqual(homepageChatContext("student", "teacher-flow", "own-instance"), { kind: "general", currentInstanceId: "own-instance" });
+  assert.deepEqual(homepageChatContext("teacher", "own-flow", "student-instance"), { kind: "general", currentFlowId: "own-flow" });
+  assert.deepEqual(homepageChatContext("student", "teacher-flow"), { kind: "general" });
+  assert.deepEqual(homepageChatContext("teacher", null, "student-instance"), { kind: "general" });
+});
+
+test("business replies keep the user's follow-up reference without sending query results to the model", () => {
+  const business = reply("PRIVATE_FLOW_7316 已完成 2/2 人");
+  business.citations = [{ id: "workspace-flows", label: "本次授权流程状态", excerpt: "private basis" }];
+  const history = assistantHistory([{ message: "使用须知", reply: business }]);
+  assert.equal(history[0].content, "使用须知");
+  assert.ok(!JSON.stringify(history).includes("PRIVATE_FLOW_7316"));
+  assert.ok(!JSON.stringify(history).includes("2/2"));
+  assert.ok(!JSON.stringify(history).includes("private basis"));
+});
 
 test("student actions are limited to this node and its fields", () => {
   const scope = { kind: "student_node" as const, nodeInstanceId: "own-node", fieldIds: ["count"] };

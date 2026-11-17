@@ -1024,6 +1024,8 @@ export function App() {
       teacherId={assistantStudent ? null : teacherIdentity?.id ?? null}
       audience={assistantStudent ? "student" : "teacher"}
       pageKey={`${screen}:${activeAcademicProcessId ?? ""}:${activeRuntimeInstanceId ?? ""}`}
+      currentFlowId={screen === "academicFlowDetail" ? activeAcademicProcessId : null}
+      currentInstanceId={screen === "academicFlowStudentRuntime" ? activeRuntimeInstanceId : null}
       onOpenTeacherFlow={openAcademicProcess}
       onOpenStudentFlow={async (flowId) => {
         const instance = await workflowApi.enterFlow(flowId);

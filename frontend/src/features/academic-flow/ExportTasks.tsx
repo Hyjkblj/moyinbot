@@ -9,7 +9,7 @@ import { StudentAssistantContent } from "./StudentAssistantContent";
 import { TeacherAssistantContent } from "./TeacherAssistantContent";
 import { AssistantChat } from "./AssistantChat";
 import { ExportTaskList } from "./ExportTaskList";
-import { isAssistantActionAllowed, type AssistantAction } from "./assistantProtocol";
+import { homepageChatContext, isAssistantActionAllowed, type AssistantAction } from "./assistantProtocol";
 import "./workAssistant.css";
 
 
@@ -26,11 +26,13 @@ export function useExportTasks() {
   return value;
 }
 
-export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, onOpenTeacherFlow, pageKey }: {
+export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, onOpenTeacherFlow, pageKey, currentFlowId, currentInstanceId }: {
   teacherId: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
   onOpenStudentFlow?: (flowId: string) => Promise<void>;
   onOpenTeacherFlow?: (flowId: string) => void;
   pageKey: string;
+  currentFlowId?: string | null;
+  currentInstanceId?: string | null;
 }) {
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [submitting, setSubmitting] = useState<string[]>([]);
@@ -273,7 +275,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
             <button type="button" aria-pressed={!!chatSession} onClick={() => { setChatScope("task"); setQuestion(null); }}>当前任务</button>
           </div>}
           {selectedJob && teacherSession && chatScope === "task" && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
-          <AssistantChat key={chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}`} session={chatSession} audience={audience} active={open && tab === "chat"} question={chatSession ? question : null} onAction={onAction} />
+          <AssistantChat key={chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}:${pageKey}`} session={chatSession} audience={audience} active={open && tab === "chat"} question={chatSession ? question : null} onAction={onAction} generalContext={homepageChatContext(audience, currentFlowId, currentInstanceId)} />
         </div>
         {open && tab === "notifications" && (audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
           onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />
