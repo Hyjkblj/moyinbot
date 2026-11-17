@@ -119,8 +119,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
       <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>{audience === "teacher" && <AssistantIcon name="clear" size={14} />}清空对话</button>
     </div>
-    {audience === "teacher" ? <details className="assistant-model-info"><summary>对话与隐私</summary><p>问题{session ? "及必要任务内容" : "及必要流程摘要"}将发送至 DeepSeek。流程状态以系统查询为准。</p></details>
-      : <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>}
+    {audience !== "teacher" && <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>}
     <div className="assistant-chat-transcript" role="log" aria-label="助手对话" aria-relevant="additions">
       {!turns.length && (audience === "teacher" ? <div className="assistant-chat-welcome">
         <span className="assistant-empty-mark"><AssistantIcon name="assistant" size={30} /></span>

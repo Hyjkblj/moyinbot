@@ -259,7 +259,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
             resize(size.width + (event.key === "ArrowLeft" ? 20 : event.key === "ArrowRight" ? -20 : 0),
               size.height + (event.key === "ArrowUp" ? 20 : event.key === "ArrowDown" ? -20 : 0));
           }}>{audience === "teacher" ? <AssistantIcon name="resize" size={14} /> : "⤢"}</button>
-        <header><div>{audience === "teacher" && <span className="assistant-brand-mark"><AssistantIcon name="assistant" size={22} /></span>}<strong>工作助手</strong></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{audience === "teacher" ? <AssistantIcon name="close" /> : currentSession ? "返回填写" : "−"}</button></header>
+        <header><div><strong>工作助手</strong></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
         <nav className="assistant-tabs" aria-label="助手栏目">
           <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}>{audience === "teacher" && <AssistantIcon name="bell" size={16} />}通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
           <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>{audience === "teacher" && <AssistantIcon name="chat" size={16} />}Chat</button>

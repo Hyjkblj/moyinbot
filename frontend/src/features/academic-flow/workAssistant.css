@@ -141,11 +141,9 @@
 .is-teacher-assistant .export-task-panel .assistant-primary,
 .is-teacher-assistant .export-task-panel button[type="submit"] { color: #fff; border-color: var(--assistant-blue); background: var(--assistant-blue); }
 .is-teacher-assistant .export-task-panel :is(.assistant-primary, button[type="submit"]):hover:not(:disabled) { background: #124daF; border-color: #124daf; }
-.is-teacher-assistant .export-task-panel > header { padding: 2px 0 18px; }
-.is-teacher-assistant .export-task-panel > header > div { display: flex; align-items: center; gap: 10px; }
-.is-teacher-assistant .export-task-panel > header strong { font-size: 17px; font-weight: 650; }
-.is-teacher-assistant .export-task-panel > header > button { width: 34px; padding: 0; border: 0; color: var(--assistant-muted); background: #f4f7fb; }
-.is-teacher-assistant .assistant-brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; color: #175cd3; background: #edf4ff; }
+.is-teacher-assistant .export-task-panel > header { padding: 0 0 12px 10px; }
+.is-teacher-assistant .export-task-panel > header strong { font-size: 15px; }
+.is-teacher-assistant .export-task-panel > header > button { border: 0; font-size: 20px; font-weight: 400; color: #667085; background: #fff; }
 .is-teacher-assistant .export-task-panel .assistant-resize { width: 20px; height: 20px; min-height: 20px; padding: 0; border: 0; border-radius: 0; color: #697e99; background: transparent; cursor: nwse-resize; }
 .is-teacher-assistant .assistant-tabs { padding: 0; gap: 0; border-radius: 0; background: transparent; border-bottom: 1px solid #e5ecf4; }
 .is-teacher-assistant .assistant-tabs button { min-width: 0; min-height: 42px; padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--assistant-muted); background: transparent; }
@@ -194,9 +192,7 @@
 .is-teacher-assistant .assistant-chat-context { gap: 8px; }
 .is-teacher-assistant .assistant-chat-context strong { color: var(--assistant-ink); }
 .is-teacher-assistant .assistant-chat-context > button { min-height: 30px; padding: 4px 6px; background: transparent; border-color: transparent; color: var(--assistant-muted); }
-.is-teacher-assistant .assistant-model-info { flex-shrink: 0; margin: 6px 0 10px; color: var(--assistant-muted); font-size: 11px; }
-.is-teacher-assistant .assistant-model-info summary { cursor: pointer; width: fit-content; padding: 3px 0; }
-.is-teacher-assistant .assistant-model-info p { margin: 4px 0; line-height: 1.6; }
+.is-teacher-assistant .assistant-chat-context { margin-bottom: 12px; }
 .is-teacher-assistant .assistant-chat-transcript { padding-right: 2px; }
 .is-teacher-assistant .assistant-chat-welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(240px, 100%); padding: 20px 4px; box-sizing: border-box; }
 .is-teacher-assistant .assistant-empty-mark { display: grid; place-items: center; width: 60px; height: 60px; padding: 0; border-radius: 16px; color: #175cd3; background: #edf4ff; }
