@@ -19,7 +19,6 @@ export function sendAssistantMessage(payload: {
   context: ChatContext;
   contextKey?: string;
   message: string;
-  selectedText: string;
   history: { role: "user" | "assistant"; content: string }[];
 }, signal: AbortSignal) {
   return assistantRequest<AssistantReply>("/api/ai/assist", {

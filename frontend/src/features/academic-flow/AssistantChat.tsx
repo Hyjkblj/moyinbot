@@ -31,15 +31,6 @@ function actionScope(session: WorkAssistantSession | null): ActionScope {
   return { kind: session.kind };
 }
 
-function selectedPageText() {
-  const target = document.activeElement;
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    if (target instanceof HTMLInputElement && !["text", "search"].includes(target.type)) return "";
-    return target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0).slice(0, 2_000);
-  }
-  return window.getSelection()?.toString().slice(0, 2_000) ?? "";
-}
-
 export function AssistantChat({ session, audience, active, question, onAction, generalContext }: {
   session: WorkAssistantSession | null;
   audience: "teacher" | "student";
@@ -49,7 +40,6 @@ export function AssistantChat({ session, audience, active, question, onAction, g
   generalContext?: Extract<ChatContext, { kind: "general" }>;
 }) {
   const [message, setMessage] = useState("");
-  const [selectedText, setSelectedText] = useState("");
   const [fieldIds, setFieldIds] = useState<string[] | undefined>();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [error, setError] = useState("");
@@ -73,7 +63,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
   }, [question]);
   useEffect(() => { if (active) bottomRef.current?.scrollIntoView({ block: "nearest" }); }, [active, turns.length]);
 
-  const clear = () => { stop(); setTurns([]); setError(""); setMessage(""); setSelectedText(""); setFieldIds(undefined); contextKey.current = undefined; };
+  const clear = () => { stop(); setTurns([]); setError(""); setMessage(""); setFieldIds(undefined); contextKey.current = undefined; };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (controller.current || !message.trim()) return;
@@ -86,14 +76,14 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       const requestId = randomUuid();
       const reply = await sendAssistantMessage({
         audience, requestId, context: session ? requestContext(session, fieldIds) : generalContext ?? { kind: "general" }, contextKey: contextKey.current,
-        message: outgoing, selectedText, history: assistantHistory(turns),
+        message: outgoing, history: assistantHistory(turns),
       }, abort.signal);
       if (abort.signal.aborted || controller.current !== abort) return;
       if (reply.requestId !== requestId || !reply.contextKey || !Array.isArray(reply.facts)
         || !Array.isArray(reply.actions) || !Array.isArray(reply.citations)) throw new Error("助手返回格式无效，请重试。");
       contextKey.current = reply.contextKey;
       setTurns((current) => [...current.slice(-11), { message: outgoing, reply }]);
-      setMessage(""); setSelectedText(""); setFieldIds(undefined);
+      setMessage(""); setFieldIds(undefined);
     } catch (reason) {
       if (controller.current !== abort) return;
       if (abort.signal.aborted) {
@@ -117,7 +107,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     <div className="assistant-chat-context">
       <div><strong>{session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
-      <button type="button" onClick={clear} disabled={!turns.length && !sending && !selectedText && !message}>{audience === "teacher" && <AssistantIcon name="clear" size={14} />}清空对话</button>
+      <button type="button" onClick={clear} disabled={!turns.length && !sending && !message}>{audience === "teacher" && <AssistantIcon name="clear" size={14} />}清空对话</button>
     </div>
     {audience !== "teacher" && <p className="assistant-chat-disclosure">{session ? "问题及必要任务内容将发送至 DeepSeek。" : "一般对话由 DeepSeek 回答，流程状态以系统查询为准。"}</p>}
     <div className="assistant-chat-transcript" role="log" aria-label="助手对话" aria-relevant="additions">
@@ -140,15 +130,9 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       <div ref={bottomRef} />
     </div>
     <form className="assistant-chat-compose" onSubmit={(event) => void submit(event)}>
-      {selectedText && <label className="assistant-selected-text">本次附带的文字（可修改）<textarea value={selectedText} onChange={(event) => setSelectedText(event.target.value)} maxLength={2_000} rows={3} /><button type="button" onClick={() => setSelectedText("")}>移除附带文字</button></label>}
       <label className={`assistant-chat-input-label${audience === "teacher" ? " assistant-sr-only" : ""}`} htmlFor="assistant-chat-message">{session ? "询问当前任务" : "发送消息"}</label>
       <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder={audience === "teacher" ? "输入问题…" : session ? "例如：这个参考值是如何得出的？" : "输入你的问题…"} disabled={sending} />
       <div className="assistant-chat-compose-actions">
-        <button type="button" disabled={sending} onMouseDown={(event) => event.preventDefault()} onClick={() => {
-          const text = selectedPageText();
-          if (text) { setSelectedText(text); setError(""); }
-          else setError("请先选中需要询问的文字，再点击此处。不会自动发送整份表单。");
-        }}>{audience === "teacher" && <AssistantIcon name="attach" size={15} />}{audience === "teacher" ? "附带文字" : "附带选中文字"}</button>
         {sending ? <button type="button" onClick={stop}>停止</button> : <button type="submit" disabled={!message.trim()}>{audience === "teacher" && <AssistantIcon name="send" size={15} />}发送</button>}
       </div>
       {sending && <p role="status" className="assistant-muted">正在生成回答…</p>}

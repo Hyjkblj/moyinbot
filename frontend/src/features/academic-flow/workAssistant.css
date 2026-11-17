@@ -46,11 +46,9 @@
 .assistant-chat-compose textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 60px; max-height: 130px; border: 1px solid #cfd7e5; border-radius: 8px; padding: 8px; font: inherit; color: #172033; background: #fff; }
 .assistant-chat-compose textarea:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .assistant-chat-input-label { display: block; font-size: 12px; color: #596579; margin: 0 0 6px; }
-.assistant-chat-compose-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.assistant-chat-compose-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .assistant-chat-compose-actions button[type="submit"] { background: #175cd3; color: #fff; border-color: #175cd3; }
 .assistant-chat-fallback { font-size: 11px; color: #596579; }
-.assistant-selected-text { display: block; margin-bottom: 12px; font-size: 12px; color: #596579; }
-.assistant-selected-text textarea { margin: 6px 0; }
 .assistant-return-task { margin-bottom: 10px; align-self: flex-start; }
 .assistant-student-content h3 { margin: 0; font-size: 14px; line-height: 1.5; color: #172033; }
 .assistant-student-content p { margin: 8px 0; line-height: 1.6; overflow-wrap: anywhere; }
@@ -207,7 +205,6 @@
 .is-teacher-assistant .assistant-chat-compose textarea { border-color: #d6e1ee; border-radius: 10px; background: #f8faff; padding: 10px 12px; caret-color: #175cd3; }
 .is-teacher-assistant .assistant-chat-compose textarea::placeholder { color: #586e8a; }
 .is-teacher-assistant .assistant-chat-compose-actions { margin-top: 10px; }
-.is-teacher-assistant .assistant-chat-compose-actions > button:first-child { color: var(--assistant-muted); border-color: transparent; padding-left: 0; }
 .is-teacher-assistant .assistant-chat-compose-actions > button:last-child { padding-inline: 16px; }
 .is-teacher-assistant .assistant-placeholder { gap: 14px; }
 .is-teacher-assistant .assistant-placeholder strong { font-size: 16px; }
