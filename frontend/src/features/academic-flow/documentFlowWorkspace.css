@@ -116,3 +116,49 @@
   .dw-primary-actions > button { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .document-workspace * { scroll-behavior: auto; } }
+
+.dw-format-icon { width: 24px; height: 28px; flex: 0 0 24px; vertical-align: middle; }
+.dw-format-icon.is-word { color: #215cd7; }.dw-format-icon.is-pdf { color: #ad3037; }
+.dw-file-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.dw-originals button { display: inline-flex; align-items: center; gap: 8px; overflow-wrap: anywhere; text-align: left; }
+.dw-steps.is-compact { gap: 12px; padding-bottom: 18px; margin-bottom: 24px; font-size: 13px; flex-wrap: wrap; }
+.dw-steps.is-compact li { flex: 0 1 auto; gap: 10px; display: flex; }.dw-steps.is-compact li > span { display: none; }
+.dw-steps.is-compact li::after { content: '/'; color: var(--dw-muted); margin-left: 2px; }.dw-steps.is-compact li:last-child::after { content: none; }
+.dw-generation { max-width: 1040px; margin: auto; }.dw-generation-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dw-generation-heading h2 { margin: 0; }.dw-generation-time { font-size: 14px; color: var(--dw-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dw-generation-stages { display: flex; list-style: none; padding: 0; margin: 30px 0 0; gap: 12px; }
+.dw-generation-stages li { position: relative; display: flex; flex: 1; align-items: center; justify-content: center; gap: 10px; color: var(--dw-muted); }
+.dw-generation-stages li > span:first-child { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #bdcde4; border-radius: 50%; background: #fff; flex-shrink: 0; }
+.dw-generation-stages .is-current { color: var(--dw-blue); }.dw-generation-stages .is-current > span:first-child { background: var(--dw-blue); color: #fff; border-color: var(--dw-blue); }
+.dw-generation-stages .is-complete { color: #23674e; }.dw-generation-stages .is-complete > span:first-child { background: #edf7f1; border-color: #b8d9c8; }
+.dw-teacher-art { display: grid; place-items: center; min-height: 340px; }.dw-teacher-art svg { width: 520px; max-width: 100%; height: auto; }
+.document-workspace .dw-generation h3 { font-size: 21px; text-align: center; margin: -18px 0 18px; }
+.dw-generation-files { list-style: none; padding: 0; display: flex; justify-content: center; flex-wrap: wrap; gap: 12px 24px; color: var(--dw-muted); }
+.dw-generation-files li { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }.dw-generation-files li span { overflow-wrap: anywhere; }
+.dw-generation-controls { display: flex; margin-top: 24px; }.dw-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media(max-width:640px) { .dw-generation-stages { gap: 6px; }.dw-generation-stages li { flex-direction: column; gap: 8px; font-size: 12px; }.dw-teacher-art { min-height: 260px; }.document-workspace .dw-generation h3 { font-size: 18px; }.dw-steps.is-compact { gap: 8px; } }
+
+.dw-teacher-art svg{--ink:#233d60;--blue:#215cd7;--pale:#edf3ff;--line:#c9d6eb}
+.dw-teacher-art .phase{display:none}.dw-teacher-art[data-stage="1"] .read,.dw-teacher-art[data-stage="2"] .analyze,.dw-teacher-art[data-stage="3"] .build,.dw-teacher-art[data-stage="4"] .check{display:inline}
+.dw-teacher-art .paper-turn{transform-origin:166px 216px;animation:dw-art-turn 3.6s ease-in-out infinite}
+
+.dw-teacher-art .pencil-hand{transform-origin:271px 191px;animation:dw-art-write 3.2s ease-in-out infinite}
+.dw-teacher-art .underline{stroke-dasharray:44;animation:dw-art-mark 3.2s ease-in-out infinite}
+.dw-teacher-art .type-hand{animation:dw-art-type 1.8s ease-in-out infinite;transform-origin:300px 216px}
+
+.dw-teacher-art .node-two{animation:dw-art-reveal 3.6s ease-in-out infinite}.dw-teacher-art .node-three{animation:dw-art-reveal 3.6s .45s ease-in-out infinite}
+.dw-teacher-art .tick{stroke-dasharray:22;stroke-dashoffset:0;animation:dw-art-tick 3.6s ease-in-out infinite}.dw-teacher-art .tick-two{animation-delay:.45s}.dw-teacher-art .tick-three{animation-delay:.9s}
+
+.dw-teacher-art .check-hand{animation:dw-art-write 3.6s ease-in-out infinite;transform-origin:272px 191px}
+.dw-teacher-art .blink{animation:dw-art-blink 6s infinite;transform-origin:235px 130px}
+
+@keyframes dw-art-turn{0%,28%,100%{transform:rotate(0)}45%,72%{transform:rotate(-6deg) translateY(-3px)}}
+@keyframes dw-art-write{0%,100%{transform:rotate(0)}24%,62%{transform:rotate(-3deg) translateX(3px)}42%,80%{transform:rotate(1deg)}}
+@keyframes dw-art-mark{0%,12%{stroke-dashoffset:44;opacity:.4}55%,88%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:.25}}
+@keyframes dw-art-type{0%,50%,100%{transform:translateY(0)}25%,75%{transform:translateY(2px)}}
+@keyframes dw-art-reveal{0%,12%{opacity:.2}40%,88%{opacity:1}100%{opacity:.2}}
+@keyframes dw-art-tick{0%,15%{stroke-dashoffset:22;opacity:.2}45%,90%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:.2}}
+@keyframes dw-art-blink{0%,43%,47%,100%{transform:scaleY(1)}45%{transform:scaleY(.1)}}
+.dw-teacher-art[data-paused="true"] *{animation-play-state:paused!important}
+@media(prefers-reduced-motion:reduce){.dw-teacher-art *{animation:none!important}}
+.dw-teacher-art[data-stage="3"] .desk-person{display:none}

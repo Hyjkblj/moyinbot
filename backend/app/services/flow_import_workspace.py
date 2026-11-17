@@ -38,6 +38,7 @@ from app.domain.flow_import import (
 )
 from app.services.audit_llm_client import AuditLLMClient, AuditLLMError
 from app.services.audit_model_connections import owned_model_config
+from app.services.document_ocr import OcrBudget
 from app.services.flow_document_parser import MAX_BYTES, MAX_CHARS, inspect_document, parse_document
 from app.services.object_storage import ObjectStorageError, get_object_storage, object_key
 
@@ -297,11 +298,12 @@ def parse_workspace(draft: dict[str, Any], owner: int) -> dict[str, Any]:
     claims = _claims(draft, owner)
     result = _next(draft, "ANALYZING")
     blocks = []
+    ocr_budget = OcrBudget()
     for document, data in _original_documents(claims):
-        blocks.extend(parse_document(data, document))
+        blocks.extend(parse_document(data, document, ocr_budget=ocr_budget))
         if sum(len(block["text"]) for block in blocks) > MAX_CHARS:
             raise WorkspaceError("多文档总正文超过 100000 字符，请拆分导入")
-    result.update(extraction={"blocks": blocks, "parserVersion": "moyin-doc-v1"},
+    result.update(extraction={"blocks": blocks, "parserVersion": "moyin-doc-v2-local-ocr"},
                   analysis={}, candidate={}, validation={})
     result.pop("rawCandidate", None)
     claims["extractionHash"] = _extraction_hash(result["extraction"])

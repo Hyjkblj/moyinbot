@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 360" aria-hidden="true" focusable="false">
+<title>教师整理文档与流程</title><desc>教师坐在书桌前，阅读通知、标注要求、搭建流程并核对清单。</desc>
+
+<!-- Quiet architectural setting -->
+<path d="M70 288H493" stroke="#dce5f3" stroke-width="2"/>
+<path d="M105 85h65m-65 7h42" stroke="#e2eaf6" stroke-width="4" stroke-linecap="round"/>
+<path d="M411 94h42v49h-42z" fill="#f5f8fd" stroke="#dbe5f3" stroke-width="1.5"/>
+<path d="m422 125 8-9 6 6 8-14" fill="none" stroke="#b8cbe6" stroke-width="2"/>
+<g class="desk-person"><!-- Chair, legs and clothing -->
+<path d="M192 190q-19 0-19 18v51h82v-52q0-17-17-17z" fill="#e2eaf7"/>
+<path d="M191 253v36m56-36v36" stroke="#9bb0d0" stroke-width="5" stroke-linecap="round"/>
+<path d="M207 238v32h30l12-30" stroke="#193657" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" fill="#243d60"/>
+<path d="M210 271h26v16h-36q-4-7 10-16Z" stroke="#193657" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" fill="#233d60"/>
+<path d="M197 172q11-10 26-10h25q19 2 29 24l12 48h-94Z" stroke="#193657" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" fill="#215cd7"/>
+<path d="m222 163 12 20 13-20" stroke="#193657" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" fill="#fff"/>
+<path d="m234 183-5 24 7 9 7-9-7-24" stroke="#193657" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" fill="#b7d0ff"/>
+<path d="M220 159v9q14 13 25-2v-18" fill="#e8b9a1"/>
+<!-- Head with glasses -->
+<path d="M206 121q-7-24 16-32 26-9 40 13 5 11-3 23l-6 10-39-2Z" fill="#233d60"/>
+<path d="M215 112q19 4 34-8 9 9 8 26l-3 16q-5 17-21 15-17-3-20-19l-3-17q-1-9 5-13Z" fill="#f0c7b1"/>
+<path d="M253 124q13-4 8 10-2 6-8 4" fill="#f0c7b1"/>
+<g fill="none" stroke="#233d60" stroke-width="2"><rect x="216" y="122" width="15" height="11" rx="4"/><rect x="237" y="122" width="15" height="11" rx="4"/><path d="M231 126h6m15-1 6-3"/></g>
+<g class="blink" fill="#233d60"><circle cx="224" cy="128" r="1.2"/><circle cx="243" cy="128" r="1.2"/></g>
+<path d="m234 131-2 8h5m-10 6q7 4 13-1" fill="none" stroke="#b77e68" stroke-width="1.5" stroke-linecap="round"/>
+</g>
+<!-- Desk and lamp -->
+<rect x="109" y="235" width="356" height="9" rx="4" fill="#bacce7"/>
+<path d="M135 244v44m305-44v44" stroke="#94aaca" stroke-width="7" stroke-linecap="round"/>
+<path d="M135 230h27m-14 0V160l24-24" fill="none" stroke="#8aa2c7" stroke-width="4" stroke-linecap="round"/>
+<path d="m161 132 19 10 9-17q-17-9-28 7Z" fill="#dbe7fb" stroke="#9cb5db" stroke-width="1.5"/>
+<g class="desk-person"><!-- Laptop shell and base -->
+<path d="M316 164q0-5 5-5h96q5 0 5 5v63H316Z" fill="#e8effa" stroke="#93add5" stroke-width="2"/>
+<rect x="324" y="168" width="90" height="51" rx="2" fill="#fff"/>
+<path d="M306 227h127l8 7H299Z" fill="#a9c0e3"/>
+</g>
+<!-- Reading phase -->
+<g class="phase read">
+ <path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#193657" stroke-width="20" stroke-linecap="round"/><path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#215cd7" stroke-width="17" stroke-linecap="round"/>
+ <g class="paper-turn"><path d="m190 171 58 7-8 58-58-8Z" fill="#fff" stroke="#9eb7dc" stroke-width="1.5"/><path d="m200 186 35 4m-37 5 33 4m-35 5 26 3m-28 6 29 4" stroke="#b0c2dc" stroke-width="2" stroke-linecap="round"/><path d="m241 179 7-1-1 9" fill="#e6effc"/></g>
+ <path d="m266 186-11 30-12 4" fill="none" stroke="#193657" stroke-width="19" stroke-linecap="round"/><path d="m266 186-11 30-12 4" fill="none" stroke="#215cd7" stroke-width="16" stroke-linecap="round"/>
+ <path d="M245 218 L236 222" stroke="#f0c7b1" stroke-width="10" stroke-linecap="round"/>
+ <path d="M190 213 L182 211" stroke="#f0c7b1" stroke-width="10" stroke-linecap="round"/>
+ <path d="M337 183h51m-51 9h60m-60 9h42" stroke="#ccd9ed" stroke-width="3" stroke-linecap="round"/>
+</g>
+<!-- Analysis phase -->
+<g class="phase analyze">
+ <path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#193657" stroke-width="20" stroke-linecap="round"/><path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#215cd7" stroke-width="17" stroke-linecap="round"/>
+ <path d="m218 207 68 3-9 24h-71Z" fill="#fff" stroke="#b2c5e1" stroke-width="1.5"/>
+ <path d="m227 216 39 1m-42 6 30 1" stroke="#c4d2e6" stroke-width="2"/>
+ <path class="underline" d="m225 226 39 1" stroke="#4d7fea" stroke-width="3" stroke-linecap="round"/>
+ <g class="pencil-hand"><path d="m265 185 17 24-25 14" fill="none" stroke="#193657" stroke-width="19" stroke-linecap="round"/><path d="m265 185 17 24-25 14" fill="none" stroke="#215cd7" stroke-width="16" stroke-linecap="round"/><path d="m259 221-9 4" stroke="#f0c7b1" stroke-width="10" stroke-linecap="round"/><path d="m250 205 9 23" stroke="#243d60" stroke-width="3" stroke-linecap="round"/></g>
+ <path d="M336 183h60m-60 10h46m-46 10h52" stroke="#c5d5ec" stroke-width="3" stroke-linecap="round"/><path d="M336 193h28" stroke="#5b86dc" stroke-width="3" stroke-linecap="round"/>
+</g>
+<!-- Building phase -->
+<g class="phase build"><g transform="translate(50 5) scale(.78)"><!-- Upper body, viewed from the front. The laptop covers the lower torso. -->
+<g stroke="#193657" stroke-linejoin="round" stroke-linecap="round">
+ <path d="M151 228 L158 200 Q163 184 188 178 L204 173 H232 L248 178 Q273 184 278 200 L285 228 V289 H151Z" fill="#215cd7" stroke-width="1.5"/>
+ <path d="M202 157 L205 174 Q218 185 231 174 L228 157Z" fill="#e8b9a1" stroke="none"/>
+ <path d="M202 174 L218 190 L205 197 L195 178 M234 174 L218 190 L231 197 L241 178" fill="#fff" stroke-width="1.1"/>
+ <path d="M215 190 H221 L226 211 L218 218 L210 211Z" fill="#b7d0ff" stroke-width="1.1"/>
+ <path d="M171 193 Q179 199 180 212 M265 193 Q257 199 256 212" fill="none" stroke-width="1.5"/>
+</g>
+<g transform="translate(-17 6)">
+<path d="M206 121q-7-24 16-32 26-9 40 13 5 11-3 23l-6 10-39-2Z" fill="#233d60"/>
+<path d="M215 112q19 4 34-8 9 9 8 26l-3 16q-5 17-21 15-17-3-20-19l-3-17q-1-9 5-13Z" fill="#f0c7b1"/>
+<path d="M253 124q13-4 8 10-2 6-8 4" fill="#f0c7b1"/>
+<g fill="none" stroke="#233d60" stroke-width="2"><rect x="216" y="122" width="15" height="11" rx="4"/><rect x="237" y="122" width="15" height="11" rx="4"/><path d="M231 126h6m15-1 6-3"/></g>
+<g class="blink" fill="#233d60"><circle cx="224" cy="128" r="1.2"/><circle cx="243" cy="128" r="1.2"/></g>
+<path d="m234 131-2 8h5m-10 6q7 4 13-1" fill="none" stroke="#b77e68" stroke-width="1.5" stroke-linecap="round"/>
+</g>
+<!-- Back of the laptop, facing the viewer as in the composition reference. -->
+<g stroke="#233d60" stroke-linejoin="round">
+ <rect x="137" y="208" width="162" height="85" rx="8" fill="#e8effa" stroke-width="2.5"/>
+ <circle cx="218" cy="252" r="7" fill="#fff" stroke="#93add5" stroke-width="2.5"/>
+ <path d="M124 294 H312" fill="none" stroke-width="3" stroke-linecap="round"/>
+</g>
+<!-- Rounded thought cloud and two small bubbles leading toward the teacher. -->
+<g fill="#fff" stroke="#215cd7" stroke-linecap="round" stroke-linejoin="round">
+ <path transform="translate(0 -20)" d="M310 124 C306 105 319 88 336 89 C349 88 359 95 366 104 C372 82 388 72 404 76 C420 78 433 89 438 105 C458 100 477 114 477 132 C477 146 468 156 457 161 C465 177 456 194 441 197 C431 199 423 195 417 191 C402 209 376 210 362 196 C357 191 354 186 351 181 C334 191 316 184 312 169 C295 171 283 158 286 144 C289 132 298 125 310 124Z" stroke-width="3.5"/>
+ <circle cx="288" cy="161" r="8" stroke-width="3"/>
+ <circle cx="271" cy="175" r="4" stroke-width="2.5"/>
+</g>
+<!-- Original animated workflow, relocated from the screen into the cloud. -->
+<g transform="translate(332 98) scale(1.5) translate(-337 -177)">
+<rect x="357" y="177" width="26" height="9" rx="3" fill="#c8dafa" stroke="#7198dc"/>
+ <g class="node-two"><path d="M370 187v8h-22v5m22-5h22v5" fill="none" stroke="#8eacda" stroke-width="1.5"/><rect x="337" y="201" width="23" height="10" rx="3" fill="#edf3ff" stroke="#7c9ed3"/></g>
+ <rect class="node-three" x="381" y="201" width="23" height="10" rx="3" fill="#215cd7"/>
+</g>
+</g></g>
+<!-- Checking phase -->
+<g class="phase check">
+ <path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#193657" stroke-width="20" stroke-linecap="round"/><path d="m205 187-20 25 25 9" transform="translate(0 -5)" fill="none" stroke="#215cd7" stroke-width="17" stroke-linecap="round"/>
+ <path d="m212 202 56 4-5 28h-56Z" fill="#fff" stroke="#b2c5e1" stroke-width="1.5"/>
+ <path d="m220 213 26 1m-27 8 23 1" stroke="#bbcee7" stroke-width="2"/>
+ <g class="check-hand"><path d="m265 185 15 25-24 11" fill="none" stroke="#193657" stroke-width="19" stroke-linecap="round"/><path d="m265 185 15 25-24 11" fill="none" stroke="#215cd7" stroke-width="16" stroke-linecap="round"/><path d="m258 219-8 4" stroke="#f0c7b1" stroke-width="10" stroke-linecap="round"/><path d="m250 204 8 22" stroke="#243d60" stroke-width="3" stroke-linecap="round"/></g>
+ <g fill="none" stroke="#b6c9e5" stroke-width="1.3"><rect x="334" y="176" width="9" height="9" rx="2"/><rect x="334" y="191" width="9" height="9" rx="2"/><rect x="334" y="206" width="9" height="9" rx="2"/></g>
+ <g fill="none" stroke="#23806c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path class="tick" d="m335 180 3 3 6-7"/><path class="tick tick-two" d="m335 195 3 3 6-7"/><path class="tick tick-three" d="m335 210 3 3 6-7"/></g>
+ <path d="M352 180h43m-43 15h35m-35 15h40" stroke="#c5d5ec" stroke-width="3" stroke-linecap="round"/>
+</g>
+<!-- Small grounded accessories -->
+<path d="M450 210h14v22h-14Z" fill="#e6eefb" stroke="#a1b8da" stroke-width="1.5"/><path d="M464 215q12-1 8 8-2 4-8 2" fill="none" stroke="#a1b8da" stroke-width="2"/>
+</svg>

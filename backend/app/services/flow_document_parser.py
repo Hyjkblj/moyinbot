@@ -41,11 +41,11 @@ def inspect_document(data, filename):
     return DOCX_MIME
 
 
-def parse_document(data, document):
+def parse_document(data, document, *, ocr_budget=None):
     mime = inspect_document(data, document["fileName"])
     blocks, total = [], 0
 
-    def append(text, kind, page=None, locator=None, bbox=None):
+    def append(text, kind, page=None, locator=None, bbox=None, method="text", confidence=None):
         nonlocal total
         text = text.strip()
         if not text:
@@ -57,6 +57,9 @@ def parse_document(data, document):
                        "documentId": document["documentId"], "type": kind, "text": text,
                        "page": page, "locator": locator, "bbox": bbox,
                        "order": len(blocks), "textHash": hashlib.sha256(text.encode()).hexdigest()})
+        blocks[-1]["extractionMethod"] = method
+        if confidence is not None:
+            blocks[-1]["confidence"] = confidence
 
     if mime == "application/pdf":
         import fitz
@@ -67,12 +70,35 @@ def parse_document(data, document):
                 if len(pdf) > MAX_PAGES:
                     raise ValueError("PDF 超过 500 页，请拆分后上传")
                 for page_no, page in enumerate(pdf, 1):
-                    if len(page.get_text().strip()) < 30 and page.get_images(full=True):
-                        raise ValueError(f"PDF 第 {page_no} 页包含扫描图片且文本不足，请先 OCR 后再导入")
-                    for block in page.get_text("blocks", sort=True):
-                        if block[6] == 0:
-                            append(block[4], "paragraph", page_no, bbox=list(block[:4]))
-                    if page.get_images(full=True):
+                    text = page.get_text().strip()
+                    native = [block for block in page.get_text("blocks", sort=True) if block[6] == 0]
+                    images = page.get_image_info()
+                    area = max(1, page.rect.width * page.rect.height)
+                    image_area = sum(max(0, (fitz.Rect(image["bbox"]) & page.rect).get_area()) for image in images)
+                    # A short cover/title is valid text. Large raster regions and outlined
+                    # text need OCR even when another part of the page has selectable text.
+                    needs_ocr = bool(images and (not text or image_area / area >= .2))
+                    if not text and page.get_drawings():
+                        needs_ocr = True
+                    if needs_ocr:
+                        if ocr_budget is None:
+                            from app.services.document_ocr import OcrBudget
+                            ocr_budget = OcrBudget()
+                        rows = ocr_budget.recognize(page, page_no)
+                        evidence = [(list(block[:4]), block[4], "text", None) for block in native]
+                        for row in rows:
+                            box = fitz.Rect(row["bbox"])
+                            # Keep the exact digital text; OCR only supplies missing regions.
+                            if any((box & fitz.Rect(block[:4])).get_area() > box.get_area() * .5
+                                   for block in native):
+                                continue
+                            evidence.append((row["bbox"], row["text"], "ocr", row["confidence"]))
+                        for box, content, method, confidence in sorted(evidence, key=lambda item: (item[0][1], item[0][0])):
+                            append(content, "paragraph", page_no, bbox=box, method=method, confidence=confidence)
+                        continue
+                    for block in native:
+                        append(block[4], "paragraph", page_no, bbox=list(block[:4]))
+                    if images:
                         append("本页包含图片，图片内容未识别，需要人工核对。", "image", page_no)
         except ValueError:
             raise
@@ -104,6 +130,6 @@ def parse_document(data, document):
         except Exception as exc:
             raise ValueError("DOCX 解析失败，请重新保存文件后上传") from exc
     if not blocks:
-        raise ValueError("未提取到正文；扫描 PDF 需要先进行 OCR 后再导入")
+        raise ValueError("未提取到正文，请检查是否为空白文档或上传更清晰的扫描件")
     # DOCX page numbers are layout-dependent; never invent a page number.
     return blocks

@@ -12,6 +12,7 @@ export const processingImportStates = new Set(["UPLOADED", "PARSING", "ANALYZING
 export type EvidenceBlock = {
   blockId: string; documentId: string; type: string; text: string;
   page: number | null; locator: string | null; textHash: string;
+  extractionMethod?: "text" | "ocr"; confidence?: number;
 };
 export type FlowImport = {
   id: string; status: string; version: number; flowId: string | null; modelCardId: string;
@@ -35,6 +36,7 @@ export type ImportWorkspace = FlowImport & {
   workspaceToken: string;
   expiresAt: string;
   editorJson?: string;
+  processingMs?: number; // Browser-only active processing time; never used for authorization.
 };
 export type WorkspaceStage = "parse" | "analyze" | "generate" | "validate";
 export type StudentTaskPlan = {

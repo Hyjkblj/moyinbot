@@ -7,6 +7,7 @@ import { flowImportsApi, importStatusLabels, processingImportStates, type FlowIm
 import { listWorkspaces, removeWorkspace, storeWorkspace } from "./importWorkspaceStore";
 import { DocumentImportSetup } from "./DocumentImportSetup";
 import { DocumentWorkspaceEvidence } from "./DocumentWorkspaceEvidence";
+import { DocumentGenerationProgress } from "./DocumentGenerationProgress";
 import "./documentFlowWorkspace.css";
 
 function errorMessage(reason: unknown) {
@@ -43,6 +44,21 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   const [recordsError, setRecordsError] = useState("");
   const [modelError, setModelError] = useState("");
   const [elapsed, setElapsed] = useState(0);
+  const clock = useRef<{ id: string; accumulated: number; started: number | null }>({ id: "", accumulated: 0, started: null });
+  const latestWorkspace = useRef<ImportWorkspace | null>(null);
+  latestWorkspace.current = workspace;
+  const clockMs = () => clock.current.accumulated + (clock.current.started === null ? 0 : performance.now() - clock.current.started);
+  const freezeClock = () => {
+    if (clock.current.started === null) return;
+    clock.current.accumulated = clockMs(); clock.current.started = null;
+    const draft = latestWorkspace.current;
+    if (draft?.id === clock.current.id) {
+      const timed = { ...draft, processingMs: Math.floor(clock.current.accumulated) };
+      latestWorkspace.current = timed;
+      if (mounted.current) { setWorkspace(timed); setElapsed(Math.floor(clock.current.accumulated / 1000)); }
+      void storeWorkspace(timed).catch(() => {});
+    }
+  };
   const [reload, setReload] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const operation = useRef(0);
@@ -50,7 +66,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   const task = workspace ?? savedTask;
 
   useEffect(() => {
-    if (!workspace || workspace.editorJson === undefined) return;
+    if (!workspace) return;
     const timer = setTimeout(() => { void storeWorkspace(workspace).catch((reason) => {
       if (mounted.current) setStorageWarning(errorMessage(reason));
     }); }, 400);
@@ -60,7 +76,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   useEffect(() => {
     mounted.current = true;
     heading.current?.focus();
-    return () => { mounted.current = false; operation.current += 1; controller.current?.abort(); };
+    return () => { mounted.current = false; freezeClock(); operation.current += 1; controller.current?.abort(); };
   }, []);
   useEffect(() => {
     let cancelled = false;
@@ -83,9 +99,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
 
   useEffect(() => {
     if (!busy) return;
-    setElapsed(0);
-    const start = Date.now();
-    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    const timer = setInterval(() => setElapsed(Math.floor(clockMs() / 1000)), 1000);
     return () => clearInterval(timer);
   }, [busy]);
   useEffect(() => {
@@ -114,6 +128,8 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
 
   const persist = async (draft: ImportWorkspace) => {
     if (!mounted.current) return;
+    if (clock.current.id === draft.id) draft = { ...draft, processingMs: Math.floor(clockMs()) };
+    latestWorkspace.current = draft;
     setWorkspace(draft);
     try { await storeWorkspace(draft); if (mounted.current) setStorageWarning(""); }
     catch (reason) { if (mounted.current) setStorageWarning(`${errorMessage(reason)}；请保持本页打开并及时暂存。`); }
@@ -124,10 +140,13 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
     setBusy(true); setError("");
     try { await action(abort.signal, epoch); }
     catch (reason) { if (mounted.current && epoch === operation.current && !abort.signal.aborted) setError(errorMessage(reason)); }
-    finally { if (mounted.current && epoch === operation.current) { setBusy(false); setSaving(false); controller.current = null; } }
+    finally { if (mounted.current && epoch === operation.current) { freezeClock(); setBusy(false); setSaving(false); controller.current = null; } }
   };
   const current = (signal: AbortSignal, epoch: number) => mounted.current && !signal.aborted && epoch === operation.current;
   const pipeline = async (initial: ImportWorkspace, signal: AbortSignal, epoch: number) => {
+    const previousMs = typeof initial.processingMs === "number" && Number.isFinite(initial.processingMs) ? Math.max(0, initial.processingMs) : 0;
+    clock.current = { id: initial.id, accumulated: previousMs, started: performance.now() };
+    setElapsed(Math.floor(previousMs / 1000));
     let draft = initial;
     while (current(signal, epoch)) {
       const stage = nextStage(draft.status);
@@ -152,7 +171,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
     }
   };
   const stop = () => {
-    operation.current += 1; controller.current?.abort(); controller.current = null; setBusy(false);
+    freezeClock(); operation.current += 1; controller.current?.abort(); controller.current = null; setBusy(false);
   };
   const close = () => {
     if (saving) return;
@@ -177,7 +196,6 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   const generating = Boolean(task && !saving && (busy || (nextStage(task.status) && !task.candidate?.config)));
   const currentStep = !task ? 0 : generating ? 1 : 2;
   const steps = ["上传文档", "生成草稿", "核对结果", "进入设计器"];
-  const stageNames = ["读取正文", "分析要求", "生成节点", "校验流程"];
   const technicalStep = !task || task.status === "UPLOADED" || task.status.startsWith("PARSING") ? 0
     : task.status.startsWith("ANALYZING") ? 1 : task.status.startsWith("GENERATING") ? 2 : 3;
   const backToSetup = async () => {
@@ -191,7 +209,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
       <div><button type="button" className="dw-back" disabled={saving} onClick={close}>返回教务流程</button><h1 id="dw-title" ref={heading} tabIndex={-1}>从文档创建流程</h1></div>
       <button type="button" disabled={busy || saving} onClick={() => { setShowRecords(value => !value); void refreshLists().catch(reason => setRecordsError(errorMessage(reason))); }}>{showRecords ? "返回当前创建" : `创建记录${localDrafts.length ? `（可继续 ${localDrafts.length} 份）` : ""}`}</button>
     </header>
-    {!showRecords ? <ol className="dw-steps" aria-label="创建阶段">{steps.map((label, i) => <li key={label} className={i === currentStep ? "is-current" : i < currentStep ? "is-complete" : ""} aria-current={i === currentStep ? "step" : undefined}><span>{i + 1}</span><strong>{label}</strong></li>)}</ol> : null}
+    {!showRecords ? <ol className={`dw-steps${generating ? " is-compact" : ""}`} aria-label="创建阶段">{steps.map((label, i) => <li key={label} className={i === currentStep ? "is-current" : i < currentStep ? "is-complete" : ""} aria-current={i === currentStep ? "step" : undefined}><span>{i + 1}</span><strong>{label}</strong></li>)}</ol> : null}
     {error ? <p role="alert" className="dw-error">{error}</p> : null}
     {storageWarning ? <p role="alert" className="dw-warning">本机恢复记录不可用：{storageWarning}</p> : null}
     {showRecords ? <section className="dw-records" aria-label="创建记录">
@@ -201,7 +219,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
       {modelsLoading ? <p role="status">正在读取创建记录…</p> : !localDrafts.length && !tasks.length && !recordsError ? <div className="dw-empty"><h3>还没有创建记录</h3><button type="button" onClick={() => setShowRecords(false)}>上传文档，开始创建</button></div> : null}
       {localDrafts.length ? <><h3>本机恢复记录</h3>{localDrafts.map(draft => <article className="dw-record" key={draft.id}>
         <div><strong>{draft.candidate?.title || draft.documents.map(doc => doc.fileName).join("、")}</strong><p>{importStatusLabels[draft.status]} · 到期 {new Date(draft.expiresAt).toLocaleString()}</p></div>
-        <button type="button" disabled={busy} onClick={() => { setWorkspace(draft); setSavedTask(null); setEditing(draft.editorJson !== undefined); setJson(draft.editorJson ?? ""); setTaskPlan(null); setShowRecords(false); setError(""); }}>继续</button>
+        <button type="button" disabled={busy} onClick={() => { setWorkspace(draft); setElapsed(Math.floor((draft.processingMs ?? 0) / 1000)); setSavedTask(null); setEditing(draft.editorJson !== undefined); setJson(draft.editorJson ?? ""); setTaskPlan(null); setShowRecords(false); setError(""); }}>继续</button>
         <button type="button" className="dw-danger" disabled={busy} onClick={() => void perform(async () => {
           if (!window.confirm("放弃这份本机记录并清理未保存原文？")) return;
           try { await flowImportsApi.discardWorkspace(draft); } catch { setStorageWarning("原文暂未清理，将在到期后重试。"); }
@@ -223,11 +241,10 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
         await persist(draft); await pipeline(draft, signal, epoch);
       })}>{busy ? "正在上传…" : "开始生成草稿"}</button></footer>
     </> : <>
-      <div className="dw-status" role="status"><strong>{busy ? (saving ? "正在保存草稿" : importStatusLabels[task.status] ?? "正在处理") : processingImportStates.has(task.status) && workspace ? "分析已暂停，可继续" : importStatusLabels[task.status] ?? task.status}</strong><span>{workspace ? "尚未保存为流程 · 仅本机恢复" : "已保存为流程草稿或版本"}</span>{busy ? <span>已用 {Math.floor(elapsed / 60)} 分 {elapsed % 60} 秒</span> : null}</div>
-      {workspace ? <p className="dw-muted">恢复有效期至 {new Date(workspace.expiresAt).toLocaleString()}；离开会停止后续分析。</p> : null}
+      {!generating ? <div className="dw-status" role="status"><strong>{saving ? "正在保存草稿" : importStatusLabels[task.status] ?? task.status}</strong></div> : null}
       {expired ? <p className="dw-error" role="alert">本机工作区已过期。若之前保存响应中断，可用原内容重试保存以核对已有草稿；其余情况请重新上传。</p> : null}
       {task.failure ? <p className="dw-error" role="alert">{task.failure.errorMessage}</p> : null}
-      {generating ? <section className="dw-progress" aria-label="生成进度"><h2>{busy ? "正在生成流程草稿" : "继续完成流程草稿"}</h2><p>{task.documents.map(doc => doc.fileName).join("、")}</p><ol>{stageNames.map((label, i) => <li key={label} className={i === technicalStep ? "is-current" : i < technicalStep ? "is-complete" : ""}><span>{i + 1}</span><strong>{label}</strong><span>{i < technicalStep ? "已完成" : i === technicalStep ? busy ? "处理中" : "待继续" : "未开始"}</span></li>)}</ol><p className="dw-muted">已成功阶段会保留。停止后，已发给模型的请求仍可能计费。</p></section>
+      {generating ? <DocumentGenerationProgress stage={technicalStep} running={busy} elapsed={elapsed} documents={task.documents} />
         : <DocumentWorkspaceEvidence key={task.id} task={task} resolveDocument={workspace ? id => flowImportsApi.workspaceDocument(workspace, id) : undefined} />}
       {editing ? <section className="dw-json"><h2>高级：编辑候选 JSON</h2><label htmlFor="dw-candidate">候选数据</label><textarea id="dw-candidate" disabled={busy} spellCheck={false} value={json} onChange={event => { setJson(event.target.value); if (workspace) setWorkspace({ ...workspace, editorJson: event.target.value, updatedAt: new Date().toISOString() }); }} /><p className="dw-muted">人工修改后仅校验，不自动让模型覆盖。</p><button type="button" disabled={busy || expired} onClick={() => void perform(async (signal, epoch) => {
         const candidate = JSON.parse(json) as NonNullable<FlowImport["candidate"]>;
@@ -240,7 +257,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
       {task.flowId ? <StudentTaskPreview taskPlan={taskPlan} onLoad={() => void perform(async () => setTaskPlan(await flowImportsApi.studentTasks(task.id)))} /> : null}
       <footer className="dw-footer"><div className="dw-secondary-actions">
         <button type="button" disabled={busy} onClick={() => void backToSetup().catch(reason => setError(errorMessage(reason)))}>创建记录</button>
-        {busy && workspace && !saving ? <button type="button" onClick={stop}>停止分析</button> : null}
+        {busy && workspace && !saving ? <button type="button" title="已发送至模型的请求仍可能计费" onClick={stop}>停止分析</button> : null}
         {workspace ? <button type="button" className="dw-danger" disabled={busy} onClick={() => void perform(async () => {
           if (!window.confirm("放弃当前记录并清理未保存原文？")) return;
           try { await flowImportsApi.discardWorkspace(workspace); } catch { setStorageWarning("原文暂未清理，将在到期后重试。"); }
@@ -251,7 +268,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
           else { setJson(workspace?.editorJson ?? JSON.stringify(task.rawCandidate ?? task.candidate, null, 2)); setEditing(true); }
         }}>{editing ? "取消 JSON 修改" : "高级：候选 JSON"}</button> : null}
       </div><div className="dw-primary-actions">
-        {workspace && nextStage(workspace.status) ? <button type="button" className="primary-action" disabled={busy || expired || editing || workspace.editorJson !== undefined || workspace.failure?.retryable === false} onClick={() => void perform((signal, epoch) => pipeline(workspace, signal, epoch))}>继续生成</button> : null}
+        {!busy && workspace && nextStage(workspace.status) ? <button type="button" className="primary-action" disabled={busy || expired || editing || workspace.editorJson !== undefined || workspace.failure?.retryable === false} onClick={() => void perform((signal, epoch) => pipeline(workspace, signal, epoch))}>继续生成</button> : null}
         {!workspace && task.status.endsWith("_FAILED") && task.status !== "PUBLISHING_FAILED" && task.failure?.retryable !== false ? <button type="button" disabled={busy} onClick={() => void perform(async () => setSavedTask(await flowImportsApi.retry(task)))}>重试当前阶段</button> : null}
         {workspace && task.status === "PENDING_REVIEW" && task.validation?.valid ? <button type="button" className="primary-action" disabled={busy || editing || workspace.editorJson !== undefined} onClick={() => void perform(async (signal, epoch) => {
           setSaving(true);
