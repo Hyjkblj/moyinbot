@@ -1,3 +1,4 @@
+import { DocumentWorkspaceButton, DocumentWorkspaceIcon } from "./DocumentWorkspaceButton";
 import { useId, useRef, useState } from "react";
 import { DocumentFormatIcon } from "./DocumentFormatIcon";
 import type { ModelCard } from "../admin/modelCardsApi";
@@ -30,7 +31,7 @@ export function DocumentImportSetup({ files, onFiles, cards, cardId, onCard, dis
         onDrop={event => { event.preventDefault(); setDragging(false); choose(Array.from(event.dataTransfer.files)); }}>
         <svg viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M9 3h10l6 6v20H7V3h2Zm10 0v7h6M11 17h10m-10 5h7" /></svg>
         <strong>将通知或业务文档拖到这里</strong>
-        <button type="button" disabled={disabled} onClick={() => input.current?.click()}>选择文件</button>
+        <DocumentWorkspaceButton icon="upload" className="primary-action" type="button" disabled={disabled} onClick={() => input.current?.click()}>选择文件</DocumentWorkspaceButton>
         <span>DOCX / PDF（含扫描件） · 1–3 份 · 合计不超过 50 MiB</span>
         <input ref={input} className="dw-file-input" type="file" multiple accept=".docx,.pdf" aria-label="选择生成流程的原始文档" disabled={disabled}
           onChange={event => { choose(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
@@ -38,11 +39,11 @@ export function DocumentImportSetup({ files, onFiles, cards, cardId, onCard, dis
       {error ? <p className="dw-error" role="alert">{error}</p> : null}
       {files.length ? <ul className="dw-files">{files.map((file, i) => <li key={`${file.name}-${i}`}>
         <div><strong className="dw-file-name" title={file.name}><DocumentFormatIcon name={file.name} />{file.name}</strong><span>{(file.size / 1024 / 1024).toFixed(2)} MiB</span></div>
-        <button type="button" disabled={disabled} aria-label={`移除 ${file.name}`} onClick={() => { onFiles(files.filter((_, index) => index !== i)); setError(""); }}>移除</button>
+        <DocumentWorkspaceButton icon="close" className="dw-quiet dw-remove-file" type="button" disabled={disabled} aria-label={`移除 ${file.name}`} onClick={() => { onFiles(files.filter((_, index) => index !== i)); setError(""); }}>移除</DocumentWorkspaceButton>
       </li>)}</ul> : null}
     </section>
     <section className="dw-model" aria-labelledby={`${id}-model`}>
-      <div className="dw-section-heading"><h2 id={`${id}-model`}>生成模型</h2><div><a href="/admin/models" target="_blank" rel="noreferrer">管理模型卡</a><button type="button" disabled={disabled || loading} onClick={onRefresh}>刷新</button></div></div>
+      <div className="dw-section-heading"><h2 id={`${id}-model`}>生成模型</h2><div><a href="/admin/models" target="_blank" rel="noreferrer" className="dw-model-link"><DocumentWorkspaceIcon name="code" />管理模型卡</a><DocumentWorkspaceButton icon="refresh" pending={loading} type="button" disabled={disabled || loading} onClick={onRefresh}>刷新</DocumentWorkspaceButton></div></div>
       <label htmlFor={`${id}-select`}>选择你的模型卡</label>
       <select id={`${id}-select`} value={cardId} disabled={disabled || loading} onChange={event => onCard(event.target.value)}>
         <option value="">{loading ? "正在读取模型…" : "请选择可用模型"}</option>

@@ -1,3 +1,4 @@
+import { DocumentWorkspaceButton } from "./DocumentWorkspaceButton";
 import { useState } from "react";
 import teacherArtwork from "./teacherWorkArtwork.svg?raw";
 import { DocumentFormatIcon } from "./DocumentFormatIcon";
@@ -21,6 +22,6 @@ export function DocumentGenerationProgress({ stage, running, elapsed, documents 
       aria-hidden="true" dangerouslySetInnerHTML={{ __html: teacherArtwork }} />
     <h3 role="status">{running ? `正在${stages[stage]}` : "分析已暂停"}</h3>
     <ul className="dw-generation-files">{documents.map(doc => <li key={doc.documentId}><DocumentFormatIcon name={doc.fileName} /><span>{doc.fileName}</span></li>)}</ul>
-    <div className="dw-generation-controls"><button type="button" aria-pressed={paused} onClick={() => setPaused(value => !value)}>{paused ? "恢复动画" : "暂停动画"}</button></div>
+    <div className="dw-generation-controls"><DocumentWorkspaceButton icon={paused ? "play" : "pause"} className="dw-quiet" type="button" aria-pressed={paused} onClick={() => setPaused(value => !value)}>{paused ? "恢复动画" : "暂停动画"}</DocumentWorkspaceButton></div>
   </section>;
 }

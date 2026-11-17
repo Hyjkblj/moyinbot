@@ -162,3 +162,101 @@
 .dw-teacher-art[data-paused="true"] *{animation-play-state:paused!important}
 @media(prefers-reduced-motion:reduce){.dw-teacher-art *{animation:none!important}}
 .dw-teacher-art[data-stage="3"] .desk-person{display:none}
+
+/* Workspace controls share one hierarchy across setup, processing and review. */
+.document-workspace { --dw-surface: #f5f8fd; --dw-action-bg: #edf3ff; --dw-action-line: #d3e1f7; }
+.document-workspace .dw-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 9px 15px; border-radius: 9px; border: 1px solid var(--dw-action-line); background: var(--dw-action-bg); color: #2053a1; font-size: 14px; font-weight: 600; line-height: 1.4; vertical-align: middle; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+.dw-control-icon { width: 18px; height: 18px; flex: 0 0 18px; }
+.dw-button-label { min-width: 0; overflow-wrap: anywhere; }
+.document-workspace .dw-button:hover:not(:disabled) { background: #dfeaff; border-color: #a7c3ef; color: #174482; }
+.document-workspace .dw-button:active:not(:disabled) { background: #cedffd; border-color: #7ca5e6; }
+.document-workspace .dw-button:focus-visible { outline: 3px solid #8eafe3; outline-offset: 3px; }
+.document-workspace .dw-button.primary-action { padding-inline: 20px; background: #1759c6; border-color: #1759c6; color: #fff; }
+.document-workspace .dw-button.primary-action:hover:not(:disabled) { background: #124ba9; border-color: #124ba9; color: #fff; }
+.document-workspace .dw-button.primary-action:active:not(:disabled) { background: #103e8a; border-color: #103e8a; }
+.document-workspace .dw-button.dw-quiet { background: transparent; color: #4b607e; border-color: transparent; font-weight: 500; }
+.document-workspace .dw-button.dw-quiet:hover:not(:disabled) { background: #edf3fb; color: #174482; border-color: transparent; }
+.document-workspace .dw-button.dw-danger { background: #fff2f1; border-color: #f0d2cf; color: #a42a2a; }
+.document-workspace .dw-button.dw-danger:hover:not(:disabled) { background: #ffe4e1; border-color: #e4b2ac; color: #8c2020; }
+.document-workspace .dw-button.dw-stop { background: #fff6e9; border-color: #eed6b1; color: #815312; }
+.document-workspace .dw-button.dw-stop:hover:not(:disabled) { background: #ffebcb; border-color: #dcb577; color: #69420c; }
+.document-workspace .dw-button.dw-selected { background: #dfeaff; color: #174482; border-color: #8fafdf; }
+.document-workspace .dw-button:disabled, .document-workspace .dw-button.primary-action:disabled { background: #edf1f6; border-color: #dfe5ee; color: #788497; cursor: not-allowed; }
+.document-workspace .dw-back { min-height: 36px; padding: 6px 8px; margin-left: -8px; }
+.document-workspace .dw-header { padding-bottom: 22px; margin-bottom: 24px; border-bottom: 1px solid var(--dw-line); }
+.document-workspace .dw-header h1 { margin-top: 12px; font-size: 26px; letter-spacing: -.025em; }
+.dw-header > .dw-button { margin-top: 4px; }
+.dw-steps { border-bottom: 0; padding-bottom: 8px; gap: 12px; }
+.dw-steps li { padding: 10px 12px; border-radius: 8px; background: #f4f7fb; }
+.dw-steps li.is-current { background: #edf3ff; }
+.dw-steps li.is-complete { background: #f0f7f3; }
+.dw-steps.is-compact li { padding: 0; background: transparent; }
+.dw-setup { max-width: 880px; }
+.dw-dropzone { min-height: 230px; border-radius: 12px; border-color: #94b1d9; background: #f5f8fe; gap: 12px; }
+.dw-dropzone > svg { box-sizing: content-box; padding: 14px; background: #e7efff; border-radius: 16px; color: #1759c6; }
+.dw-dropzone > strong { font-size: 17px; font-weight: 600; }
+.dw-dropzone.is-dragging { background: #e8f0ff; border: 2px dashed #3770c6; }
+.dw-files { margin-top: 16px; }
+.dw-files li { align-items: center; padding: 14px 16px; margin-top: 8px; border: 1px solid #dfe7f3; border-radius: 10px; background: #fff; }
+.dw-files li > div { gap: 4px; }
+.dw-files li > div > span { padding-left: 32px; }
+.document-workspace .dw-remove-file { min-width: 64px; flex-shrink: 0; }
+.dw-model { padding-top: 24px; margin-top: 30px; border-top: 1px solid var(--dw-line); }
+.dw-model .dw-section-heading { margin-bottom: 20px; }
+.dw-model-link { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; font-size: 13px; font-weight: 500; text-decoration: none; padding: 6px 8px; border-radius: 7px; }
+.dw-model-link:hover { background: #edf3ff; text-decoration: underline; }
+.document-workspace :is(input:not([type=file]), select, textarea) { border-radius: 9px; border-color: #c5d3e7; min-height: 44px; }
+.document-workspace :is(input:not([type=file]), select, textarea):hover:not(:disabled) { border-color: #89a8d4; }
+.document-workspace :is(input:not([type=file]), textarea) { caret-color: #1759c6; }
+.dw-model > select { background-color: #f8faff; font-weight: 500; }
+.dw-notice-preview { padding: 18px 20px; background: #f3f7fd; border: 1px solid #dce7f6; border-radius: 10px; margin-top: 24px; }
+.dw-notice-preview > strong { color: #24518f; }
+.dw-notice-preview p { font-size: 13px; line-height: 1.8; }
+.dw-footer { padding-block: 18px; gap: 14px; margin-top: 30px; }
+.dw-secondary-actions, .dw-primary-actions { gap: 10px; }
+.dw-generation-controls { justify-content: center; }
+.dw-generation-time { background: #f2f6fd; padding: 7px 11px; border-radius: 7px; color: #496285; }
+.dw-records > .dw-section-heading { margin-top: 12px; }
+.dw-record { padding: 18px 16px; margin-block: 10px; background: #f8faff; border: 1px solid #e0e8f4; border-radius: 10px; }
+.dw-record strong { font-size: 15px; }
+.dw-record p { line-height: 1.8; }
+.dw-empty { background: #f6f9fe; border-radius: 12px; margin-top: 24px; }
+.dw-empty h3 { font-size: 18px; margin-bottom: 18px; }
+.dw-issues { background: #f3f8f5; border: 1px solid #dbe8df; border-radius: 10px; padding: 4px 16px; margin-top: 24px; }
+.dw-issues > summary { color: #286247; }
+.dw-issues.has-errors { background: #fff5f3; border-color: #f0d7d1; }
+.dw-evidence-tabs { padding: 5px; background: #eff3f9; border-radius: 10px; width: fit-content; }
+.document-workspace .dw-evidence-tabs .dw-button { background: transparent; border-color: transparent; color: #53657e; }
+.document-workspace .dw-evidence-tabs .dw-button[aria-pressed=true] { background: #fff; color: #1759c6; border-color: #d3e0f4; }
+.dw-originals { gap: 8px; }
+.document-workspace .dw-originals .dw-button { background: #f2f6fd; padding: 10px 12px; border-color: #dbe5f4; text-align: left; justify-content: flex-start; font-weight: 500; max-width: 100%; }
+.dw-originals .dw-button-label { display: inline-flex; align-items: center; gap: 8px; }
+.dw-source, .dw-results { scrollbar-width: thin; scrollbar-color: #b6c8e2 #f5f8fc; }
+.dw-source-blocks article { padding: 16px 12px; border-radius: 8px; }
+.dw-source-blocks article.is-selected { background: #eaf2ff; outline-color: #9dbde9; }
+.dw-first-notice { border: 1px solid #dce7f6; border-radius: 10px; }
+.dw-node-list { list-style: none; counter-reset: dw-node; padding-left: 0; }
+.dw-node-list > li { counter-increment: dw-node; position: relative; padding: 18px 0 20px 40px; }
+.dw-node-list > li::before { content: counter(dw-node); position: absolute; top: 17px; left: 0; display: grid; place-items: center; width: 28px; height: 28px; background: #edf3ff; border-radius: 8px; color: #2456a4; font-size: 13px; font-weight: 600; }
+.dw-node-kind { padding: 3px 8px; background: #f0f4fa; border-radius: 5px; color: #4e6482; font-size: 12px; }
+.document-workspace :is(.dw-node-list, .dw-requirements) .dw-button { min-height: 32px; padding: 5px 9px; font-size: 12px; border: 0; background: #edf3ff; }
+.document-workspace :is(.dw-node-list, .dw-requirements) .dw-control-icon { width: 15px; height: 15px; flex-basis: 15px; }
+.dw-json { padding: 20px; background: #f7f9fd; border: 1px solid #dfe7f3; border-radius: 10px; }
+.dw-status > strong { padding: 6px 12px; background: #edf3ff; border-radius: 6px; color: #2456a4; font-size: 13px; }
+@media (max-width: 640px) {
+  .document-workspace .dw-header h1 { font-size: 22px; }
+  .document-workspace .dw-header { gap: 10px; }
+  .dw-header > .dw-button { padding: 8px 10px; font-size: 12px; }
+  .dw-steps li { padding: 8px 10px; }
+  .dw-dropzone { min-height: 218px; }
+  .dw-dropzone > strong { font-size: 15px; }
+  .dw-files li { padding: 12px; gap: 8px; }
+  .dw-files li > div > span { padding-left: 0; }
+  .dw-model .dw-section-heading > div { gap: 4px; flex-wrap: wrap; }
+  .dw-footer > .dw-button { width: 100%; }
+  .dw-secondary-actions .dw-button { flex: 1 1 auto; }
+  .dw-record { padding: 14px 12px; gap: 8px; }
+  .dw-record > .dw-button { flex: 1; }
+  .dw-json { padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .document-workspace .dw-button { transition: none; } }
