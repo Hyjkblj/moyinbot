@@ -457,9 +457,12 @@ def _referenced(key: str) -> bool:
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)) as connection:
             connection.execute("PRAGMA query_only = ON")
-            return connection.execute(
+            source_referenced = connection.execute(
                 "SELECT 1 FROM flows f, json_each(f.source_documents_json) d "
                 "WHERE json_extract(d.value, '$.storageKey') = ? LIMIT 1", (key,),
+            ).fetchone() is not None
+            return source_referenced or connection.execute(
+                "SELECT 1 FROM flow_assets WHERE storage_key = ? LIMIT 1", (key,),
             ).fetchone() is not None
     except sqlite3.Error:
         logger.warning("Temporary document cleanup skipped: saved references unavailable")

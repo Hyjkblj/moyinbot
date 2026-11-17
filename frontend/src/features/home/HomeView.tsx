@@ -331,21 +331,21 @@ export function AcademicFlowView({
     <main className="home-page">
       <aside className="drive-sidebar">
         <div className="drive-logo"><span className="logo-mark">T</span><strong>材料收集</strong></div>
-        <button className="drive-primary" type="button" onClick={() => startCreateProcess(null)}>+ 新建</button>
-        <PersonalDriveUploadButton onUploaded={onOssCloud} />
+        <button className="drive-primary" disabled={importDialogOpen} type="button" onClick={() => startCreateProcess(null)}>+ 新建</button>
+        {!importDialogOpen ? <PersonalDriveUploadButton onUploaded={onOssCloud} /> : null}
         <nav className="drive-nav" aria-label="主导航">
           <button className="selected"><DriveNavIcon kind="flow" />教务流程</button>
-          <button onClick={() => onWorkflowTemplates()}><DriveNavIcon kind="template" />流程模板</button>
-          <button onClick={onOssCloud} onContextMenu={(event) => { event.preventDefault(); onOssCloud(); }}><DriveNavIcon kind="cloud" />OSS 云盘</button>
+          <button disabled={importDialogOpen} onClick={() => onWorkflowTemplates()}><DriveNavIcon kind="template" />流程模板</button>
+          <button disabled={importDialogOpen} onClick={onOssCloud} onContextMenu={(event) => { event.preventDefault(); if (!importDialogOpen) onOssCloud(); }}><DriveNavIcon kind="cloud" />OSS 云盘</button>
         </nav>
       </aside>
 
       <section className="drive-main">
         <header className="drive-topbar">
-          <label className="drive-search"><span>⌕</span><input onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
+          <label className="drive-search"><span>⌕</span><input disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
           <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
         </header>
-        <section className="drive-panel academic-flow-panel" aria-label="教务流程">
+        {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="教务流程">
           <div className="drive-breadcrumb"><span>首页</span><span>›</span><strong>教务流程</strong></div>
           <div className="drive-tools workflow-page-tools">
             <button className="workflow-new-group" onClick={() => { setGroupDialog({ mode: "create", groupId: null }); setGroupNameValue(""); setGroupError(""); }} type="button"><WorkflowIcon name="folderPlus" />新建组</button>
@@ -397,12 +397,11 @@ export function AcademicFlowView({
             ) : null}
             {rootProcesses.map(renderProcessRow)}
           </div>
-        </section>
+        </section>}
       </section>
 
       {processDialogOpen ? <NameDialog error={processCreateError} title="创建流程" value={processNameValue} placeholder="请输入采集流程名称" onCancel={() => setProcessDialogOpen(false)} onConfirm={() => void confirmCreateProcess()} onValueChange={(value) => { setProcessNameValue(value); setProcessCreateError(""); }} submitting={processCreating} /> : null}
       {groupDialog ? <WorkflowGroupDialog error={groupError} mode={groupDialog.mode} onCancel={() => setGroupDialog(null)} onConfirm={() => void confirmGroup()} onValueChange={(value) => { setGroupNameValue(value); setGroupError(""); }} submitting={groupSubmitting} value={groupNameValue} /> : null}
-      {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档导入…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : null}
       {publishSource ? <PublishWorkflowDialog process={publishSource} onClose={() => setPublishSource(null)} onPublished={(name) => {
         setPublishSource(null);
         setPublishNotice(`模板“${name}”已发布，可从左侧“流程模板”查看。`);

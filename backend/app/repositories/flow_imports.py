@@ -105,6 +105,26 @@ def serialize(row, detail=True):
     if detail:
         for name in ("extraction", "analysis", "candidate", "validation"):
             result[name] = _candidate(row, metadata) if name == "candidate" else metadata.get(name, {})
+        # Only mark the new association as saved when the referenced assets exist.
+        with get_connection() as connection:
+            assets = connection.execute(
+                """SELECT id, node_key, storage_key, original_name, size_bytes FROM flow_assets
+                   WHERE flow_id = ? AND asset_kind = 'announcement' ORDER BY created_at, id""", (row["id"],)
+            ).fetchall()
+        config = json.loads(row["draft_config"] or "{}")
+        from app.domain.document_notice import TITLE
+        from app.domain.node_assets import referenced_announcement_file_ids
+        for node in config.get("nodes", []):
+            if node.get("kind") == "announcement" and node.get("title") == TITLE and referenced_announcement_file_ids(node):
+                references = referenced_announcement_file_ids(node)
+                originals = {document["storageKey"] for document in _documents(row)}
+                files = [asset for asset in assets if asset["node_key"] == node["id"]
+                         and asset["id"] in references and asset["storage_key"] in originals]
+                if files:
+                    result["sourceNotice"] = {"nodeId": node["id"], "files": [
+                        {"fileName": asset["original_name"], "sizeBytes": asset["size_bytes"]} for asset in files
+                    ]}
+                break
     with get_connection() as connection:
         result["events"] = [{
             "id": item["id"],
@@ -187,7 +207,10 @@ def _authoring_metadata(draft, validation):
 
 def save_workspace(draft, owner, documents, validation):
     """Persist the final candidate directly as a native OA draft."""
+    from app.domain.document_notice import notice_config
     from app.domain.flow_import import runtime_config
+    from app.repositories.flow_announcement_files import validate_announcement_files
+    from app.repositories.flow_assets import insert_asset
     from app.repositories.workflows import DuplicateFlowNameError, get_flow
     key, request_hash = workspace_request(draft)
     candidate, now = draft["candidate"], utc_now_iso()
@@ -208,6 +231,10 @@ def save_workspace(draft, owner, documents, validation):
         ).fetchone():
             raise DuplicateFlowNameError("存在同名流程，请先修改候选标题")
         flow_id = str(uuid.uuid4())
+        asset_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, f"moyin-import-source:{flow_id}:{doc['documentId']}"))
+                     for doc in documents]
+        config, notice_id = notice_config(runtime_config(candidate), documents, asset_ids,
+                                         (draft.get("analysis") or {}).get("summary", ""))
         connection.execute(
             """INSERT INTO flows
                (id, name, description, owner_id, draft_config, source_documents_json,
@@ -215,9 +242,15 @@ def save_workspace(draft, owner, documents, validation):
                 authoring_request_key, authoring_request_hash, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', 1, ?, ?, ?, ?)""",
             (flow_id, candidate["title"], candidate["description"], str(owner),
-             canonical(runtime_config(candidate)), canonical(documents),
+             canonical(config), canonical(documents),
              _authoring_metadata(draft, validation), key, request_hash, now, now),
         )
+        for document, asset_id in zip(documents, asset_ids, strict=True):
+            insert_asset(connection, "announcement", id=asset_id, flow_id=flow_id, node_key=notice_id,
+                         storage_key=document["storageKey"], original_name=document["fileName"],
+                         content_type=document["mediaType"], size_bytes=document["sizeBytes"],
+                         sha256=document["sha256"], etag="", created_by=owner, created_at=now)
+        validate_announcement_files(connection, flow_id, config)
         event(connection, flow_id, owner, "WORKSPACE_SAVED", {
             "workspaceId": draft["id"], "candidateHash": digest(candidate),
         })

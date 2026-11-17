@@ -27,6 +27,7 @@ export type FlowImport = {
   validation?: { valid?: boolean; manualEdit?: boolean; errors?: Array<{ path: string; message: string }>; warnings?: string[]; formSchemas?: Record<string, unknown> };
   events?: Array<{ id: number | string; action: string; createdAt: string }>;
   draftHash?: string | null; approvalCurrent?: boolean; reviewError?: string;
+  sourceNotice?: { nodeId: string; files: Array<{ fileName: string; sizeBytes: number }> };
 };
 export type ImportWorkspace = FlowImport & {
   schemaVersion: "1.0";
