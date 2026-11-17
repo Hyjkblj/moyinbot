@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { buildClassBindCodesCsv } from '../../utils/classBindCodesCsv';
+import { randomUuid } from '../../utils/randomUuid';
 import './classBindCodes.css';
 
 type PreviewItem = {
@@ -148,8 +149,10 @@ export function ClassBindCodesDialog({ className, onClose }: { className: string
 
   const issue = async () => {
     if (!preview || !preview.eligibleCount || operation.current) return;
-    if (!globalThis.crypto?.randomUUID) {
-      setError('当前浏览器无法生成请求标识，请使用 HTTPS 和新版浏览器');
+    let requestId: string;
+    try { requestId = randomUuid(); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : '当前浏览器无法生成安全的请求标识');
       return;
     }
     const controller = new AbortController();
@@ -162,7 +165,7 @@ export function ClassBindCodesDialog({ className, onClose }: { className: string
       const data = await post<ClassIssueResult>('class-issue', {
         className,
         digest: preview.digest,
-        requestId: crypto.randomUUID(),
+        requestId,
       }, controller.signal);
       if (!controller.signal.aborted && mounted.current) {
         setResult(data);

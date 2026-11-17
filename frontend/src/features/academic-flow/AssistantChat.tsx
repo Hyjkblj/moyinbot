@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Markdown from "react-markdown";
+import { randomUuid } from "../../utils/randomUuid";
 import { ApiError } from "./api";
 import { sendAssistantMessage } from "./assistantApi";
 import { assistantHistory, isAssistantActionAllowed, type ActionScope, type AssistantAction, type ChatContext, type ChatTurn } from "./assistantProtocol";
@@ -79,9 +80,9 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     const abort = new AbortController();
     controller.current = abort;
     setSending(true); setError("");
-    const requestId = crypto.randomUUID();
     const timeout = window.setTimeout(() => abort.abort("timeout"), 40_000);
     try {
+      const requestId = randomUuid();
       const reply = await sendAssistantMessage({
         audience, requestId, context: session ? requestContext(session, fieldIds) : generalContext ?? { kind: "general" }, contextKey: contextKey.current,
         message: outgoing, selectedText, history: assistantHistory(turns),

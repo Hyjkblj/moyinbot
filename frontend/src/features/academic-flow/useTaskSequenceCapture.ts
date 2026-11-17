@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { randomUuid } from "../../utils/randomUuid";
 
 type SequenceEvent = {
   eventId: string; eventType: string; occurredAt: string; timeBasis: string;
@@ -19,11 +20,17 @@ export function useTaskSequenceCapture(instanceId: string, preview: boolean) {
   const controller = useRef<Controller | null>(null);
   useEffect(() => {
     if (preview) return;
+    let streamId: string;
+    try { streamId = randomUuid(); }
+    catch {
+      setCaptureNotice("填写过程采集暂未就绪；正式暂存与提交仍可使用。");
+      return;
+    }
     let closed = false, composing = false, sending = false, sessionPending = false, sessionRejected = false;
     let subjectToken: string | null = null;
     let key: string | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const queue: Queue = { version: 2, streamId: crypto.randomUUID(), createdAt: Date.now(), nextSeq: 1, events: [] };
+    const queue: Queue = { version: 2, streamId, createdAt: Date.now(), nextSeq: 1, events: [] };
     const pending = new Map<string, Pending>();
     const message = (value: string) => { if (!closed) setCaptureNotice(value); };
     const persist = () => {
@@ -62,6 +69,9 @@ export function useTaskSequenceCapture(instanceId: string, preview: boolean) {
         const result = await post([event]);
         if (![...result.accepted, ...result.duplicates].includes(event.eventId)) throw new Error("填写过程尚未收到保存确认。");
         return;
+      }
+      if (!globalThis.crypto?.subtle) {
+        throw new Error("大段填写过程暂未同步，完整同步需要 HTTPS；正式暂存与提交仍可使用。");
       }
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serialized));
       const contentHash = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, "0")).join("");

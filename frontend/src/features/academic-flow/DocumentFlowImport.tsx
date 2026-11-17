@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { randomUuid } from "../../utils/randomUuid";
 import type { ServerFlow } from "./api";
 import { authApi } from "../auth/authApi";
 import { modelCardsApi, type ModelCard } from "../admin/modelCardsApi";
@@ -151,7 +152,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
       <p>文档内容会提交给所选模型处理。<a href="/admin/models" target="_blank" rel="noreferrer">管理模型卡 ↗</a></p>
       <button type="button" className="primary-action" disabled={busy || !files.length || !cardId || ownerId === null || localDrafts.length >= 5} onClick={() => void perform(async (signal, epoch) => {
         if (files.length > 3 || files.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 * 1024) throw new Error("请选择 1–3 份文件，总大小不超过 50 MB");
-        const draft = await flowImportsApi.upload(files, cardId, crypto.randomUUID(), signal);
+        const draft = await flowImportsApi.upload(files, cardId, randomUuid(), signal);
         if (!current(signal, epoch)) return;
         await persist(draft);
         await pipeline(draft, signal, epoch);
