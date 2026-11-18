@@ -39,7 +39,7 @@ export function StudentObservations({ accountId, activeSection, onOpenFlow, open
   };
   return <div className="student-observations" hidden={activeSection === null}>
     {error ? <div className="insight-error" role="alert">{error}<button onClick={() => setRefresh(value => value + 1)}>重试</button></div> : null}
-    {(["tasks", "learning", "timeline"] as const).map(section => <section key={section} className="student-observation-panel" role="tabpanel" id={`student-panel-${section}`}
+    {(["tasks", "learning", "timeline"] as const).map(section => <section key={section} className={`student-observation-panel${section !== "timeline" ? " insight-motion-panel" : ""}`} role="tabpanel" id={`student-panel-${section}`}
       aria-labelledby={`student-tab-${section}`} tabIndex={0} hidden={activeSection !== section}>
       {section === "timeline" ? <PersonalTimeline active={activeSection === "timeline"} accountId={accountId} onOpenFlow={onOpenFlow} opening={opening} />
         : !data ? !error ? <div className="insight-skeleton" role="status" aria-label="正在读取个人记录"><i /><i /><i /></div> : null

@@ -49,7 +49,7 @@ export function ScoreLine({ points, selected, onSelect }: { points: ScorePoint[]
     <title id={chartId}>同任务成绩趋势，可选择各次作答查看详情</title>
     {[0, .25, .5, .75, 1].map(tick => <g key={tick}><path className="chart-grid" d={`M40 ${y(tick * maximum)}H${width - 18}`} /><text className="chart-label" x="30" y={y(tick * maximum) + 4} textAnchor="end">{formatNumber(tick * maximum)}</text></g>)}
     <line className="chart-cursor" x1={x(active)} x2={x(active)} y1="30" y2="206" />
-    {points.length > 1 ? <polyline className="score-line" points={points.map((point, i) => `${x(i)},${y(point.score)}`).join(" ")} /> : null}
+    {points.length > 1 ? <polyline className="score-line" pathLength="1" points={points.map((point, i) => `${x(i)},${y(point.score)}`).join(" ")} /> : null}
     {points.map((point, i) => <g key={point.id} className={`chart-point${selected === point.id ? " is-selected" : ""}`} role="button" tabIndex={0} aria-pressed={selected === point.id}
       aria-label={`第${point.attemptNo}次作答，${formatNumber(point.score)}/${formatNumber(point.maxScore)}分`}
       onClick={() => onSelect(point.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(point.id); } }}>
