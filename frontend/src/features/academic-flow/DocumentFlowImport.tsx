@@ -214,8 +214,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
     {error ? <p role="alert" className="dw-error">{error}</p> : null}
     {storageWarning ? <p role="alert" className="dw-warning">本机恢复记录不可用：{storageWarning}</p> : null}
     {showRecords ? <section className="dw-records" aria-label="创建记录">
-      <div className="dw-section-heading"><h2>创建记录</h2><DocumentWorkspaceButton icon="refresh" type="button" disabled={busy} onClick={() => { setReload(value => value + 1); void refreshLists().catch(reason => setRecordsError(errorMessage(reason))); }}>刷新记录</DocumentWorkspaceButton></div>
-      <p className="dw-muted">本机记录仅保留于当前浏览器；已保存记录可打开对应流程。</p>
+      <div className="dw-record-toolbar"><DocumentWorkspaceButton icon="refresh" type="button" disabled={busy} onClick={() => { setReload(value => value + 1); void refreshLists().catch(reason => setRecordsError(errorMessage(reason))); }}>刷新记录</DocumentWorkspaceButton></div>
       {recordsError ? <p role="alert" className="dw-error">记录读取失败：{recordsError}</p> : null}
       {modelsLoading ? <p role="status">正在读取创建记录…</p> : !localDrafts.length && !tasks.length && !recordsError ? <div className="dw-empty"><h3>还没有创建记录</h3><DocumentWorkspaceButton icon="upload" type="button" onClick={() => setShowRecords(false)}>上传文档，开始创建</DocumentWorkspaceButton></div> : null}
       {localDrafts.length ? <><h3>本机恢复记录</h3>{localDrafts.map(draft => <article className="dw-record" key={draft.id}>
@@ -228,19 +227,19 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
           setLocalDrafts(values => values.filter(value => value.id !== draft.id));
         })}>放弃</DocumentWorkspaceButton>
       </article>)}</> : null}
-      {tasks.length ? <><h3>已保存导入记录</h3>{tasks.map(item => <article className="dw-record" key={item.id}>
+      {tasks.length ? <>{tasks.map(item => <article className="dw-record" key={item.id}>
         <div><strong>{item.documents.map(doc => doc.fileName).join("、")}</strong><p>{importStatusLabels[item.status]} · {new Date(item.updatedAt).toLocaleString()}</p></div>
         <DocumentWorkspaceButton icon="search" type="button" disabled={busy} onClick={() => void perform(async () => { setSavedTask(await flowImportsApi.get(item.id)); setWorkspace(null); setEditing(false); setTaskPlan(null); setShowRecords(false); })}>查看</DocumentWorkspaceButton>
-      </article>)}<p className="dw-muted">显示最近 50 条；关联流程请在教务流程列表管理。</p></> : null}
+      </article>)}</> : null}
     </section> : !task ? <>
       {modelError ? <p className="dw-error" role="alert">模型读取失败：{modelError}<DocumentWorkspaceButton icon="refresh" type="button" onClick={() => { setModelsLoading(true); setReload(value => value + 1); }}>重试</DocumentWorkspaceButton></p> : null}
       <DocumentImportSetup files={files} onFiles={setFiles} cards={cards} cardId={cardId} onCard={setCardId} disabled={busy} reason={startReason} loading={modelsLoading} onRefresh={() => { setModelsLoading(true); setReload(value => value + 1); }} />
-      <footer className="dw-footer"><span className="dw-muted">未保存为流程的记录最多保留 48 小时</span><DocumentWorkspaceButton icon="arrow" pending={busy} type="button" className="primary-action" aria-describedby={startReason ? "dw-start-reason" : undefined} disabled={busy || Boolean(startReason)} onClick={() => void perform(async (signal, epoch) => {
+      <footer className="dw-footer"><div className="dw-primary-actions"><DocumentWorkspaceButton icon="arrow" pending={busy} type="button" className="primary-action" aria-describedby={startReason ? "dw-start-reason" : undefined} disabled={busy || Boolean(startReason)} onClick={() => void perform(async (signal, epoch) => {
         if (files.length > 3 || files.some(file => !/\.(docx|pdf)$/i.test(file.name) || !file.size) || files.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 * 1024) throw new Error("请选择 1–3 份非空 DOCX/PDF，总大小不超过 50 MiB");
         const draft = await flowImportsApi.upload(files, cardId, randomUuid(), signal);
         if (!current(signal, epoch)) return;
         await persist(draft); await pipeline(draft, signal, epoch);
-      })}>{busy ? "正在上传…" : "开始生成草稿"}</DocumentWorkspaceButton></footer>
+      })}>{busy ? "正在上传…" : "开始生成草稿"}</DocumentWorkspaceButton></div></footer>
     </> : <>
       {!generating ? <div className="dw-status" role="status"><strong>{saving ? "正在保存草稿" : importStatusLabels[task.status] ?? task.status}</strong></div> : null}
       {expired ? <p className="dw-error" role="alert">本机工作区已过期。若之前保存响应中断，可用原内容重试保存以核对已有草稿；其余情况请重新上传。</p> : null}

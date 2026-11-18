@@ -60,7 +60,8 @@
 .dw-progress li > span:last-child { margin-left: auto; color: var(--dw-muted); }
 .dw-progress li.is-current { color: var(--dw-blue); }
 .dw-progress li.is-complete { color: #23674e; }
-.dw-records { min-height: 380px; }
+.dw-records { min-height: 0; padding-bottom: 24px; }
+.dw-record-toolbar { display: flex; justify-content: flex-end; margin-bottom: 14px; }
 .dw-records > h3 { margin: 28px 0 8px; }
 .dw-record { padding: 16px 0; border-bottom: 1px solid var(--dw-line); }
 .dw-record > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }

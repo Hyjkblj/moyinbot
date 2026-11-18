@@ -44,15 +44,14 @@ export function DocumentImportSetup({ files, onFiles, cards, cardId, onCard, dis
     </section>
     <section className="dw-model" aria-labelledby={`${id}-model`}>
       <div className="dw-section-heading"><h2 id={`${id}-model`}>生成模型</h2><div><a href="/admin/models" target="_blank" rel="noreferrer" className="dw-model-link"><DocumentWorkspaceIcon name="code" />管理模型卡</a><DocumentWorkspaceButton icon="refresh" pending={loading} type="button" disabled={disabled || loading} onClick={onRefresh}>刷新</DocumentWorkspaceButton></div></div>
-      <label htmlFor={`${id}-select`}>选择你的模型卡</label>
+      <label className="dw-sr-only" htmlFor={`${id}-select`}>选择你的模型卡</label>
       <select id={`${id}-select`} value={cardId} disabled={disabled || loading} onChange={event => onCard(event.target.value)}>
         <option value="">{loading ? "正在读取模型…" : "请选择可用模型"}</option>
         {cards.map(card => <option key={card.id} value={card.id} disabled={!card.hasApiKey || !card.model}>{card.name} · {card.model || "未配置模型"}{!card.hasApiKey ? "（未配置密钥）" : ""}</option>)}
       </select>
       {!loading && !cards.some(card => card.hasApiKey && card.model) ? <p className="dw-warning">暂无可用模型卡，请先在模型管理中完善配置，再刷新。</p> : null}
-      <p className="dw-muted">文档正文将发送至所选模型服务。扫描页在服务器本地识别，请核对识别结果。</p>
     </section>
     <div className="dw-notice-preview"><strong>源文件随通知提供下载</strong><p>保存草稿时，全部原文将附在第一节点「阅读通知与下载原文」。发布后，流程内的学生可下载。</p></div>
-    {reason ? <p className="dw-muted" id="dw-start-reason">{reason}</p> : null}
+    {reason ? <p className="dw-sr-only" id="dw-start-reason">{reason}</p> : null}
   </div>;
 }
