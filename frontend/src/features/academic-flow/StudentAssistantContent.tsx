@@ -3,6 +3,7 @@ import { request } from "./api";
 import type { StudentFlowSummary } from "../auth/authApi";
 import type { AssistantSession, FillingReference } from "./WorkAssistantContext";
 import { useFillingPreview } from "./useFillingPreview";
+import { AssistantIcon } from "./AssistantIcon";
 
 export type FillingPreviewState = ReturnType<typeof useFillingPreview>;
 
@@ -21,7 +22,7 @@ export function StudentAssistantContent({ session, preview, onLocate, onOpenFlow
         <span>{session.statusLabel}</span>
         {session.auditSummary && <p>{session.auditSummary}</p>}
         {session.deadline && <small>截止 {new Date(session.deadline).toLocaleString("zh-CN")}</small>}
-        <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.auditSummary ? "请解释当前节点的退回或审核异常说明，以及下一步应该如何处理。" : "请解释当前节点的填写要求和注意事项。")}>问助手</button></div>
+        <div className="assistant-reference-actions"><button type="button" onClick={() => onAsk(session.auditSummary ? "请解释当前节点的退回或审核异常说明，以及下一步应该如何处理。" : "请解释当前节点的填写要求和注意事项。")}><AssistantIcon name="chat" size={15} />问助手</button></div>
       </section>
       <FillingReferences session={session} preview={preview} onLocate={onLocate} onAsk={onAsk} />
     </> : <StudentFlowStates onOpenFlow={onOpenFlow} />}
@@ -37,7 +38,7 @@ function FillingReferences({ session, preview, onLocate, onAsk }: {
   const readyCount = items.filter((item) => item.status === "ready").length;
   return <section className="assistant-filling-references" aria-label="当前填写参考">
     <div className="assistant-section-heading"><h3>当前填写参考</h3>
-      {preview.enabled && <button disabled={preview.loading} onClick={preview.refresh} type="button">刷新</button>}
+      {preview.enabled && <button disabled={preview.loading} onClick={preview.refresh} type="button"><AssistantIcon name="refresh" size={14} />刷新</button>}
     </div>
     {!session.referenceEnabled ? <p className="assistant-muted">当前节点不提供待填字段参考。</p>
       : !session.textFieldIds.length ? <p className="assistant-muted">此表没有可提供历史参考的文本字段。</p>
@@ -117,7 +118,7 @@ function StudentFlowStates({ onOpenFlow }: { onOpenFlow?: (flowId: string) => Pr
     finally { if (alive.current) setOpening(null); }
   };
   return <section className="assistant-flow-states" aria-label="本人的流程状态">
-    <div className="assistant-section-heading"><h3>我的流程</h3><button onClick={() => setRevision((value) => value + 1)} type="button">刷新</button></div>
+    <div className="assistant-section-heading"><h3><AssistantIcon name="flow" size={17} />我的流程</h3><button onClick={() => setRevision((value) => value + 1)} type="button"><AssistantIcon name="refresh" size={14} />刷新</button></div>
     {error ? <p role="status" className="assistant-request-error">{error}</p>
       : !flows ? <p role="status" className="assistant-muted">正在读取流程状态…</p>
         : !pending.length ? <p className="assistant-muted">当前没有未完成的流程。</p>

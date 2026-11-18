@@ -217,7 +217,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
       if (action.kind === "open_review_queue" && action.nodeKey) target.openReview(action.nodeKey);
     }
   };
-  const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""}${audience === "teacher" ? " is-teacher-assistant" : ""}`} onMouseDown={(event) => event.stopPropagation()}>
+  const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""} is-styled-assistant`} onMouseDown={(event) => event.stopPropagation()}>
       <button ref={launcherRef} type="button" className="export-task-launcher" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="work-assistant-panel" aria-label={audience === "student" ? `工作助手${readyCount ? `，${readyCount} 项填写参考` : ""}` : `工作助手，${running} 个任务进行中，${unread.length} 条未读通知`} title="工作助手">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M2 12v4m20-4v4M9 16h6" /><circle cx="9" cy="12" r=".8" /><circle cx="15" cy="12" r=".8" />
@@ -258,18 +258,17 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
             event.preventDefault();
             resize(size.width + (event.key === "ArrowLeft" ? 20 : event.key === "ArrowRight" ? -20 : 0),
               size.height + (event.key === "ArrowUp" ? 20 : event.key === "ArrowDown" ? -20 : 0));
-          }}>{audience === "teacher" ? <AssistantIcon name="resize" size={14} /> : "⤢"}</button>
+          }}><AssistantIcon name="resize" size={14} /></button>
         <header><div><strong>工作助手</strong></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
         <nav className="assistant-tabs" aria-label="助手栏目">
-          <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}>{audience === "teacher" && <AssistantIcon name="bell" size={16} />}通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
-          <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>{audience === "teacher" && <AssistantIcon name="chat" size={16} />}Chat</button>
-          <button type="button" aria-pressed={tab === "companions"} onClick={() => setTab("companions")}>{audience === "teacher" && <AssistantIcon name="companions" size={16} />}伙伴</button>
+          <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}><AssistantIcon name="bell" size={16} />通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
+          <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}><AssistantIcon name="chat" size={16} />Chat</button>
+          <button type="button" aria-pressed={tab === "companions"} onClick={() => setTab("companions")}><AssistantIcon name="companions" size={16} />伙伴</button>
         </nav>
         {tab === "companions" && <div className="assistant-placeholder">
-          {audience === "teacher" && <span className="assistant-empty-mark"><AssistantIcon name="companions" size={32} /></span>}
+          <span className="assistant-empty-mark"><AssistantIcon name="companions" size={32} /></span>
           <strong>伙伴</strong>
           <span>暂未开放</span>
-          {audience !== "teacher" && <p>未来在这里与宠物和 Agent 互动。</p>}
         </div>}
         <div className="assistant-chat-pane" hidden={tab !== "chat"}>
           {availableChatSession && <div className="assistant-scope-options" aria-label="对话范围">
