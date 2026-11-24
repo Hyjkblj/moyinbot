@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
 import { DriveNavIcon } from "./DriveNavIcon";
 import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
 import { SidebarActionIcon } from "./SidebarActionIcon";
@@ -11,6 +11,10 @@ type SidebarContextValue = {
   mobileOpen: boolean;
   isMobile: boolean;
   panelId: string;
+  width: number;
+  resizing: boolean;
+  setWidth: (width: number) => void;
+  setResizing: (resizing: boolean) => void;
   closeMobile: (restoreFocus?: boolean) => void;
   openMobile: () => void;
   toggleCollapsed: () => void;
@@ -19,6 +23,14 @@ type SidebarContextValue = {
 };
 
 const SidebarContext = createContext<SidebarContextValue | null>(null);
+const clampWidth = (width: number) => Math.max(220, Math.min(420, width));
+
+function readWidth(scope: SidebarScope) {
+  try {
+    const saved = Number(window.localStorage.getItem(`moyin-sidebar-width:${scope}`));
+    return saved > 0 && Number.isFinite(saved) ? clampWidth(saved) : 292;
+  } catch { return 292; }
+}
 
 function readCollapsed(scope: SidebarScope) {
   if (typeof window === "undefined") return false;
@@ -33,6 +45,8 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
 }) {
   const panelId = useId();
   const [collapsed, setCollapsed] = useState(() => readCollapsed(scope));
+  const [width, setWidth] = useState(() => readWidth(scope));
+  const [resizing, setResizing] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
   const panel = useRef<HTMLElement | null>(null);
@@ -46,6 +60,12 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
   }, []);
   const openMobile = useCallback(() => setMobileOpen(true), []);
   const toggleCollapsed = useCallback(() => setCollapsed(value => !value), []);
+
+  useEffect(() => {
+    if (resizing) return;
+    try { window.localStorage.setItem(`moyin-sidebar-width:${scope}`, String(width)); }
+    catch { /* Resizing remains available without browser storage. */ }
+  }, [resizing, scope, width]);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 760px)");
@@ -123,9 +143,10 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
     };
   }, [closeMobile, isMobile, mobileOpen]);
 
-  const value = { collapsed, mobileOpen, isMobile, panelId, closeMobile, openMobile, toggleCollapsed, registerPanel, registerTrigger };
+  const value = { collapsed, mobileOpen, isMobile, panelId, width, resizing, setWidth, setResizing, closeMobile, openMobile, toggleCollapsed, registerPanel, registerTrigger };
   return <SidebarContext.Provider value={value}>
     <main className={`workspace-sidebar-layout ${className}`} data-sidebar-role={scope}
+      style={{ "--workspace-sidebar-width": `${width}px` } as CSSProperties} data-sidebar-resizing={resizing}
       data-sidebar-collapsed={collapsed} data-sidebar-mobile={isMobile} data-sidebar-mobile-open={mobileOpen}>
       {children}
     </main>
@@ -174,8 +195,46 @@ export function WorkspaceSidebar({ brandMark, brandLabel, ariaLabel, children, c
         </button>
       </div>
       {children}
+      <WorkspaceSidebarResizeHandle />
     </aside>
   </>;
+}
+
+function WorkspaceSidebarResizeHandle() {
+  const { width, resizing, setWidth, setResizing } = useWorkspaceSidebar();
+  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+  return <div className="workspace-sidebar-resize" role="separator" tabIndex={0}
+    aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={220} aria-valuemax={420} aria-valuenow={width}
+    title="左右拖动调整宽度，双击恢复默认"
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setResizing(true);
+    }}
+    onPointerMove={event => {
+      const current = drag.current;
+      if (current?.pointerId === event.pointerId) setWidth(clampWidth(current.startWidth + event.clientX - current.startX));
+    }}
+    onPointerUp={event => {
+      if (drag.current?.pointerId !== event.pointerId) return;
+      drag.current = null;
+      setResizing(false);
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }}
+    onLostPointerCapture={() => { drag.current = null; setResizing(false); }}
+    onPointerCancel={() => { drag.current = null; setResizing(false); }}
+    onDoubleClick={() => { if (!resizing) setWidth(292); }}
+    onKeyDown={event => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        setWidth(clampWidth(width + (event.key === "ArrowRight" ? 10 : -10)));
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        setWidth(event.key === "Home" ? 220 : 420);
+      }
+    }} />;
 }
 
 export function WorkspaceSidebarTrigger({ label = "打开导航菜单", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label?: string }) {

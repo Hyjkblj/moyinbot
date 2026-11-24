@@ -1,12 +1,12 @@
 .workspace-sidebar-layout {
   display: grid;
-  grid-template-columns: 292px minmax(0, 1fr);
+  grid-template-columns: var(--workspace-sidebar-width, 292px) minmax(0, 1fr);
   min-height: 100vh;
   transition: grid-template-columns 220ms cubic-bezier(.2,.8,.2,1);
 }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] { grid-template-columns: 84px minmax(0, 1fr); }
-.workspace-sidebar-layout.student-account-page.student-workspace { grid-template-columns: 292px minmax(0, 1fr); }
+.workspace-sidebar-layout.student-account-page.student-workspace { grid-template-columns: var(--workspace-sidebar-width, 292px) minmax(0, 1fr); }
 .workspace-sidebar-layout.student-account-page.student-workspace[data-sidebar-collapsed="true"] { grid-template-columns: 84px minmax(0, 1fr); }
 
 .workspace-sidebar-layout > .workspace-sidebar {
@@ -59,6 +59,14 @@
 .workspace-sidebar .drive-nav button[aria-current="page"] { background: #e7f0ff; color: #1763d8; }
 .workspace-sidebar .drive-nav button > svg { flex: 0 0 16px; }
 .workspace-sidebar-backdrop { display: none; }
+.workspace-sidebar-resize { position: absolute; inset: 0 0 0 auto; width: 8px; cursor: col-resize; touch-action: none; z-index: 3; }
+.workspace-sidebar-resize::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 2px; background: transparent; transition: background 120ms; }
+.workspace-sidebar-resize:hover::after,.workspace-sidebar-resize:focus-visible::after { background: #3973c9; }
+.workspace-sidebar-resize:focus-visible { outline: 2px solid #3973c9; outline-offset: -2px; }
+.workspace-sidebar-layout[data-sidebar-resizing="true"] { transition: none; cursor: col-resize; user-select: none; }
+.workspace-sidebar-layout[data-sidebar-resizing="true"] > .workspace-sidebar { transition: none; }
+.workspace-sidebar-layout[data-sidebar-resizing="true"] .workspace-sidebar-resize::after { background: #3973c9; }
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-resize { display: none; }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] > .workspace-sidebar { align-items: center; padding-inline: 10px; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header { grid-template-columns: 1fr; justify-items: center; width: 100%; }
@@ -81,6 +89,7 @@
   }
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar-header { display: flex; }
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar-collapse { display: none; }
+  .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar-resize { display: none; }
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar-label { display: inline; }
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .drive-primary,
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .drive-secondary { width: auto; min-width: 0; padding-inline: 12px; }
@@ -118,6 +127,7 @@
   .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar .drive-secondary { width: 100%; min-width: 0; padding-inline: 12px; }
   .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar .drive-nav button { justify-content: flex-start; padding-inline: 10px; }
   .workspace-sidebar-collapse { display: none; }
+  .workspace-sidebar-resize { display: none; }
   .workspace-sidebar-close,.workspace-sidebar-trigger { display: inline-flex; }
   .workspace-sidebar-layout.student-account-page .student-account-sidebar .drive-logo { flex-direction: row; align-items: center; font-size: 20px; }
   .workspace-sidebar-layout.student-account-page .student-account-sidebar .student-account-tabs > button { flex-direction: row; justify-content: flex-start; gap: 10px; padding: 10px; font-size: 15px; text-align: left; }
