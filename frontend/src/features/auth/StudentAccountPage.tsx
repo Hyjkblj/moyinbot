@@ -3,6 +3,8 @@ import type { KeyboardEvent } from "react";
 import { DriveNavIcon } from "../home/DriveNavIcon";
 import type { DriveNavIconKind } from "../home/DriveNavIcon";
 import { WorkflowIcon } from "../home/WorkflowIcon";
+import { WorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
+import { getSidebarTabIndex } from "../home/workspaceSidebarLogic";
 
 import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
@@ -72,23 +74,24 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
   };
 
   return (
-    <main className="student-account-page student-workspace">
-      <aside className="drive-sidebar student-account-sidebar">
-        <div className="drive-logo"><span className="logo-mark">OA</span><strong>墨印学生中心</strong></div>
+    <WorkspaceSidebarProvider scope="student" className="student-account-page student-workspace">
+      <WorkspaceSidebar brandMark="OA" brandLabel="墨印学生中心" ariaLabel="学生中心导航" className="student-account-sidebar">
         <div className="drive-nav student-account-tabs" role="tablist" aria-label="学生中心导航" aria-orientation="vertical">
           {sections.map((section, index) => (
             <button key={section.id} type="button" role="tab" id={`student-tab-${section.id}`}
+              aria-label={section.label} title={section.label}
               className={activeSection === section.id ? "selected" : undefined}
               aria-selected={activeSection === section.id} aria-controls={`student-panel-${section.id}`}
-              tabIndex={activeSection === section.id ? 0 : -1}
+              tabIndex={getSidebarTabIndex(activeSection, section.id)}
               onKeyDown={event => navigateTabs(event, index)} onClick={() => setActiveSection(section.id)}>
-              <DriveNavIcon kind={section.icon} /><span>{section.label}</span>
+              <DriveNavIcon kind={section.icon} /><span className="workspace-sidebar-label">{section.label}</span>
             </button>
           ))}
         </div>
-      </aside>
+      </WorkspaceSidebar>
       <div className="student-account-workspace">
         <header className="student-account-header">
+          <WorkspaceSidebarTrigger />
           <div className="student-account-tools">
             <div className="student-account-identity"><span>{identity.name}</span><small>{identity.studentNo}</small></div>
             <div className="student-account-actions"><PhoneBindingButton role="student" /><PasswordChangeButton role="student" onChanged={onPasswordChanged} /><button type="button" onClick={onLogout}>退出登录</button></div>
@@ -140,6 +143,6 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
           </div>
         </section>
       </div>
-    </main>
+    </WorkspaceSidebarProvider>
   );
 }

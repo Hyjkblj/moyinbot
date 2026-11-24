@@ -8,7 +8,7 @@
 
 **Tech Stack:** React 18、TypeScript、Vite、现有自绘 SVG 图标和 CSS。
 
-**Spec:** 用户已确认“沿用现有蓝白风格，移植示例中的交互”。示例代码仅作为交互参考，不直接引入其 Next/Tailwind/第三方依赖。
+**Spec:** `docs/superpowers/specs/2026-11-24-sidebar-optimization-design.md`。
 
 ## Global Constraints
 
@@ -18,7 +18,7 @@
 - 桌面折叠状态只改变侧栏呈现，不卸载导航或 tab panel。
 - 侧栏图标按钮保持至少 44px 命中尺寸；收起状态必须有 `aria-label` 和 `title`。
 - 动画使用 CSS transition，减少动态效果时关闭；移动端焦点返回触发按钮。
-- 保留教师端在 900px 以下顶部布局，不把教师侧栏强制改为学生式固定 rail。
+- 保留教师端 761–900px 顶部布局；760px 以下统一使用手机抽屉。
 
 ## Review Focus
 
@@ -31,30 +31,32 @@
 ### Task 1: 导航状态纯函数与测试
 
 **Files:**
-- Create: `frontend/src/features/home/workspaceSidebar.ts`
+- Create: `frontend/src/features/home/workspaceSidebarLogic.ts`
 - Test: `frontend/tests/workspaceSidebar.test.ts`
 
-- [ ] 添加 `resolveSidebarItemState(activeKey, itemKey)` 和 `getSidebarTabIndex(activeKey, itemKey)` 的失败测试。
-- [ ] 实现纯函数，并验证教师 active/aria-current 与学生 roving tabindex 的边界。
+- [x] 添加 `resolveSidebarItemState(activeKey, itemKey)` 和 `getSidebarTabIndex(activeKey, itemKey)` 的定向测试。
+- [x] 实现纯函数，并验证教师 active/aria-current 与学生 roving tabindex 的边界。
 
 ### Task 2: 共享侧栏壳
 
 **Files:**
 - Create: `frontend/src/features/home/WorkspaceSidebar.tsx`
-- Modify: `frontend/src/styles.css`
+- Create: `frontend/src/features/home/workspaceSidebar.css`
+- Create: `frontend/src/features/home/SidebarActionIcon.tsx`
+- Modify: `frontend/src/main.tsx`
 
-- [ ] 实现 `WorkspaceSidebarProvider`、`WorkspaceSidebar`、`WorkspaceSidebarTrigger`、`WorkspaceSidebarClose`。
-- [ ] 提供桌面折叠、移动抽屉、遮罩、Escape、焦点恢复和减少动画支持。
-- [ ] 添加 scoped CSS，避免覆盖既有 `.drive-sidebar` 教师/学生布局规则。
+- [x] 实现 `WorkspaceSidebarProvider`、`WorkspaceSidebar`、`WorkspaceSidebarTrigger` 与壳内关闭按钮。
+- [x] 提供桌面折叠、移动抽屉、遮罩、Escape、焦点恢复和减少动画支持。
+- [x] 添加 scoped CSS，避免覆盖既有 `.drive-sidebar` 教师/学生布局规则。
 
 ### Task 3: 学生端接入
 
 **Files:**
 - Modify: `frontend/src/features/auth/StudentAccountPage.tsx`
-- Modify: `frontend/src/features/auth/studentAccount.css`
+- 学生适配样式集中于 scoped `workspaceSidebar.css`，原 `studentAccount.css` 保持。
 
-- [ ] 用共享壳包裹学生页面，桌面侧栏增加折叠 trigger，移动端增加 drawer trigger/close。
-- [ ] 保留 tablist 语义和四项入口；收起时只隐藏视觉文字，不删除可访问名称。
+- [x] 用共享壳包裹学生页面，桌面侧栏增加折叠 trigger，移动端增加 drawer trigger/close。
+- [x] 保留 tablist 语义和四项入口；收起时只隐藏视觉文字，不删除可访问名称。
 
 ### Task 4: 教师端接入与活动态统一
 
@@ -64,16 +66,27 @@
 - Modify: `frontend/src/features/academic-flow/WorkflowTemplatesPage.tsx`
 - Modify: `frontend/src/features/home/PersonalDriveUploadButton.tsx`
 
-- [ ] 三个页面接入共享壳，显式传入当前导航项，统一 `className` 和 `aria-current`。
-- [ ] 给新建、上传和导航文字加 label wrapper，保证收起状态可通过 tooltip/title 识别。
-- [ ] 保留教师移动端顶部导航行为，确保菜单关闭后焦点回到 trigger。
+- [x] 三个页面接入共享壳，显式传入当前导航项，统一 `className` 和 `aria-current`。
+- [x] 给新建、上传和导航文字加 label wrapper，保证收起状态可通过 tooltip/title 识别。
+- [x] 保留教师中间宽度顶部导航；手机统一抽屉，普通关闭恢复 trigger，新建交接焦点给输入框。
 
 ### Task 5: 验证与记录
 
 **Files:**
 - Modify: `MEMORY.md`
 
-- [ ] 运行前端定向测试、TypeScript/生产构建和 `git diff --check`。
-- [ ] 检查 1600px、768px、390px 三种尺寸，确认无横向溢出与键盘焦点丢失。
-- [ ] 统一 `bash deploy/run_dev.sh` 本地重启，检查健康页和学生页 HTTP 状态。
-- [ ] 只提交本任务文件，保留并行文档和 frontend-dist 改动。
+- [x] 运行前端定向测试、TypeScript/生产构建和 `git diff --check`。
+- [x] 检查 1600px、768px、390px 三种尺寸，确认无横向溢出与键盘焦点丢失。
+- [x] 统一 `bash deploy/run_dev.sh` 本地启动，健康页、学生页、教师入口均返回 200。
+- [x] 仅将本任务文件纳入完成检查点；保留并行文档和 frontend-dist。
+
+## 执行与验证记录
+
+- 前检查点 `1ab204d`；按仓库当前分支实施，没有新增依赖、API 或业务写入。
+- 初次构建发现 Windows 对同名 `WorkspaceSidebar.tsx` / `workspaceSidebar.ts` 的解析冲突，纯逻辑模块改名为 `workspaceSidebarLogic.ts`；React 18 不声明 `inert` JSX 属性，通过原生 DOM property 设置以兼容现有类型。
+- 两项 Node 定向测试通过。初始测试因模块尚未创建及 Node ESM 扩展名缺失报错，修正为 `.ts` 导入后通过，不将导入错误记作业务断言红灯。
+- 最终 TypeScript/生产构建通过（732 模块）；仅既有主 bundle 大小提醒。最终差异空白检查通过。
+- `../outputs/sidebar-optimization-20261124/` 保留实际 React 组件+明确合成数据的独立预览、截图、`verify_ui.py` 和 `verification.json`。学生中心与教师教务/模板/OSS 四页×1600/768/390 共12视图无横向溢出，桌面收起/刷新保持、抽屉Tab循环/Escape/遮罩返回焦点、学生箭头tab与点击关闭、减少动画均通过。
+- 审查发现并修复：手机新建后RAF焦点抢夺（新建关闭不恢复触发器）、上传失败被隐藏（上传期间保留抽屉，成功才关闭）、记忆桌面收起后手机操作区收窄（恢复stretch与padding）。真实NameDialog自动焦点和101MB文件错误可见性通过；背景inert启用/恢复与跨断点焦点保持已实现。最终同一审查代理源码和6张截图复核通过，无必改项。
+- 浏览器沙箱连接被重置，按权限流程使用批准的沙箱外本地headless检查，仅合成数据；未使用浏览器插件操作真实账号。临时独立Chrome profile已清理，截图和报告保留。
+- 统一启动初次在沙箱内WSL被拒，批准的同一 `bash deploy/run_dev.sh` 成功启动；后端PID52636，9000健康/6173学生/教师入口均200。未新起AstrBot、调用第三方模型、发消息、推送或部署服务器。

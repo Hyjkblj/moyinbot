@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { workflowApi } from "../academic-flow/api";
+import { SidebarActionIcon } from "./SidebarActionIcon";
 
 export function PersonalDriveUploadButton({ onUploaded }: { onUploaded: () => void }) {
   const input = useRef<HTMLInputElement>(null);
@@ -24,8 +25,8 @@ export function PersonalDriveUploadButton({ onUploaded }: { onUploaded: () => vo
   };
 
   return <>
-    <button className="drive-secondary" disabled={uploading} onClick={() => input.current?.click()} type="button" title="上传到个人云盘，单个文件不超过 100 MB">
-      {uploading ? "上传中…" : "上传"}
+    <button className="drive-secondary" disabled={uploading} onClick={() => input.current?.click()} type="button" title="上传到个人云盘，单个文件不超过 100 MB" aria-label={uploading ? "上传中" : "上传文件"}>
+      <SidebarActionIcon kind="upload" /><span className="workspace-sidebar-label">{uploading ? "上传中…" : "上传"}</span>
     </button>
     <input ref={input} type="file" hidden aria-label="上传个人文件" onChange={(event) => {
       const file = event.target.files?.[0];

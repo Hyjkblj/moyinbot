@@ -1,0 +1,245 @@
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { DriveNavIcon } from "./DriveNavIcon";
+import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
+import { SidebarActionIcon } from "./SidebarActionIcon";
+import { resolveSidebarItemState } from "./workspaceSidebarLogic";
+
+type SidebarScope = "student" | "teacher";
+type SidebarContextValue = {
+  collapsed: boolean;
+  mobileOpen: boolean;
+  isMobile: boolean;
+  panelId: string;
+  closeMobile: (restoreFocus?: boolean) => void;
+  openMobile: () => void;
+  toggleCollapsed: () => void;
+  registerPanel: (element: HTMLElement | null) => void;
+  registerTrigger: (element: HTMLButtonElement | null) => void;
+};
+
+const SidebarContext = createContext<SidebarContextValue | null>(null);
+
+function readCollapsed(scope: SidebarScope) {
+  if (typeof window === "undefined") return false;
+  try { return window.localStorage.getItem(`moyin-sidebar-collapsed:${scope}`) === "true"; }
+  catch { return false; }
+}
+
+export function WorkspaceSidebarProvider({ children, className, scope }: {
+  children: ReactNode;
+  className: string;
+  scope: SidebarScope;
+}) {
+  const panelId = useId();
+  const [collapsed, setCollapsed] = useState(() => readCollapsed(scope));
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+  const panel = useRef<HTMLElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+
+  const registerPanel = useCallback((element: HTMLElement | null) => { panel.current = element; }, []);
+  const registerTrigger = useCallback((element: HTMLButtonElement | null) => { trigger.current = element; }, []);
+  const closeMobile = useCallback((restoreFocus = true) => {
+    setMobileOpen(false);
+    if (restoreFocus) requestAnimationFrame(() => trigger.current?.focus());
+  }, []);
+  const openMobile = useCallback(() => setMobileOpen(true), []);
+  const toggleCollapsed = useCallback(() => setCollapsed(value => !value), []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 760px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsMobile(event.matches);
+      if (!event.matches) {
+        setMobileOpen(false);
+        if (panel.current?.contains(document.activeElement)) requestAnimationFrame(() => {
+          panel.current?.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"]')?.focus();
+        });
+      }
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(`moyin-sidebar-collapsed:${scope}`, String(collapsed)); }
+    catch { /* Keep the in-memory preference when storage is unavailable. */ }
+  }, [collapsed, scope]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
+        const target = event.target as HTMLElement | null;
+        if (target?.isContentEditable || target?.closest("input, textarea, select, [contenteditable='true']")) return;
+        event.preventDefault();
+        if (isMobile) {
+          if (mobileOpen) closeMobile();
+          else openMobile();
+        } else toggleCollapsed();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [closeMobile, isMobile, mobileOpen, openMobile, toggleCollapsed]);
+
+  useEffect(() => {
+    if (!isMobile || !mobileOpen) return;
+    const element = panel.current;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const background = Array.from(element?.parentElement?.children ?? [])
+      .filter((item): item is HTMLElement => item instanceof HTMLElement && item !== element && !item.classList.contains("workspace-sidebar-backdrop"))
+      .map(item => ({ item, inert: item.inert }));
+    background.forEach(({ item }) => { item.inert = true; });
+    const focusable = () => Array.from(element?.querySelectorAll<HTMLElement>(
+      'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])',
+    ) ?? []).filter(item => item.tabIndex >= 0 && item.getClientRects().length > 0);
+    requestAnimationFrame(() => (focusable()[0] ?? element)?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMobile();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      if (!items.length) { event.preventDefault(); element?.focus(); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!element?.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      background.forEach(({ item, inert }) => { item.inert = inert; });
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [closeMobile, isMobile, mobileOpen]);
+
+  const value = { collapsed, mobileOpen, isMobile, panelId, closeMobile, openMobile, toggleCollapsed, registerPanel, registerTrigger };
+  return <SidebarContext.Provider value={value}>
+    <main className={`workspace-sidebar-layout ${className}`} data-sidebar-role={scope}
+      data-sidebar-collapsed={collapsed} data-sidebar-mobile={isMobile} data-sidebar-mobile-open={mobileOpen}>
+      {children}
+    </main>
+  </SidebarContext.Provider>;
+}
+
+function useWorkspaceSidebar() {
+  const context = useContext(SidebarContext);
+  if (!context) throw new Error("WorkspaceSidebar must be used inside WorkspaceSidebarProvider");
+  return context;
+}
+
+export function WorkspaceSidebar({ brandMark, brandLabel, ariaLabel, children, className = "" }: {
+  brandMark: string;
+  brandLabel: string;
+  ariaLabel: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const { closeMobile, collapsed, isMobile, mobileOpen, panelId, registerPanel } = useWorkspaceSidebar();
+  const panelRef = useRef<HTMLElement | null>(null);
+  useEffect(() => { registerPanel(panelRef.current); return () => registerPanel(null); }, [registerPanel]);
+  useEffect(() => {
+    if (panelRef.current) (panelRef.current as HTMLElement & { inert?: boolean }).inert = isMobile && !mobileOpen;
+  }, [isMobile, mobileOpen]);
+  const assignPanel = (element: HTMLElement | null) => { panelRef.current = element; registerPanel(element); };
+  return <>
+    <button className="workspace-sidebar-backdrop" type="button" tabIndex={-1} aria-label="关闭侧栏"
+      aria-hidden={!mobileOpen} onClick={() => closeMobile()} />
+    <aside id={panelId} ref={assignPanel} className={`drive-sidebar workspace-sidebar${collapsed ? " is-collapsed" : ""}${mobileOpen ? " is-mobile-open" : ""}${className ? ` ${className}` : ""}`}
+      aria-label={ariaLabel} aria-hidden={isMobile && !mobileOpen} aria-modal={isMobile && mobileOpen ? true : undefined}
+      role={isMobile && mobileOpen ? "dialog" : undefined} tabIndex={-1}
+      onClickCapture={event => {
+        if (!isMobile || !mobileOpen) return;
+        const target = event.target as HTMLElement;
+        if (target.closest(".drive-nav button, .drive-nav a")) closeMobile();
+      }}>
+      <div className="workspace-sidebar-header">
+        <div className="drive-logo workspace-sidebar-brand">
+          <span className="logo-mark">{brandMark}</span>
+          <strong className="workspace-sidebar-label">{brandLabel}</strong>
+        </div>
+        <WorkspaceSidebarCollapseButton />
+        <button className="workspace-sidebar-close" type="button" data-sidebar-control aria-label="关闭侧栏" title="关闭侧栏" onClick={() => closeMobile()}>
+          <SidebarActionIcon kind="close" />
+        </button>
+      </div>
+      {children}
+    </aside>
+  </>;
+}
+
+export function WorkspaceSidebarTrigger({ label = "打开导航菜单", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label?: string }) {
+  const { collapsed, isMobile, mobileOpen, openMobile, panelId, registerTrigger, toggleCollapsed } = useWorkspaceSidebar();
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => { registerTrigger(ref.current); return () => registerTrigger(null); }, [registerTrigger]);
+  return <button {...props} ref={ref} className={`workspace-sidebar-trigger${props.className ? ` ${props.className}` : ""}`}
+    type="button" aria-label={label} aria-controls={panelId} aria-expanded={isMobile ? mobileOpen : !collapsed} title={label}
+    onClick={event => {
+      props.onClick?.(event);
+      if (event.defaultPrevented) return;
+      if (isMobile) openMobile();
+      else toggleCollapsed();
+    }}>
+    <SidebarActionIcon kind="panel" />
+  </button>;
+}
+function WorkspaceSidebarCollapseButton() {
+  const { collapsed, toggleCollapsed } = useWorkspaceSidebar();
+  return <button className="workspace-sidebar-collapse" type="button" data-sidebar-control aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+    aria-expanded={!collapsed} title={collapsed ? "展开侧栏" : "收起侧栏"} onClick={toggleCollapsed}>
+    <SidebarActionIcon kind="panel" />
+    <span>{collapsed ? "展开" : "收起"}</span>
+  </button>;
+}
+
+export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow, onUploaded, showUpload = true, disabled = false }: {
+  active: "flows" | "templates" | "cloud";
+  onAcademicFlow: () => void;
+  onWorkflowTemplates: () => void;
+  onOssCloud: () => void;
+  onCreateFlow: () => void;
+  onUploaded?: () => void;
+  showUpload?: boolean;
+  disabled?: boolean;
+}) {
+  const { isMobile, closeMobile } = useWorkspaceSidebar();
+  return <WorkspaceSidebar brandMark="T" brandLabel="材料收集" ariaLabel="教师主导航">
+    <div className="workspace-sidebar-actions">
+      <button className="drive-primary" disabled={disabled} onClick={() => { if (isMobile) closeMobile(false); onCreateFlow(); }} type="button" title="新建流程" aria-label="新建流程">
+        <SidebarActionIcon kind="plus" /><span className="workspace-sidebar-label">新建</span>
+      </button>
+      {showUpload ? <PersonalDriveUploadButton onUploaded={() => { if (isMobile) closeMobile(); (onUploaded ?? onOssCloud)(); }} /> : null}
+    </div>
+    <nav className="drive-nav" aria-label="主导航">
+      <TeacherNavButton activeKey={active} itemKey="flows" onClick={onAcademicFlow} icon="flow">教务流程</TeacherNavButton>
+      <TeacherNavButton activeKey={active} itemKey="templates" disabled={disabled} onClick={onWorkflowTemplates} icon="template">流程模板</TeacherNavButton>
+      <TeacherNavButton activeKey={active} itemKey="cloud" disabled={disabled} onClick={onOssCloud} icon="cloud">OSS 云盘</TeacherNavButton>
+    </nav>
+  </WorkspaceSidebar>;
+}
+
+function TeacherNavButton({ activeKey, itemKey, children, icon, onClick, disabled = false }: {
+  activeKey: string;
+  itemKey: string;
+  children: ReactNode;
+  icon: "flow" | "template" | "cloud";
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  const state = resolveSidebarItemState(activeKey, itemKey);
+  return <button type="button" disabled={disabled} className={state.active ? "selected" : undefined} aria-current={state.ariaCurrent}
+    aria-label={String(children)} title={String(children)} onClick={onClick}
+    onContextMenu={itemKey === "cloud" ? event => { event.preventDefault(); if (!disabled) onClick(); } : undefined}>
+    <DriveNavIcon kind={icon} /><span className="workspace-sidebar-label">{children}</span>
+  </button>;
+}

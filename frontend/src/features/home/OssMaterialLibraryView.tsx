@@ -1,5 +1,4 @@
-import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
-import { DriveNavIcon } from "./DriveNavIcon";
+import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -179,23 +178,13 @@ export function OssMaterialLibraryView({
           : "该学生暂无有效提交文件";
 
   return (
-    <main className="home-page">
-      <aside className="drive-sidebar">
-        <div className="drive-logo">
-          <span className="logo-mark">T</span>
-          <strong>材料收集</strong>
-        </div>
-        <button className="drive-primary" onClick={onCreateFlow} type="button">+ 新建</button>
-        <PersonalDriveUploadButton onUploaded={() => { setPath({ level: "root" }); void loadLibrary(); }} />
-        <nav className="drive-nav" aria-label="主导航">
-          <button onClick={onAcademicFlow}><DriveNavIcon kind="flow" />教务流程</button>
-          <button onClick={onWorkflowTemplates}><DriveNavIcon kind="template" />流程模板</button>
-          <button className="selected"><DriveNavIcon kind="cloud" />OSS 云盘</button>
-        </nav>
-      </aside>
+    <WorkspaceSidebarProvider scope="teacher" className="home-page">
+      <TeacherWorkspaceSidebar active="cloud" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={onWorkflowTemplates}
+        onOssCloud={() => {}} onUploaded={() => { setPath({ level: "root" }); void loadLibrary(); }} onCreateFlow={onCreateFlow} />
 
       <section className="drive-main">
         <header className="drive-topbar">
+          <WorkspaceSidebarTrigger />
           <label className="drive-search">
             <span>⌕</span>
             <input
@@ -404,6 +393,6 @@ export function OssMaterialLibraryView({
           ) : null}
         </section>
       </section>
-    </main>
+    </WorkspaceSidebarProvider>
   );
 }

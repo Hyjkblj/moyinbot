@@ -6,10 +6,9 @@ import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flo
 import type { AuthIdentity } from "../auth/authApi";
 import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
 import { CompactWorkflowRow } from "./CompactWorkflowRow";
-import { DriveNavIcon } from "./DriveNavIcon";
 import { FlowCloneDialog, type FlowCloneResult } from "./FlowCloneDialog";
 import { FlowDeleteDialog, NameDialog } from "./HomeDialogs";
-import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
+import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
 import { WorkflowGroupDialog } from "./WorkflowGroupDialog";
 import { WorkflowIcon } from "./WorkflowIcon";
 import { PublishWorkflowDialog } from "./PublishWorkflowDialog";
@@ -328,20 +327,13 @@ export function AcademicFlowView({
   );
 
   return (
-    <main className="home-page">
-      <aside className="drive-sidebar">
-        <div className="drive-logo"><span className="logo-mark">T</span><strong>材料收集</strong></div>
-        <button className="drive-primary" disabled={importDialogOpen} type="button" onClick={() => startCreateProcess(null)}>+ 新建</button>
-        {!importDialogOpen ? <PersonalDriveUploadButton onUploaded={onOssCloud} /> : null}
-        <nav className="drive-nav" aria-label="主导航">
-          <button className="selected"><DriveNavIcon kind="flow" />教务流程</button>
-          <button disabled={importDialogOpen} onClick={() => onWorkflowTemplates()}><DriveNavIcon kind="template" />流程模板</button>
-          <button disabled={importDialogOpen} onClick={onOssCloud} onContextMenu={(event) => { event.preventDefault(); if (!importDialogOpen) onOssCloud(); }}><DriveNavIcon kind="cloud" />OSS 云盘</button>
-        </nav>
-      </aside>
+    <WorkspaceSidebarProvider scope="teacher" className="home-page">
+      <TeacherWorkspaceSidebar active="flows" onAcademicFlow={() => {}} onWorkflowTemplates={() => onWorkflowTemplates()}
+        onOssCloud={onOssCloud} onCreateFlow={() => startCreateProcess(null)} showUpload={!importDialogOpen} disabled={importDialogOpen} />
 
       <section className="drive-main">
         <header className="drive-topbar">
+          <WorkspaceSidebarTrigger />
           <label className="drive-search"><span>⌕</span><input disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
           <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
         </header>
@@ -419,6 +411,6 @@ export function AcademicFlowView({
       {deleteProcess ? <FlowDeleteDialog error={deleteError} name={deleteProcess.name} onCancel={() => setDeleteProcess(null)} onConfirm={() => void confirmDeleteProcess()} submitting={deleting} /> : null}
       {renameProcess ? <NameDialog error={renameError} onCancel={() => { setRenameProcess(null); setRenameError(""); }} onConfirm={() => void confirmRenameProcess()} onValueChange={(value) => { setRenameName(value); setRenameError(""); }} placeholder="请输入新的流程名称" selectOnFocus submitting={renameSubmitting} submittingLabel="保存中" title="重命名流程" value={renameName} /> : null}
       {cloneSource ? <FlowCloneDialog error={cloneError} name={cloneName} onCancel={() => closeCloneDialog()} onConfirm={() => void confirmCloneProcess()} onEdit={() => { if (!cloneResult) return; const processId = cloneResult.id; closeCloneDialog(false); onOpenProcess(processId); }} onNameChange={(value) => { setCloneName(value); setCloneError(""); }} onStay={() => { if (cloneResult) setHighlightedProcessId(cloneResult.id); closeCloneDialog(); }} result={cloneResult} source={cloneSource} submitting={cloneSubmitting} /> : null}
-    </main>
+    </WorkspaceSidebarProvider>
   );
 }

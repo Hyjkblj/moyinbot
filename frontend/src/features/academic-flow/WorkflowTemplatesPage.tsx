@@ -1,5 +1,5 @@
-import { PersonalDriveUploadButton } from "../home/PersonalDriveUploadButton";
 import { DriveNavIcon } from "../home/DriveNavIcon";
+import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
 import { WorkflowIcon } from "../home/WorkflowIcon";
 import { useEffect, useRef, useState } from "react";
 
@@ -91,19 +91,12 @@ export function WorkflowTemplatesPage({
   const visible = templates.filter((template) =>
     `${template.name} ${template.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
 
-  return <main className="home-page">
-    <aside className="drive-sidebar">
-      <div className="drive-logo"><span className="logo-mark">T</span><strong>材料收集</strong></div>
-      <button className="drive-primary" onClick={onCreateFlow} type="button">+ 新建</button>
-      <PersonalDriveUploadButton onUploaded={onOssCloud} />
-      <nav className="drive-nav" aria-label="主导航">
-        <button onClick={onAcademicFlow}><DriveNavIcon kind="flow" />教务流程</button>
-        <button className="selected" aria-current="page"><DriveNavIcon kind="template" />流程模板</button>
-        <button onClick={onOssCloud}><DriveNavIcon kind="cloud" />OSS 云盘</button>
-      </nav>
-    </aside>
+  return <WorkspaceSidebarProvider scope="teacher" className="home-page">
+    <TeacherWorkspaceSidebar active="templates" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={() => {}}
+      onOssCloud={onOssCloud} onCreateFlow={onCreateFlow} />
     <section className="drive-main">
       <header className="drive-topbar">
+        <WorkspaceSidebarTrigger />
         <label className="drive-search"><span>⌕</span><input aria-label="搜索流程模板" placeholder="搜索流程模板" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
         <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
       </header>
@@ -155,7 +148,7 @@ export function WorkflowTemplatesPage({
         </form>
       </section>
     </div> : null}
-  </main>;
+  </WorkspaceSidebarProvider>;
 }
 
 function TemplateDeleteDialog({ template, busy, error, onCancel, onConfirm }: {
