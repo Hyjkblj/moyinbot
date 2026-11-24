@@ -9,9 +9,12 @@ import { StudentAssistantContent } from "./StudentAssistantContent";
 import { TeacherAssistantContent } from "./TeacherAssistantContent";
 import { AssistantChat } from "./AssistantChat";
 import { AssistantIcon } from "./AssistantIcon";
+import { AssistantLayoutControls } from "./AssistantLayoutControls";
+import { useAssistantLayout } from "./useAssistantLayout";
 import { ExportTaskList } from "./ExportTaskList";
 import { homepageChatContext, isAssistantActionAllowed, type AssistantAction } from "./assistantProtocol";
 import "./workAssistant.css";
+import "./workbenchLayout.css";
 
 
 type ExportTasksValue = {
@@ -38,6 +41,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
+  const layout = useAssistantLayout(audience, open && visible, pageKey);
   const [session, setSession] = useState<WorkAssistantSession | null>(null);
   const currentSession = audience === "student" && visible && session?.kind === "student_node" ? session : null;
   const teacherSession = audience === "teacher" && visible && session?.kind === "teacher_flow" ? session : null;
@@ -64,17 +68,11 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   useEffect(() => { setExportJobId(null); setQuestion(null); }, [pageKey, taskKey]);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const closePanel = useCallback(() => { setOpen(false); window.requestAnimationFrame(() => launcherRef.current?.focus()); }, []);
-  const [size, setSize] = useState({ width: 360, height: 440 });
-  const resizeOrigin = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
-  const resize = (width: number, height: number) => setSize({
-    width: Math.min(Math.max(280, width), Math.max(0, window.innerWidth - 40)),
-    height: Math.min(Math.max(280, height), Math.max(0, window.innerHeight - 110)),
-  });
   const openTasks = useCallback(() => { setTab("notifications"); setOpen(true); }, []);
   const activeVisit = currentSession?.visitKey;
   useEffect(() => {
     if (!open || !activeVisit) return;
-    const frame = window.requestAnimationFrame(() => currentSession?.host.querySelector<HTMLElement>(".export-task-panel > header > button")?.focus());
+    const frame = window.requestAnimationFrame(() => currentSession?.host.querySelector<HTMLElement>('.export-task-panel [aria-label="收起工作助手"]')?.focus());
     return () => window.cancelAnimationFrame(frame);
     // Keep input-driven context updates from moving focus back to the panel header.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,14 +81,16 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     if (!open || !visible) return;
     const close = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(".assistant-layout-menu")) return;
       if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
+      if (layout.mode === "fullscreen") { event.preventDefault(); layout.restore(); return; }
       event.preventDefault();
       event.stopPropagation();
       closePanel();
     };
     window.addEventListener("keydown", close, true);
     return () => window.removeEventListener("keydown", close, true);
-  }, [open, visible, closePanel]);
+  }, [open, visible, closePanel, layout.mode]);
   const fillingPreview = useFillingPreview(currentSession, open && tab === "notifications");
   const readyCount = fillingPreview.data?.items.filter((item) => item.status === "ready"
     && currentSession?.emptyFieldIds.includes(item.fieldId)).length ?? 0;
@@ -217,7 +217,8 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
       if (action.kind === "open_review_queue" && action.nodeKey) target.openReview(action.nodeKey);
     }
   };
-  const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""} is-styled-assistant`} onMouseDown={(event) => event.stopPropagation()}>
+  const assistant = visible ? <div className={`export-task-center${currentSession ? " is-runtime-assistant" : ""} is-styled-assistant is-workbench-assistant`}
+      data-layout={layout.mode} data-open={open} data-dragging={layout.dragging} onMouseDown={(event) => event.stopPropagation()}>
       <button ref={launcherRef} type="button" className="export-task-launcher" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="work-assistant-panel" aria-label={audience === "student" ? `工作助手${readyCount ? `，${readyCount} 项填写参考` : ""}` : `工作助手，${running} 个任务进行中，${unread.length} 条未读通知`} title="工作助手">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M2 12v4m20-4v4M9 16h6" /><circle cx="9" cy="12" r=".8" /><circle cx="15" cy="12" r=".8" />
@@ -239,27 +240,19 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <button type="button" onClick={() => void seen(notice.id)}>知道了</button>
         </div>
       </section>}
-      <section id="work-assistant-panel" className="export-task-panel" aria-label="工作助手" style={{ width: size.width, height: size.height, display: open ? undefined : "none" }}>
-        <button type="button" className="assistant-resize" aria-label="调整弹窗大小，使用方向键或拖动" title="拖动调整大小"
-          onPointerDown={(event) => {
-            const bounds = event.currentTarget.parentElement!.getBoundingClientRect();
-            resizeOrigin.current = { x: event.clientX, y: event.clientY, width: bounds.width, height: bounds.height };
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }}
-          onPointerMove={(event) => {
-            const origin = resizeOrigin.current;
-            if (origin) resize(origin.width + origin.x - event.clientX, origin.height + origin.y - event.clientY);
-          }}
-          onPointerUp={() => { resizeOrigin.current = null; }}
-          onPointerCancel={() => { resizeOrigin.current = null; }}
-          onLostPointerCapture={() => { resizeOrigin.current = null; }}
+      <section id="work-assistant-panel" className="export-task-panel" aria-label="工作助手"
+        style={{ ...layout.panelStyle, display: open ? undefined : "none" }}>
+        <button type="button" className="assistant-resize" aria-label="调整助手大小，使用方向键或拖动" title="拖动调整大小"
+          onPointerDown={layout.startResize} {...layout.pointerHandlers}
           onKeyDown={(event) => {
-            if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+            if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
             event.preventDefault();
-            resize(size.width + (event.key === "ArrowLeft" ? 20 : event.key === "ArrowRight" ? -20 : 0),
-              size.height + (event.key === "ArrowUp" ? 20 : event.key === "ArrowDown" ? -20 : 0));
+            layout.resizeBy((event.key === "ArrowLeft" ? -20 : 20) * (layout.mode === "right" ? -1 : 1));
           }}><AssistantIcon name="resize" size={14} /></button>
-        <header><div><strong>工作助手</strong></div><button type="button" onClick={closePanel} aria-label="收起工作助手">{currentSession ? "返回填写" : "−"}</button></header>
+        <header className="assistant-panel-titlebar" onPointerDown={layout.startMove} {...layout.pointerHandlers}>
+          <div><strong>工作助手</strong></div>
+          <AssistantLayoutControls mode={layout.mode} onMode={layout.changeMode} onRestore={layout.restore} onClose={closePanel} />
+        </header>
         <nav className="assistant-tabs" aria-label="助手栏目">
           <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}><AssistantIcon name="bell" size={16} />通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
           <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}><AssistantIcon name="chat" size={16} />Chat</button>
@@ -291,8 +284,11 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     </div> : null;
   return <ExportTasksContext.Provider value={{ jobs, submitting, start: (id) => void start(id), openTasks }}>
     <WorkAssistantContext.Provider value={workspaceValue}>
-      {children}
-      {currentSession ? createPortal(assistant, currentSession.host) : assistant}
+      <div className="assistant-workbench" data-assistant-layout={layout.mode} data-assistant-open={open && visible}
+        data-assistant-docked={layout.docked} data-assistant-resizing={layout.dragging} style={layout.workspaceStyle}>
+        <div className="assistant-workbench-main">{children}</div>
+        {currentSession ? createPortal(assistant, currentSession.host) : assistant}
+      </div>
     </WorkAssistantContext.Provider>
   </ExportTasksContext.Provider>;
 }
