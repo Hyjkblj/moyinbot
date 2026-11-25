@@ -10,6 +10,7 @@ import { TeacherAssistantContent } from "./TeacherAssistantContent";
 import { AssistantChat } from "./AssistantChat";
 import { AssistantIcon } from "./AssistantIcon";
 import { AssistantLayoutControls } from "./AssistantLayoutControls";
+import { AssistantTabs, type AssistantTabId } from "./AssistantTabs";
 import { useAssistantLayout } from "./useAssistantLayout";
 import { ExportTaskList } from "./ExportTaskList";
 import { homepageChatContext, isAssistantActionAllowed, type AssistantAction } from "./assistantProtocol";
@@ -56,7 +57,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     setSession(next);
     return () => setSession((current) => current === next ? null : current);
   }, []);
-  const [tab, setTab] = useState<"notifications" | "chat" | "companions">("notifications");
+  const [tab, setTab] = useState<AssistantTabId>("notifications");
   const ask = useCallback((message: string, fieldIds?: string[]) => {
     setExportJobId(null);
     setChatScope("task");
@@ -253,11 +254,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <div><strong>工作助手</strong></div>
           <AssistantLayoutControls mode={layout.mode} onMode={layout.changeMode} onRestore={layout.restore} onClose={closePanel} />
         </header>
-        <nav className="assistant-tabs" aria-label="助手栏目">
-          <button type="button" aria-pressed={tab === "notifications"} onClick={() => setTab("notifications")}><AssistantIcon name="bell" size={16} />通知{unread.length > 0 ? ` · ${unread.length}` : ""}</button>
-          <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}><AssistantIcon name="chat" size={16} />Chat</button>
-          <button type="button" aria-pressed={tab === "companions"} onClick={() => setTab("companions")}><AssistantIcon name="companions" size={16} />伙伴</button>
-        </nav>
+        <AssistantTabs audience={audience} active={tab} unread={unread.length} onChange={setTab} />
         {tab === "companions" && <div className="assistant-placeholder">
           <span className="assistant-empty-mark"><AssistantIcon name="companions" size={32} /></span>
           <strong>伙伴</strong>
