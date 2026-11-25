@@ -38,6 +38,11 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
   const [notice, setNotice] = useState("");
   const [openingFlowId, setOpeningFlowId] = useState<string | null>(null);
   const [flowsLoading, setFlowsLoading] = useState(true);
+  const [flowQuery, setFlowQuery] = useState("");
+  const [flowFilter, setFlowFilter] = useState<"all" | "unfinished" | "completed">("all");
+  const completedFlows = flows.filter(flow => flow.status === "completed").length;
+  const visibleFlows = flows.filter(flow => flow.name.toLocaleLowerCase().includes(flowQuery.trim().toLocaleLowerCase())
+    && (flowFilter === "all" || (flowFilter === "completed" ? flow.status === "completed" : flow.status !== "completed")));
 
   useEffect(() => {
     let cancelled = false;
@@ -94,18 +99,28 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
         <section className="student-account-main">
           <div className="student-account-heading">
             <WorkspaceSidebarTrigger />
-            <h1>{activeSection === "flows" ? "我的填写流程" : sections.find(section => section.id === activeSection)?.label}</h1>
+            <h1>{sections.find(section => section.id === activeSection)?.label}</h1>
           </div>
           {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}
           <div className="student-account-content student-account-panels">
             <section className="student-flows-panel" id="student-panel-flows" role="tabpanel"
               aria-labelledby="student-tab-flows" tabIndex={0} hidden={activeSection !== "flows"}>
-              <div className="student-flow-list-heading">
-                <span>流程列表</span>
-                <span>首次发布时间 · 从新到旧</span>
+              <div className="student-flows-toolbar">
+                <div className="student-flows-filters" role="group" aria-label="筛选流程状态">
+                  {([
+                    { id: "all", label: "全部", count: flows.length },
+                    { id: "unfinished", label: "未完成", count: flows.length - completedFlows },
+                    { id: "completed", label: "已完成", count: completedFlows },
+                  ] as const).map(filter => <button type="button" key={filter.id} aria-pressed={flowFilter === filter.id}
+                    onClick={() => setFlowFilter(filter.id)}>{filter.label}<span>{flowsLoading ? "—" : filter.count}</span></button>)}
+                </div>
+                <label className="student-flows-search">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
+                  <input type="search" aria-label="搜索流程" placeholder="搜索流程" value={flowQuery} onChange={event => setFlowQuery(event.target.value)} />
+                </label>
               </div>
-              <div className="student-account-list">
-                {flows.map((flow) => (
+              <div className="student-account-list" aria-busy={flowsLoading}>
+                {visibleFlows.map((flow) => (
                   <button
                     type="button"
                     disabled={openingFlowId !== null}
@@ -113,10 +128,11 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
                     onClick={() => void openFlow(flow.flowId)}
                   >
                     <span className="student-flow-icon"><WorkflowIcon name="flow" /></span>
-                    <strong className="student-flow-name" title={flow.name}>{flow.name}</strong>
-                    <span className="student-flow-time" title={`首次发布：${new Date(flow.publishedAt).toLocaleString("zh-CN")}`}>
-                      <span>发布于</span>
-                      <time dateTime={flow.publishedAt}>{new Date(flow.publishedAt).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}</time>
+                    <span className="student-flow-info">
+                      <strong className="student-flow-title">{flow.name}</strong>
+                      <time className="student-flow-date" dateTime={flow.publishedAt} aria-label={`发布时间 ${new Date(flow.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`}>
+                        {new Date(flow.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}
+                      </time>
                     </span>
                     <em className={`student-flow-status is-${flow.status}`}>
                       {openingFlowId === flow.flowId
@@ -131,7 +147,10 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
                   </button>
                 ))}
                 {flowsLoading ? <div className="student-account-empty" role="status">正在读取流程…</div>
-                  : flows.length === 0 && !notice ? <div className="student-account-empty">暂无可填写的 OA 流程</div> : null}
+                  : !visibleFlows.length && !notice ? <div className="student-account-empty">
+                    {flows.length ? "没有匹配的流程" : "暂无流程"}
+                    {flows.length > 0 ? <button type="button" onClick={() => { setFlowQuery(""); setFlowFilter("all"); }}>清除筛选</button> : null}
+                  </div> : null}
               </div>
             </section>
             <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} onOpenFlow={flowId => void openFlow(flowId)} opening={openingFlowId !== null} />
