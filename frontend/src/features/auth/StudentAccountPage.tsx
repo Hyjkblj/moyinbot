@@ -91,12 +91,9 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
         <StudentAccountMenu identity={identity} onLogout={onLogout} onPasswordChanged={onPasswordChanged} />
       </WorkspaceSidebar>
       <div className="student-account-workspace">
-        <header className="student-account-header">
-          <WorkspaceSidebarTrigger />
-          <span className="student-account-current-section">{sections.find(section => section.id === activeSection)?.label}</span>
-        </header>
         <section className="student-account-main">
           <div className="student-account-heading">
+            <WorkspaceSidebarTrigger />
             <h1>{activeSection === "flows" ? "我的填写流程" : sections.find(section => section.id === activeSection)?.label}</h1>
           </div>
           {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}

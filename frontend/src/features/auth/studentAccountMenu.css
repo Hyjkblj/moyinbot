@@ -34,8 +34,6 @@
 .student-sidebar-account .student-account-trigger:focus-visible { outline: 2px solid #3973c9; outline-offset: -2px; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-trigger { justify-content: center; padding-inline: 0; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-chevron { display: none; }
-.student-account-page.student-workspace .student-account-header { min-height: 64px; box-sizing: border-box; padding-block: 10px; justify-content: flex-start; }
-.student-account-current-section { color: #59697c; font-size: 14px; }
 @media (max-width: 760px) {
   .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-trigger { justify-content: flex-start; padding-inline: 10px; }
   .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-chevron { display: block; }

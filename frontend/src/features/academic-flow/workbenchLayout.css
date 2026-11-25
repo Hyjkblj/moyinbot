@@ -7,7 +7,6 @@
   container: workbench-board / inline-size;
   transition: margin 200ms ease;
 }
-.assistant-workbench-main .student-account-header { position: sticky; top: 0; z-index: 20; }
 .assistant-workbench-main .drive-topbar { position: sticky; top: 0; z-index: 20; background: #f4f6f9; padding-block: 4px; }
 .assistant-workbench-main .drive-topbar .drive-search { flex: 1; min-width: 0; max-width: 760px; }
 .assistant-workbench[data-assistant-docked="true"][data-assistant-layout="right"] .assistant-workbench-main > .workspace-sidebar-layout > :is(.drive-main,.student-account-workspace) { margin-right: var(--assistant-dock-width); }
@@ -62,7 +61,6 @@
 @container workbench-board (max-width: 800px) {
   .drive-tools { position: static; margin-bottom: 12px; }
   .drive-panel { padding-inline: 20px; }
-  .student-account-header { flex-wrap: wrap; gap: 8px; }
   .student-account-tools { flex-wrap: wrap; gap: 8px 12px; }
 }
 
