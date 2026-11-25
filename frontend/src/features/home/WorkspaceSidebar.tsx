@@ -112,11 +112,16 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
       .filter((item): item is HTMLElement => item instanceof HTMLElement && item !== element && !item.classList.contains("workspace-sidebar-backdrop"))
       .map(item => ({ item, inert: item.inert }));
     background.forEach(({ item }) => { item.inert = true; });
-    const focusable = () => Array.from(element?.querySelectorAll<HTMLElement>(
+    const portals = () => Array.from(document.querySelectorAll<HTMLElement>('[data-sidebar-owner]'))
+      .filter(item => item.dataset.sidebarOwner === panelId);
+    const focusable = () => [element, ...portals()].flatMap(host => Array.from(host?.querySelectorAll<HTMLElement>(
       'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])',
-    ) ?? []).filter(item => item.tabIndex >= 0 && item.getClientRects().length > 0);
+    ) ?? [])).filter(item => item.tabIndex >= 0 && item.getClientRects().length > 0);
     requestAnimationFrame(() => (focusable()[0] ?? element)?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const dialog = (event.target as HTMLElement | null)?.closest('[role="dialog"],dialog[open]');
+      if (dialog && dialog !== element && !element?.contains(dialog)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         closeMobile();
@@ -127,7 +132,7 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
       if (!items.length) { event.preventDefault(); element?.focus(); return; }
       const first = items[0];
       const last = items[items.length - 1];
-      if (!element?.contains(document.activeElement)) {
+      if (!element?.contains(document.activeElement) && !portals().some(host => host.contains(document.activeElement))) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
         return;
@@ -141,7 +146,7 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
       background.forEach(({ item, inert }) => { item.inert = inert; });
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [closeMobile, isMobile, mobileOpen]);
+  }, [closeMobile, isMobile, mobileOpen, panelId]);
 
   const value = { collapsed, mobileOpen, isMobile, panelId, width, resizing, setWidth, setResizing, closeMobile, openMobile, toggleCollapsed, registerPanel, registerTrigger };
   return <SidebarContext.Provider value={value}>
@@ -153,7 +158,7 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
   </SidebarContext.Provider>;
 }
 
-function useWorkspaceSidebar() {
+export function useWorkspaceSidebar() {
   const context = useContext(SidebarContext);
   if (!context) throw new Error("WorkspaceSidebar must be used inside WorkspaceSidebarProvider");
   return context;

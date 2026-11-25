@@ -8,7 +8,7 @@ import { getSidebarTabIndex } from "../home/workspaceSidebarLogic";
 
 import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
-import { PasswordChangeButton, PhoneBindingButton } from "./SmsPasswordRecovery";
+import { StudentAccountMenu } from "./StudentAccountMenu";
 import { StudentObservations } from "./StudentObservations";
 import type { StudentObservationSection } from "./StudentObservations";
 import "./studentAccount.css";
@@ -88,14 +88,12 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
             </button>
           ))}
         </div>
+        <StudentAccountMenu identity={identity} onLogout={onLogout} onPasswordChanged={onPasswordChanged} />
       </WorkspaceSidebar>
       <div className="student-account-workspace">
         <header className="student-account-header">
           <WorkspaceSidebarTrigger />
-          <div className="student-account-tools">
-            <div className="student-account-identity"><span>{identity.name}</span><small>{identity.studentNo}</small></div>
-            <div className="student-account-actions"><PhoneBindingButton role="student" /><PasswordChangeButton role="student" onChanged={onPasswordChanged} /><button type="button" onClick={onLogout}>退出登录</button></div>
-          </div>
+          <span className="student-account-current-section">{sections.find(section => section.id === activeSection)?.label}</span>
         </header>
         <section className="student-account-main">
           <div className="student-account-heading">

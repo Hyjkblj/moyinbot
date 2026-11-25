@@ -1,0 +1,43 @@
+.student-sidebar-account { width: 100%; min-width: 0; margin-top: auto; padding-top: 14px; border-top: 1px solid #dfe6ee; }
+.student-sidebar-account .student-account-trigger {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 68px;
+  padding: 10px; border: 0; border-radius: 12px; background: transparent; color: #263449;
+  text-align: left; font: inherit; cursor: pointer; transition: background 140ms ease;
+}
+.student-sidebar-account .student-account-trigger:hover,
+.student-sidebar-account .student-account-trigger[aria-expanded="true"] { background: #e2eaf5; }
+.student-account-avatar { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; background: #dceaff; color: #175cd3; font-size: 17px; font-weight: 650; }
+.student-account-summary { flex: 1; }
+.student-account-summary strong,.student-account-popover-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 1.6; }
+.student-account-summary small,.student-account-popover-identity small { display: block; color: #59697c; font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.student-account-chevron { flex: 0 0 16px; width: 16px; color: #708097; }
+.student-account-popover {
+  position: fixed; z-index: 1300; box-sizing: border-box; width: min(304px,calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  overflow-y: auto; padding: 6px; border: 1px solid #e0e7f0; border-radius: 16px;
+  background: #fff; color: #263449; box-shadow: 0 12px 36px #172d4d20; font-family: inherit;
+  scrollbar-width: thin; scrollbar-color: #c5d1e0 transparent;
+}
+.student-account-popover[hidden] { display: none; }
+.student-account-popover-identity { display: flex; align-items: center; gap: 12px; padding: 14px 12px 18px; }
+.student-account-popover-identity > div { min-width: 0; }
+.student-account-menu-group { display: grid; gap: 2px; padding: 6px 0; border-top: 1px solid #e7ecf3; }
+.student-account-popover [role="menuitem"] {
+  display: flex; align-items: center; gap: 12px; min-height: 46px; width: 100%; padding: 10px 12px;
+  border: 0; border-radius: 8px; background: transparent; color: #344054; font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.student-account-popover [role="menuitem"] > svg { flex-shrink: 0; color: #62748b; }
+.student-account-popover [role="menuitem"]:hover { background: #edf4ff; color: #175cd3; }
+.student-account-popover .student-account-logout { color: #b42338; }
+.student-account-popover .student-account-logout > svg { color: inherit; }
+.student-account-popover .student-account-logout:hover { background: #fff0f2; color: #a32135; }
+.student-account-popover [role="menuitem"]:focus-visible,
+.student-sidebar-account .student-account-trigger:focus-visible { outline: 2px solid #3973c9; outline-offset: -2px; }
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-trigger { justify-content: center; padding-inline: 0; }
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-chevron { display: none; }
+.student-account-page.student-workspace .student-account-header { min-height: 64px; box-sizing: border-box; padding-block: 10px; justify-content: flex-start; }
+.student-account-current-section { color: #59697c; font-size: 14px; }
+@media (max-width: 760px) {
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-trigger { justify-content: flex-start; padding-inline: 10px; }
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .student-account-chevron { display: block; }
+}
+@media (prefers-reduced-motion: reduce) { .student-sidebar-account .student-account-trigger { transition: none; } }
