@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core.extension_state import Transaction
 from app.repositories import memory_flow_sessions
 
 
@@ -142,6 +143,46 @@ def test_drain_keeps_draft_snapshot_after_submitting_removes_draft(tmp_path, mon
     )
     assert partial is None
     assert records[0]["payload"]["snapshot"] == {"course": "Draft"}
+
+
+def test_outbox_drains_new_operations_above_previous_capacity(monkeypatch):
+    prefix = memory_flow_sessions._OUTBOX_PREFIX
+    previous_capacity = 1000
+    data = {
+        prefix + "operation/queued-" + str(index): {
+            "kind": "operation",
+            "operationName": "enter_flow",
+            "accountId": 42,
+            "flowInstanceId": "instance-1",
+            "queuedSeq": index + 1,
+        }
+        for index in range(previous_capacity)
+    }
+    data["control/sequences/memory_flow_session_outbox"] = previous_capacity
+    owner = SimpleNamespace(data=data, key_index=sorted(data))
+    transaction = Transaction(owner)
+    monkeypatch.setattr(memory_flow_sessions, "current_state", lambda: transaction)
+    captured = []
+    monkeypatch.setattr(
+        memory_flow_sessions,
+        "_capture_flow_operation",
+        lambda *args, **kwargs: captured.append((args, kwargs)) or True,
+    )
+
+    memory_flow_sessions._queue_flow_operation(
+        "new-operation", "enter_flow", "student:42:generation-1", 42, flow_instance_id="new-instance"
+    )
+
+    queued = transaction.get(prefix + "operation/new-operation")
+    assert queued["queuedSeq"] == previous_capacity + 1
+    summaries = []
+    while transaction.scan(prefix):
+        summaries.append(memory_flow_sessions.drain_flow_session_outbox.__wrapped__())
+
+    assert sum(summary["processed"] for summary in summaries) == previous_capacity + 1
+    assert all(summary["deferred"] == 0 for summary in summaries)
+    assert sum(item[0][3] == "new-instance" for item in captured) == 1
+    assert len(transaction.scan(prefix)) == 0
 
 
 @pytest.mark.parametrize("automatic_approval", [False, True])

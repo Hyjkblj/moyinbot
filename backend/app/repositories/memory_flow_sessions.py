@@ -20,7 +20,6 @@ from app.domain.node_configuration import ANSWER_KEY, META_KEY
 _PURPOSES = ["memory_extraction"]
 _ACTORS = {"student", "assistant", "teacher", "system"}
 _OUTBOX_PREFIX = "memorySessions/flowOutbox/"
-_MAX_OUTBOX_ITEMS = 1000
 logger = logging.getLogger(__name__)
 
 
@@ -410,8 +409,7 @@ def _queue_flow_operation(operation_id: str, operation_name: str, subject_identi
 def _queued_outbox_record(key: str, record: dict[str, Any]) -> dict[str, Any]:
     tx = current_state()
     existing = tx.get(key)
-    if existing is None and len(tx.scan(_OUTBOX_PREFIX, limit=_MAX_OUTBOX_ITEMS)) >= _MAX_OUTBOX_ITEMS:
-        raise ValueError("Memory Session outbox is full")
+    # Business SQL has already committed, so rejecting a pending archive item here loses it.
     sequence = existing.get("queuedSeq") if isinstance(existing, dict) else None
     if not isinstance(sequence, int):
         sequence = tx.next_seq("memory_flow_session_outbox")
