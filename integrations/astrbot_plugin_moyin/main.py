@@ -157,7 +157,7 @@ class Main(star.Star):
     async def connect_memory_session(self) -> None:
         """Attach capture after the configured WeCom adapter is available."""
         if (
-            not self.config.get("memory_session_enabled", False)
+            not self.config.get("memory_session_enabled", True)
             or self.client.platform != "wecom_ai_bot"
             or self.context is None
         ):

@@ -115,7 +115,7 @@
   "memory_session_enabled": {
     "description": "在后台记录此企业微信机器人实例上已验证绑定的学生私聊，用于 MemoryAgent 上下文提取。",
     "type": "bool",
-    "default": false
+    "default": true
   },
   "notification_worker_enabled": {
     "description": "默认启用 Moyin Outbox 通知投递 Worker；需后端已配置通知 API。企业微信官方 CLI 仍需先完成收件人配对",

@@ -34,6 +34,7 @@ def test_schema_upgrade_and_plugin_initialization(tmp_path, monkeypatch):
     assert config["notification_worker_id"] == "worker-1"
     assert config["notification_poll_seconds"] == 15
     assert config["notification_claim_limit"] == 20
+    assert config["memory_session_enabled"] is True
     assert json.loads(config_path.read_text(encoding="utf-8-sig")) == dict(config)
 
     plugin_module = importlib.import_module("integrations.astrbot_plugin_moyin.main")
