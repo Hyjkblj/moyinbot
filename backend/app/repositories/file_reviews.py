@@ -161,11 +161,12 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
         raise ManualReviewConflict('本次材料或审核状态已变化，请刷新后重试')
     publish_feedback(connection, row['id'], teacher_id, fingerprint, revision, remark)
     now = utc_now_iso()
+    review_id = str(uuid.uuid4())
     connection.execute('UPDATE audit_manual_feedback_drafts SET revision = revision + 1 WHERE node_instance_id = ?', (row['id'],))
     connection.execute('''INSERT INTO audit_manual_reviews
         (id, flow_instance_id, node_instance_id, node_key, evidence_hash, evidence_snapshot, teacher_id, remark, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-        (str(uuid.uuid4()), row['flow_instance_id'], row['id'], row['node_key'], fingerprint,
+        (review_id, row['flow_instance_id'], row['id'], row['node_key'], fingerprint,
          json.dumps({**evidence, 'passed': passed}, ensure_ascii=False), teacher_id, remark.strip(), now))
     if amending:
         if status == 'approved' and not passed:
@@ -177,4 +178,5 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
         connection.execute("UPDATE audit_runs SET status = 'active', step_index = ? WHERE submission_id = ?", (len(json.loads(run['steps_json'])) - 1, submission_id))
         connection.execute("UPDATE node_instances SET status = 'reviewing', approved_at = NULL WHERE id = ?", (row['id'],))
     finish_step(connection, submission_id, 'manual', passed, now)
-    return connection.execute('SELECT status FROM node_instances WHERE id = ?', (row['id'],)).fetchone()['status'] == 'approved'
+    decision = connection.execute('SELECT status FROM node_instances WHERE id = ?', (row['id'],)).fetchone()['status']
+    return decision, submission_id, review_id, now

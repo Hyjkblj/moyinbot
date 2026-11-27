@@ -95,6 +95,12 @@ QQ 使用 `v3`，额外发送 `X-Moyin-Bot-Platform: qq_official` 并将平台�
 
 HTTP 连接池会复用连接；网络异常返回脱敏提示。业务写操作不自动重试，避免网络超时后重复操作；下面的独立归档使用事件 ID 幂等重试。插件当前不调用作业提交接口；提交结果、审核状态或结果不确定时，应到 Moyin 网页核对。
 
+## 企业微信 MemoryAgent Session
+
+企业微信插件设为 `memory_session_enabled: true` 后，后台使用签名 `/api/bot/me` 核验当前机器人实例上已绑定的学生私聊。学生账号代次与流程 Session 使用相同标识。普通回复和流式回复关联原消息，写入时再次核验绑定代次。绑定、配对命令和敏感凭证会跳过或按私聊归档规则脱敏。
+
+账本目录依次取 AstrBot 适配器配置或平台设置中的 `moyin_memory_session_root`、环境变量 `MOYIN_MEMORY_SESSION_ROOT`、AstrBot 数据目录下的 `memory-sessions`。Core 使用同一个根目录读取 `chat/`。每个适配器账本由一个 AstrBot 进程写入，30 分钟分段使用企业微信消息附带的可信时间。进程异常退出或后台队列积压可能造成采集缺口。现有企业微信回调适配器没有提供消息编辑或撤回事件。
+
 ## P0 认知序列采集
 
 新增独立 `sequence-pending/` JSON 队列，通过签名 `POST /api/bot/student/sequence-events` 交付已绑定学生私聊的可观测事件。此队列与反思窗口、`automatic_companion_enabled`、`notification_worker_enabled` 和自然语言路由开关独立；不会按 4000 字符、100 轮或30天裁剪。每个事件先原子写入并 fsync，后端按原事件 ID 回执后才删除待投递项；重试沿用收件时核验的绑定 ID、boundAt、generation，禁止用后来账号重新归属。大事件分片传输并校验完整 JSON UTF-8 SHA256；403/409/422拒绝项进入本机隔离目录，后台会记录覆盖异常，不循环补给新绑定。

@@ -6,12 +6,15 @@ The source cursor is independent of notification delivery and wraps for changes.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, command, current_state, subject_key
 from app.domain.sequence_contract import digest, encode, now
 from app.repositories.cognitive_sequence import _append, _fragment, prefix, subject_session
+
+logger = logging.getLogger(__name__)
 
 
 def _operation_snapshot(conn, account_id, node_id):
@@ -39,7 +42,8 @@ def begin_operation(name, operation_id, arguments):
         if arguments.get("node_instance_id") and before is None:
             return None
     token = {"subjectKey": subject, "accountId": account_id, "operationId": operation_id,
-        "name": name, "nodeInstanceId": arguments.get("node_instance_id"), "requestedAt": now()}
+        "name": name, "nodeInstanceId": arguments.get("node_instance_id"),
+        "submissionIdempotencyKey": arguments.get("idempotency_key"), "requestedAt": now()}
     _append(subject, [{"eventId": "operation:" + operation_id + ":requested",
         "eventType": "task." + name + ".requested", "occurredAt": token["requestedAt"],
         "source": {"system": "moyin"}, "actor": {"role": "student"},
@@ -51,7 +55,7 @@ def begin_operation(name, operation_id, arguments):
 
 
 @command
-def finish_operation(token, phase, result):
+def finish_operation(token, phase, result, automatic_approval_id=None):
     if subject_key("student", token["accountId"]) != token["subjectKey"]:
         raise StateConflict("操作结束时账号代次变化")
     subject = token["subjectKey"]
@@ -63,6 +67,20 @@ def finish_operation(token, phase, result):
         "context": {"operationId": token["operationId"], "nodeInstanceId": token["nodeInstanceId"]},
         "payload": {"result": result, "after": after},
         "quality": {"authority": "operation_result", "businessCommit": "returned_success" if phase == "completed" else "unknown"}}])
+    if phase == "completed" and token["name"] in {"enter_flow", "save_node_draft", "submit_node"}:
+        try:
+            from app.repositories.memory_flow_sessions import _queue_flow_operation
+            drafts = after["draft"] if token["name"] == "save_node_draft" and after else []
+            _queue_flow_operation(
+                token["operationId"], token["name"], token["subjectKey"], token["accountId"],
+                token.get("nodeInstanceId"),
+                result.get("id") if token["name"] == "enter_flow" and isinstance(result, dict) else None,
+                token.get("submissionIdempotencyKey"),
+                automatic_approval_id,
+                draft_snapshot=drafts[0] if drafts else None,
+            )
+        except Exception:
+            logger.exception("Task committed; Memory Session capture deferred (%s)", token["operationId"])
     current_state().delete(prefix(subject) + "operations/" + token["operationId"])
     return True
 

@@ -1,5 +1,6 @@
 from app.services.task_sequence_capture import capture_task_operation
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from app.services.audit_script_parameters import AuditScriptParameterError
 from app.services.notification_events import enqueue_review_event
 from app.services.security import utc_now_iso
 
+logger = logging.getLogger(__name__)
 
 RETRY_DELAYS_SECONDS = (1, 5, 15)
 
@@ -200,6 +202,7 @@ def audit_job_execution_allowed(job_id: str) -> bool:
 
 def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
     now = utc_now_iso()
+    review_capture = None
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         job = _current_job_context(connection, job_id)
@@ -220,24 +223,43 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
         passed = result.get("passed") is True
         from app.repositories.file_reviews import finish_step
         if finish_step(connection, job["submission_id"], "ai", passed, now):
-            return
-        next_status = "approved" if passed else "rejected"
-        connection.execute("UPDATE node_submissions SET status = ? WHERE id = ?", (next_status, job["submission_id"]))
-        updated = connection.execute(
-            """UPDATE node_instances SET status = ?, approved_at = ?
-               WHERE id = ? AND status IN ('reviewing', 'audit_error')""",
-            (next_status, now if passed else None, job["node_instance_id"]),
-        ).rowcount
-        if updated == 1:
-            enqueue_review_event(
-                connection,
-                submission_id=str(job["submission_id"]),
-                status=next_status,
-            )
-        if passed and updated == 1:
-            config = version_config(connection, job["flow_version_id"])
-            advance_downstream(connection, job["flow_instance_id"], job["flow_version_id"], config)
-            complete_flow_if_ready(connection, job["flow_instance_id"], now)
+            state = connection.execute(
+                "SELECT status FROM node_submissions WHERE id = ?", (job["submission_id"],)
+            ).fetchone()
+            if state is not None and state["status"] in {"approved", "rejected"}:
+                review_capture = (
+                    int(job["student_account_id"]), str(job["node_instance_id"]),
+                    str(job["submission_id"]), str(job_id), "system", str(state["status"]), now,
+                )
+        else:
+            next_status = "approved" if passed else "rejected"
+            connection.execute("UPDATE node_submissions SET status = ? WHERE id = ?", (next_status, job["submission_id"]))
+            updated = connection.execute(
+                """UPDATE node_instances SET status = ?, approved_at = ?
+                   WHERE id = ? AND status IN ('reviewing', 'audit_error')""",
+                (next_status, now if passed else None, job["node_instance_id"]),
+            ).rowcount
+            if updated == 1:
+                enqueue_review_event(
+                    connection,
+                    submission_id=str(job["submission_id"]),
+                    status=next_status,
+                )
+            if passed and updated == 1:
+                config = version_config(connection, job["flow_version_id"])
+                advance_downstream(connection, job["flow_instance_id"], job["flow_version_id"], config)
+                complete_flow_if_ready(connection, job["flow_instance_id"], now)
+            if updated == 1:
+                review_capture = (
+                    int(job["student_account_id"]), str(job["node_instance_id"]),
+                    str(job["submission_id"]), str(job_id), "system", next_status, now,
+                )
+    if review_capture is not None:
+        try:
+            from app.repositories.memory_flow_sessions import capture_review_transition
+            capture_review_transition(*review_capture)
+        except Exception:
+            logger.exception("Audit result committed; Memory Session review capture deferred (%s)", job_id)
 
 
 def manual_approve_audit_job(
@@ -256,6 +278,7 @@ def manual_approve_audit_job(
             """
             SELECT n.id AS node_instance_id, n.node_key, n.status AS node_status,
                    n.attempt_no AS node_attempt, n.flow_instance_id,
+                   i.student_account_id,
                    s.id AS submission_id, s.attempt_no AS submission_attempt,
                    s.status AS submission_status,
                    j.id AS job_id, j.status AS job_status,
@@ -351,7 +374,17 @@ def manual_approve_audit_job(
                 now,
             ),
         )
-        return running_job_ids
+        review_capture = (
+            int(row["student_account_id"]), str(node_instance_id), str(submission_id),
+            "manual-audit-approval:" + str(submission_id) + ":" + now, "teacher", "approved", now,
+        )
+        result = running_job_ids
+    try:
+        from app.repositories.memory_flow_sessions import capture_review_transition
+        capture_review_transition(*review_capture)
+    except Exception:
+        logger.exception("Manual approval committed; Memory Session review capture deferred (%s)", submission_id)
+    return result
 
 
 def fail_audit_job(job_id: str, message: str, *, retry: bool = True) -> None:
@@ -555,7 +588,8 @@ def _current_job_context(connection, job_id: str):
                j.node_instance_id, j.flow_id, j.node_key, j.script_id,
                j.script_generation, j.script_content_hash, j.policy_generation, j.policy_hash,
                s.attempt_no AS submission_attempt, n.attempt_no AS node_attempt,
-               n.status AS node_status, n.flow_instance_id, i.flow_version_id,
+                n.status AS node_status, n.flow_instance_id, i.flow_version_id,
+                i.student_account_id,
                v.status AS version_status
         FROM audit_jobs j
         JOIN node_submissions s ON s.id = j.submission_id

@@ -1,4 +1,4 @@
-from app.services.task_sequence_capture import capture_task_operation
+from app.services.task_sequence_capture import capture_task_operation, note_automatic_approval
 from app.repositories.effective_files import effective_submission, effective_files
 from app.repositories.review_timeline import review_timeline
 import json
@@ -549,6 +549,7 @@ def submit_node(
     idempotency_key: str,
 ) -> dict[str, object]:
     now = utc_now_iso()
+    auto_approved_submission = None
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
@@ -793,7 +794,11 @@ def submit_node(
                     row["flow_version_id"],
                     config,
                 )
+                if not preview:
+                    auto_approved_submission = submission_id
             complete_flow_if_ready(connection, row["flow_instance_id"], now)
+    if auto_approved_submission is not None:
+        note_automatic_approval(auto_approved_submission)
     return get_instance(row["flow_instance_id"], student_id)
 
 

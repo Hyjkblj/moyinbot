@@ -17,7 +17,7 @@ from typing import TypedDict
 
 from app.core.config import settings
 from app.core.database import get_connection
-from app.core.extension_state import command, current_state, subject_key, subject_identity, validate_subject
+from app.core.extension_state import command, current_state, subject_key, validate_subject
 
 
 class BotIntegrationError(ValueError):
@@ -171,6 +171,7 @@ def _binding_response(binding_id, binding):
         account = _account(conn, role, account_id)
     return {"role": role, "accountId": account_id, "bindingId": binding_id,
         "boundAt": binding["boundAt"], "bindingGeneration": binding["generation"],
+        "accountGeneration": binding["subjectKey"].rsplit(":", 1)[1],
         "mustChangePassword": bool(account["must_change_password"]),
         "phoneBound": bool(account["phone"]) if role == "student" else None,
         "corpId": binding["channelId"], "platform": binding["platform"],

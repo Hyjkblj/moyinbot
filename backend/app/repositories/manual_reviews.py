@@ -1,13 +1,15 @@
 """Teacher-owned manual review queues and approvals."""
-import json
+import logging
 
 from app.core.database import get_connection
 from app.domain.workflow_runtime import node_by_key
+from app.repositories.file_reviews import has_manual_review, review_stage
 from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.branch_state import sync_branch_states
 from app.repositories.flow_runtime_state import version_config
 from app.services.security import utc_now_iso
-from app.repositories.file_reviews import has_manual_review, review_stage
+
+logger = logging.getLogger(__name__)
 
 
 class ManualReviewConflict(ValueError):
@@ -87,6 +89,17 @@ def _context(connection, node_instance_id, teacher_id):
     return row, config, node, status
 
 
+def _capture_review_after_commit(row, status, submission_id, review_id, reviewed_at):
+    if status not in {"approved", "rejected"}:
+        return
+    try:
+        from app.repositories.memory_flow_sessions import capture_review_transition
+        capture_review_transition(int(row["student_account_id"]), str(row["id"]), str(submission_id),
+                                  review_id, "teacher", status, reviewed_at)
+    except Exception:
+        logger.exception("File review committed; Memory Session review capture failed (%s)", review_id)
+
+
 def get_manual_review(node_instance_id, teacher_id):
     from app.repositories.file_reviews import file_review_detail
     with get_connection() as connection:
@@ -100,8 +113,11 @@ def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, f
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id)
-        return decide_file_review(connection, row, config, node, status, teacher_id,
-                                  evidence_hash, remark, feedback_revision, True)
+        decision, submission_id, review_id, reviewed_at = decide_file_review(
+            connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True
+        )
+    _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
+    return decision == "approved"
 
 
 def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_revision, source_node_key, source_remark):
@@ -109,5 +125,8 @@ def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_r
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id)
-        return decide_file_review(connection, row, config, node, status, teacher_id,
-                                  evidence_hash, source_remark, feedback_revision, False)
+        decision, submission_id, review_id, reviewed_at = decide_file_review(
+            connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False
+        )
+    _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
+    return decision == "approved"

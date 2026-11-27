@@ -315,6 +315,8 @@ def referenced_files(owner):
 
 def cleanup_deleted_archives(owner):
     # Only called after durable tombstone/checkpoint, or startup merge of the latest ledger.
+    from app.repositories.memory_flow_sessions import cleanup_deleted_flow_sessions
+    cleanup_deleted_flow_sessions(owner)
     for key in owner.data:
         if key.startswith("deletions/"):
             folder = archive_path(owner.root, key[10:], "0" * 64 + ".json").parent

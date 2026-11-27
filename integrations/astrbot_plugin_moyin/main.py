@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,7 @@ from .notification_errors import NotificationDeliveryError
 from .notification_worker import NotificationWorker
 from .psychology_knowledge import PsychologyKnowledge
 from .student_state import StudentStateStore
-from .sequence_archive import ChatSequenceObserver, SequenceArchive
+from .sequence_archive import ChatSequenceObserver, SequenceArchive, safe_snapshot
 from .third_party.persistent_memory_adapter import (
     PersistentMemoryAdapter,
     PersistentMemoryUnavailable,
@@ -77,6 +78,7 @@ class Main(star.Star):
             report_error=lambda reason: logger.warning("%s", reason),
         )
         self.sequence_observer = ChatSequenceObserver(self, self.sequence_archive)
+        self._detach_memory_session = None
         self.psychology_knowledge = PsychologyKnowledge(context, dict(config), Path(data_dir))
         self.state = StudentStateStore(
             Path(data_dir) / "student_state.json",
@@ -131,6 +133,7 @@ class Main(star.Star):
         """Start the durable notification adapter when enabled by default or config."""
         # Chat archiving is independent from both notifications and reflection.
         self.sequence_archive.start()
+        await self.connect_memory_session()
         # Notifications are enabled by default for transports that already
         # have a platform session (personal WeChat/QQ).  The official WeCom
         # CLI path still performs its credential and recipient-pairing checks
@@ -149,6 +152,95 @@ class Main(star.Star):
                     logger.warning("CLI 主动通知预检未通过，请运行部署预检后重载插件。私聊命令继续可用。")
                     return
             await self.notification_worker.start()
+
+    @filter.on_astrbot_loaded()
+    async def connect_memory_session(self) -> None:
+        """Attach capture after the configured WeCom adapter is available."""
+        if (
+            not self.config.get("memory_session_enabled", False)
+            or self.client.platform != "wecom_ai_bot"
+            or self.context is None
+        ):
+            return
+        platform = self.context.get_platform_inst(self.client.adapter_id)
+        setter = getattr(platform, "set_memory_session_identity_resolver", None)
+        if callable(setter) and platform.meta().name == "wecom_ai_bot":
+            if self._detach_memory_session:
+                self._detach_memory_session()
+            self._detach_memory_session = setter(
+                self._resolve_memory_session_identity, text_filter=self._memory_session_text
+            )
+
+    @staticmethod
+    def _memory_session_text(text: str) -> str | None:
+        """Exclude Moyin commands and apply the existing private archive redactions."""
+        normalized = normalize_message(text)
+        if (
+            is_explicit_moyin_command(normalized)
+            or re.match(
+                r"^moyin\s+(?:绑定|解绑|通知|配对|登录)(?:\s|$)", normalized
+            )
+            or re.search(
+                r"(?:绑定码|绑定代码|配对码|bind(?:ing)?\s*code|pair(?:ing)?\s*code)"
+                r"\s*(?:是|为|[:：=])?\s*[a-z0-9_-]{4,}", normalized
+            )
+            or re.fullmatch(r"(?:[a-hj-np-z2-9]{16}|[a-f0-9]{24})", normalized)
+        ):
+            return None
+        safe = safe_snapshot(text)
+        return safe if isinstance(safe, str) else json.dumps(safe, ensure_ascii=False)
+
+    async def _resolve_memory_session_identity(
+        self, sender_id: str, source: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Check the signed student binding against the channel and receipt time."""
+        if (
+            self.client.platform != "wecom_ai_bot"
+            or source.get("platformId") != self.client.adapter_id
+            or source.get("messageType") != "FriendMessage"
+            or not sender_id
+            or sender_id == "unknown"
+        ):
+            return None
+        try:
+            identity = await self.client.me(SenderContext(sender_id, self.client.channel_id))
+            if (
+                not isinstance(identity, dict)
+                or identity.get("role") != "student"
+                or identity.get("platform") != self.client.platform
+                or identity.get("corpId") != self.client.channel_id
+                or identity.get("wecomUserId") != sender_id
+                or identity.get("mustChangePassword")
+                or identity.get("phoneBound") is not True
+            ):
+                return None
+            account_id = identity["accountId"]
+            if type(account_id) is not int or account_id <= 0:
+                return None
+            bound_at = datetime.fromisoformat(identity["boundAt"].replace("Z", "+00:00"))
+            receipt_at = datetime.fromisoformat(source["receivedAt"].replace("Z", "+00:00"))
+            if bound_at > receipt_at:
+                return None
+            if source.get("occurredAt"):
+                occurred_at = datetime.fromisoformat(source["occurredAt"].replace("Z", "+00:00"))
+                if occurred_at < bound_at:
+                    return None
+            scope = {
+                "subject": {"userId": str(account_id), "accountGeneration": identity["accountGeneration"]},
+                "bindingId": identity["bindingId"],
+                "bindingGeneration": identity["bindingGeneration"],
+            }
+        except (AttributeError, KeyError, MoyinApiError, TypeError, ValueError):
+            return None
+        manager = getattr(self.context, "conversation_manager", None)
+        if manager and source.get("peerKey"):
+            try:
+                conversation_id = await manager.get_curr_conversation_id(source["peerKey"])
+            except Exception:
+                conversation_id = None
+            if conversation_id:
+                scope["conversationId"] = conversation_id
+        return scope
 
     async def _send_observed_notification(self, event: dict[str, Any], text: str) -> bool:
         if self.wecom_cli_sender:
@@ -1431,6 +1523,10 @@ class Main(star.Star):
 
     async def terminate(self) -> None:
         """Close pooled HTTP connections when the plugin unloads."""
+        detach = getattr(self, "_detach_memory_session", None)
+        if detach:
+            detach()
+            self._detach_memory_session = None
         engine = getattr(self, "automatic_companion", None)
         if engine is not None:
             await engine.close()

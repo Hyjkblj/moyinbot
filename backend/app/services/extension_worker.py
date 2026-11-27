@@ -4,6 +4,7 @@ import logging
 from app.core.extension_migration import maintenance
 from app.repositories.bot_outbox import ingest_business_events
 from app.repositories.sequence_sources import reconcile_task_sources, ingest_task_audits, reconcile_private_state
+from app.repositories.memory_flow_sessions import drain_flow_session_outbox
 from app.repositories.cognitive_sequence import maintain_archive
 from app.repositories.student_assessment import (
     next_assessment_account, prepare_assessment, save_assessment, assessment_preference_projection,
@@ -54,7 +55,8 @@ async def run_extension_worker(stop: asyncio.Event):
     try:
         while not stop.is_set():
             for operation in (ingest_business_events, maintenance, ingest_task_audits,
-                              reconcile_task_sources, reconcile_private_state, maintain_archive):
+                              reconcile_task_sources, reconcile_private_state,
+                              drain_flow_session_outbox, maintain_archive):
                 try:
                     await asyncio.to_thread(operation)
                 except Exception:
