@@ -18,6 +18,10 @@ class ObjectStorageNotConfigured(ObjectStorageError):
     pass
 
 
+class ObjectStorageLimitExceeded(ObjectStorageError):
+    pass
+
+
 @dataclass(frozen=True)
 class UploadedObject:
     etag: str
@@ -123,6 +127,21 @@ class ObjectStorage:
         except Exception as exc:
             raise ObjectStorageError("OSS 下载失败") from exc
         _ensure_success(response, "下载")
+
+    def read_object_bounded(self, key: str, max_bytes: int) -> bytes:
+        data = bytearray()
+        try:
+            with self._bucket.get_object(key) as response:
+                _ensure_success(response, "下载")
+                while chunk := response.read(min(64 * 1024, max_bytes + 1 - len(data))):
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        raise ObjectStorageLimitExceeded("附件超过读取大小限制")
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            raise ObjectStorageError("OSS 下载失败") from exc
+        return bytes(data)
 
     def list_objects(self, prefix: str, *, marker: str = "", limit: int = 200) -> ObjectPage:
         """Read one bounded OSS page; callers retain the marker between sweeps."""
