@@ -178,7 +178,7 @@ def execute_request(request, *, read_file=None):
     except KeyError:
         status = "stale_reference"
     except ObjectStorageLimitExceeded:
-        status = "stale_reference"
+        status = "limit_exceeded"
     except (AttributeError, ObjectStorageError, OSError, ValueError, sqlite3.Error):
         status = "unavailable"
     return {"status": status, "coverage": "partial"}

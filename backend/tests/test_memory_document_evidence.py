@@ -9,6 +9,7 @@ import pytest
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
 from app.repositories import memory_flow_sessions
+from app.services import memory_document_evidence
 from app.services.memory_document_evidence import execute_request
 from app.services.object_storage import ObjectStorage, ObjectStorageLimitExceeded
 
@@ -131,3 +132,14 @@ def test_bounded_oss_stream_closes_when_content_exceeds_limit():
     with pytest.raises(ObjectStorageLimitExceeded):
         storage.read_object_bounded("private/file", 4)
     assert response.closed
+
+
+def test_evidence_reports_storage_limit_without_treating_reference_as_stale(evidence, monkeypatch):
+    request, _, _ = evidence
+
+    class Storage:
+        def read_object_bounded(self, *_args):
+            raise ObjectStorageLimitExceeded("too large")
+
+    monkeypatch.setattr(memory_document_evidence, "get_object_storage", lambda: Storage())
+    assert execute_request(request) == {"status": "limit_exceeded", "coverage": "partial"}
