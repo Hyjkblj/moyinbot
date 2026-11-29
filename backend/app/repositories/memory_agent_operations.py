@@ -1,0 +1,449 @@
+"""Validate evidence-backed proposals and commit them in the JSON owner transaction."""
+import copy
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from app.core.extension_state import current_state
+from app.domain.sequence_contract import digest, encode, now
+from app.repositories import memory_agent_queries as queries
+from app.repositories.student_companion import ALLOWED_MEMORY_TYPES, _check_capacity, _content
+
+_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
+_FORBIDDEN_CONTENT = {
+    "userid", "studentid", "accountgeneration", "bindinggeneration", "memoryid", "entityid",
+    "owner", "status", "approved", "confirmed", "path", "url", "storagekey", "subjectkey",
+}
+_CANDIDATE_KEYS = {"localRef", "memoryType", "content", "evidenceRefs", "sourceSessionRefs",
+                   "expectedMemoryRef", "expectedRevision", "validFrom", "validUntil"}
+
+
+def _require(condition, status="invalid_request"):
+    if not condition:
+        raise queries.MemoryAccessError(status)
+
+
+def _object(value, allowed, required=()):
+    _require(isinstance(value, dict) and value.keys() <= set(allowed) and set(required) <= value.keys())
+    return value
+
+
+def _reference(value):
+    _require(isinstance(value, str) and _REF.fullmatch(value) is not None)
+    return value
+
+
+def _refs(values, minimum=1):
+    _require(isinstance(values, list) and minimum <= len(values) <= 64)
+    for value in values:
+        _reference(value)
+    _require(len(values) == len(set(values)))
+    return values
+
+
+def _date(value):
+    _require(isinstance(value, str) and len(value) <= 64)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise queries.MemoryAccessError("invalid_request") from error
+    _require(parsed.tzinfo is not None)
+    return parsed.astimezone(UTC).isoformat()
+
+
+def _content_fields(value, depth=0):
+    _require(depth < 16)
+    if isinstance(value, dict):
+        _require(not any(key.casefold().replace("_", "") in _FORBIDDEN_CONTENT for key in value))
+        for item in value.values():
+            _content_fields(item, depth + 1)
+    elif isinstance(value, list):
+        _require(len(value) <= 100)
+        for item in value:
+            _content_fields(item, depth + 1)
+
+
+def _typed_content(value):
+    _content_fields(value)
+    value = _content(value)
+    if not isinstance(value, dict) or "category" not in value:
+        return value
+    category = value["category"]
+    _require(category in {"entity", "object", "fact"})
+    if category in {"entity", "object"}:
+        _object(value, ("category", "entityType", "name", "aliases", "identifiers", "qualifiers"),
+                ("category", "entityType", "name"))
+        _require(isinstance(value["entityType"], str)
+                 and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value["entityType"]) is not None)
+        _require(isinstance(value["name"], str) and 0 < len(value["name"]) <= 512)
+        value["category"] = "entity"
+        if "identifiers" in value:
+            _require(isinstance(value["identifiers"], dict) and len(value["identifiers"]) <= 32)
+            _require(all(isinstance(item, str) and 0 < len(item) <= 512 for item in value["identifiers"].values()))
+    else:
+        _object(value, ("category", "subjectMemoryRef", "subjectLocalRef", "predicate", "value", "qualifiers", "aliases"),
+                ("category", "predicate", "value"))
+        _require(isinstance(value["predicate"], str) and 0 < len(value["predicate"]) <= 128)
+        _require(("subjectMemoryRef" in value) != ("subjectLocalRef" in value))
+        _reference(value.get("subjectMemoryRef", value.get("subjectLocalRef")))
+    if "aliases" in value:
+        _require(isinstance(value["aliases"], list) and len(value["aliases"]) <= 32)
+        _require(all(isinstance(item, str) and 0 < len(item) <= 256 for item in value["aliases"]))
+    if "qualifiers" in value:
+        _require(isinstance(value["qualifiers"], dict) and len(value["qualifiers"]) <= 32)
+    return value
+
+
+def _entity_key(content):
+    _require(isinstance(content, dict) and content.get("category") == "entity", "invalid_request")
+    return digest([content["entityType"], content.get("identifiers") or content["name"]])
+
+
+def _base(subject):
+    return f"subjects/{subject}/memoryAgent/"
+
+
+def prune_expired_validations(subject=None):
+    tx = current_state()
+    at = now()
+    prefix = _base(subject) if subject else "subjects/"
+    for key, value in tx.scan(prefix):
+        if ("/memoryAgent/validations/" in key or "/memoryAgent/issued/" in key) and value.get("expiresAt", "") <= at:
+            tx.delete(key)
+            tx.checkpoint_requested = True
+
+
+def _memory_state(subject):
+    # A conservative revision fence also detects a concurrent duplicate creation.
+    return digest(current_state().scan(f"subjects/{subject}/memories/"))
+
+
+def _comparison_key(content, local_entities, scope):
+    if not isinstance(content, dict) or content.get("category") != "fact":
+        return None
+    subject = content.get("subjectMemoryRef")
+    if subject:
+        record = queries.memory_record(scope, subject)
+        _require(record is not None, "forbidden")
+        subject = _entity_key(record["content"])
+    if content.get("subjectLocalRef"):
+        subject = (local_entities or {}).get(content["subjectLocalRef"])
+    if not subject or not content.get("predicate"):
+        return None
+    return digest([subject, content["predicate"], content.get("qualifiers", {})])
+
+
+def _content_key(memory_type, content, local_entities, scope):
+    comparison = _comparison_key(content, local_entities, scope)
+    if comparison:
+        content = {key: value for key, value in content.items() if key not in {"subjectMemoryRef", "subjectLocalRef"}}
+        content = {**content, "comparison": comparison}
+    return digest([memory_type, content])
+
+
+def _evidence(scope, refs, sessions=None, *, require_issued=True):
+    found = queries.collect_evidence(scope, refs, sessions)
+    _require(all(item.get("evidenceEligible") for item in found.values()), "insufficient_evidence")
+    _require(len(found) == len(refs), "insufficient_evidence")
+    if require_issued:
+        subject = queries.authorize_scope(scope)
+        issued = current_state().get(_base(subject) + "issued/" + digest(scope), {})
+        _require(issued.get("expiresAt", "") > now(), "stale_reference")
+        for ref, item in found.items():
+            expected = issued.get("evidence", {}).get(ref)
+            _require(expected is not None, "forbidden")
+            _require(expected == {"eventHash": item["eventHash"], "sourceVersion": item["sourceVersion"]}, "stale_reference")
+    return found
+
+
+def _recheck_evidence(scope, hashes):
+    try:
+        evidence = _evidence(scope, list(hashes), require_issued=False)
+    except queries.MemoryAccessError as error:
+        if error.status == "insufficient_evidence":
+            raise queries.MemoryAccessError("stale_reference") from error
+        raise
+    _require({ref: item["eventHash"] for ref, item in evidence.items()} == hashes, "stale_reference")
+    return evidence
+
+
+def _evaluate(patch, scope, subject):
+    patch = copy.deepcopy(patch)
+    _object(patch, ("baseRevisions", "memories", "relations", "continuations"),
+            ("baseRevisions", "memories", "relations", "continuations"))
+    _require(len(encode(patch)) <= 48 * 1024, "limit_exceeded")
+    _require(isinstance(patch["baseRevisions"], dict) and len(patch["baseRevisions"]) <= 64)
+    for ref, revision in patch["baseRevisions"].items():
+        _reference(ref)
+        record = queries.memory_record(scope, ref)
+        _require(record is not None, "forbidden")
+        _require(type(revision) is int and revision >= 1)
+        _require(record["version"] == revision, "stale_reference")
+    for ref, revision in scope.get("expectedRevisions", {}).items():
+        record = queries.memory_record(scope, ref)
+        _require(record is not None and record["revision"] == revision, "stale_reference")
+    for key, maximum in (("memories", 20), ("relations", 20), ("continuations", 10)):
+        _require(isinstance(patch[key], list) and len(patch[key]) <= maximum)
+    _require(any(patch[key] for key in ("memories", "relations", "continuations")))
+
+    evidence = {}
+    prepared = []
+    local_entities = {}
+    refs = {item.get("localRef") for item in patch["memories"] if isinstance(item, dict)}
+    _require(len(refs) == len(patch["memories"]))
+    for candidate in patch["memories"]:
+        _object(candidate, _CANDIDATE_KEYS, ("localRef", "memoryType", "content", "evidenceRefs", "sourceSessionRefs"))
+        _reference(candidate["localRef"])
+        _require(candidate["memoryType"] in ALLOWED_MEMORY_TYPES)
+        content = candidate["content"] = _typed_content(candidate["content"])
+        if isinstance(content, dict) and content.get("category") == "entity":
+            _require(isinstance(content.get("entityType"), str)
+                     and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", content["entityType"]) is not None)
+            _require(isinstance(content.get("name"), str) and 0 < len(content["name"]) <= 512)
+            local_entities[candidate["localRef"]] = _entity_key(content)
+
+    old_records = current_state().scan(f"subjects/{subject}/memories/")
+    seen_content = {}
+    seen_keys = {}
+    seen_intervals = {}
+    update_targets = set()
+    for candidate in patch["memories"]:
+        sessions = _refs(candidate["sourceSessionRefs"])
+        candidate_refs = _refs(candidate["evidenceRefs"])
+        evidence.update(_evidence(scope, candidate_refs, sessions))
+        record = None
+        target = candidate.get("expectedMemoryRef")
+        if target is not None:
+            _reference(target)
+            record = queries.memory_record(scope, target)
+            _require(record is not None, "forbidden")
+            revision = candidate.get("expectedRevision")
+            _require(type(revision) is int and revision >= 1)
+            _require(record["version"] == revision, "stale_reference")
+            _require(patch["baseRevisions"].get(target) == revision, "stale_reference")
+            _require(record["memoryType"] == candidate["memoryType"], "conflict")
+            _require(target not in update_targets, "conflict")
+            update_targets.add(target)
+            _require(record.get("status") != "active" or (
+                record["content"] == candidate["content"] and all(
+                    candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate)), "conflict")
+        else:
+            _require("expectedRevision" not in candidate)
+
+        content = candidate["content"]
+        if isinstance(content, dict) and content.get("category") == "fact":
+            _require(isinstance(content.get("predicate"), str) and 0 < len(content["predicate"]) <= 128)
+            _require("value" in content)
+            _require(bool(content.get("subjectMemoryRef")) != bool(content.get("subjectLocalRef")))
+            if content.get("subjectLocalRef"):
+                _require(content["subjectLocalRef"] in local_entities, "insufficient_evidence")
+            if content.get("subjectMemoryRef"):
+                _reference(content["subjectMemoryRef"])
+                _require(queries.memory_record(scope, content["subjectMemoryRef"]) is not None, "forbidden")
+        start = _date(candidate["validFrom"]) if "validFrom" in candidate else None
+        end = _date(candidate["validUntil"]) if candidate.get("validUntil") else None
+        _require(not start or not end or start < end)
+        content_key = _content_key(candidate["memoryType"], content, local_entities, scope)
+        comparison = _comparison_key(content, local_entities, scope)
+        value_hash = digest(content.get("value")) if comparison else None
+        if comparison:
+            _require(comparison not in seen_keys or seen_keys[comparison] == value_hash, "conflict")
+            seen_keys[comparison] = value_hash
+        duplicate = seen_content.get(content_key)
+        interval = [start, end]
+        if duplicate:
+            _require(seen_intervals[content_key] == interval, "ambiguous")
+        for key, previous in old_records:
+            if previous.get("status") not in {"active", "proposed"}:
+                continue
+            if previous.get("validUntil") and previous["validUntil"] <= now():
+                continue
+            previous_ref = key.rsplit("/", 1)[-1]
+            if previous_ref == target:
+                continue
+            # Recheck historical evidence before using it as a duplicate/conflict authority.
+            try:
+                visible = queries.memory_record(scope, previous_ref)
+            except queries.MemoryAccessError as error:
+                if error.status not in {"forbidden", "stale_reference", "insufficient_evidence"}:
+                    raise
+                continue
+            if visible is None:
+                continue
+            previous_key = _content_key(previous["memoryType"], previous["content"], {}, scope)
+            if previous_key == content_key:
+                _require(all(candidate.get(field) == previous.get(field) for field in ("validFrom", "validUntil") if field in candidate), "ambiguous")
+                duplicate = previous_ref
+            if comparison and previous.get("comparisonKey") == comparison:
+                _require(digest(previous["content"].get("value")) == value_hash, "conflict")
+        if record is not None and record["content"] == content and all(
+                candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate):
+            duplicate = target
+        item = {**copy.deepcopy(candidate), "outcome": "duplicate" if duplicate else "accepted"}
+        if duplicate:
+            item["duplicateRef"] = duplicate
+        if comparison:
+            item["comparisonKey"] = comparison
+        prepared.append(item)
+        seen_content.setdefault(content_key, candidate["localRef"])
+        seen_intervals.setdefault(content_key, interval)
+
+    relation_local_refs = set()
+    for relation in patch["relations"]:
+        _object(relation, ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs"),
+                ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs"))
+        _reference(relation["localRef"])
+        _require(relation["localRef"] not in refs | relation_local_refs)
+        relation_local_refs.add(relation["localRef"])
+        _require(isinstance(relation["predicate"], str)
+                 and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", relation["predicate"]) is not None)
+        _require(relation["leftMemoryRef"] != relation["rightMemoryRef"])
+        for endpoint in (relation["leftMemoryRef"], relation["rightMemoryRef"]):
+            _reference(endpoint)
+            _require(endpoint in refs or queries.memory_record(scope, endpoint) is not None, "forbidden")
+        evidence.update(_evidence(scope, _refs(relation["evidenceRefs"])))
+    for continuation in patch["continuations"]:
+        _object(continuation, ("fromSessionRef", "toSessionRef", "relation", "eventRange", "evidenceRefs"),
+                ("fromSessionRef", "toSessionRef", "relation", "evidenceRefs"))
+        source, target = (queries.load_session(scope, continuation[key]) for key in ("fromSessionRef", "toSessionRef"))
+        _require(source["meta"]["sessionId"] != target["meta"]["sessionId"])
+        _require(continuation["relation"] in {"continue_same_thread", "related_only"})
+        if continuation["relation"] == "continue_same_thread":
+            left, right = source["meta"].get("chat", {}), target["meta"].get("chat", {})
+            _require(right.get("boundary") == "idle", "forbidden")
+            _require(all(left.get(key) == right.get(key) and left.get(key) for key in
+                         ("bindingId", "bindingGeneration", "platformId", "peerKey")), "forbidden")
+            _require(right.get("previousEpisodeId") == source["meta"]["sessionId"], "insufficient_evidence")
+        if "eventRange" in continuation:
+            event_range = _object(continuation["eventRange"], ("fromSeq", "throughSeq"), ("fromSeq", "throughSeq"))
+            _require(all(type(value) is int for value in event_range.values()))
+            _require(1 <= event_range["fromSeq"] <= event_range["throughSeq"] <= source["asOfSessionSeq"])
+        evidence.update(_evidence(scope, _refs(continuation["evidenceRefs"]),
+                                  [continuation["fromSessionRef"], continuation["toSessionRef"]]))
+    return prepared, evidence
+
+
+def validate_patch(input_value, scope):
+    subject = queries.authorize_scope(scope)
+    prepared, evidence = _evaluate(input_value, scope, subject)
+    tx = current_state()
+    _require(len(tx.scan(_base(subject) + "validations/", limit=65)) < 64, "limit_exceeded")
+    validation_ref = uuid.uuid4().hex
+    patch_hash = digest(input_value)
+    tx.put(_base(subject) + "validations/" + validation_ref, {
+        "subjectKey": subject, "scopeHash": digest(scope), "patch": copy.deepcopy(input_value),
+        "validationHash": patch_hash, "memoryStateHash": _memory_state(subject),
+        "evidenceHashes": {ref: item["eventHash"] for ref, item in evidence.items()},
+        "createdAt": now(), "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+    })
+    return queries.result("ok", {"validatedPatchRef": validation_ref, "validationHash": patch_hash,
+                                   "outcomes": [{"localRef": row["localRef"], "outcome": row["outcome"]} for row in prepared]},
+                          evidence_refs=list(evidence),
+                          source_versions=sorted({item["sourceVersion"] for item in evidence.values()}))
+
+
+def commit_patch(input_value, scope):
+    subject = queries.authorize_scope(scope)
+    _object(input_value, ("validatedPatchRef", "validationHash", "operationId"),
+            ("validatedPatchRef", "validationHash", "operationId"))
+    _reference(input_value["validatedPatchRef"])
+    _require(input_value["operationId"] == scope["operationId"], "forbidden")
+    tx = current_state()
+    receipt_key = _base(subject) + "operations/" + digest(input_value["operationId"])
+    receipt = tx.get(receipt_key)
+    if receipt is not None:
+        _require(receipt["validatedPatchRef"] == input_value["validatedPatchRef"], "conflict")
+        _require(receipt["validationHash"] == input_value["validationHash"], "conflict")
+        _require(receipt["scopeHash"] == digest(scope), "forbidden")
+        _recheck_evidence(scope, receipt["evidenceHashes"])
+        return queries.result("ok", copy.deepcopy(receipt["receipt"]), evidence_refs=list(receipt["evidenceHashes"]))
+    validation = tx.get(_base(subject) + "validations/" + input_value["validatedPatchRef"])
+    _require(validation is not None, "stale_reference")
+    _require(validation["scopeHash"] == digest(scope), "forbidden")
+    _require(validation["validationHash"] == input_value["validationHash"], "conflict")
+    _require(validation["expiresAt"] > now(), "stale_reference")
+    _require(validation["memoryStateHash"] == _memory_state(subject), "stale_reference")
+    _recheck_evidence(scope, validation["evidenceHashes"])
+    prepared, evidence = _evaluate(validation["patch"], scope, subject)
+    _require({ref: item["eventHash"] for ref, item in evidence.items()} == validation["evidenceHashes"], "stale_reference")
+    saved_changes, saved_deleted = copy.deepcopy(tx.changes), set(tx.deleted)
+    try:
+        receipt_data = _apply(subject, prepared, validation["patch"], evidence, scope, input_value["validationHash"])
+        tx.put(receipt_key, {"subjectKey": subject, "scopeHash": digest(scope),
+                             "validatedPatchRef": input_value["validatedPatchRef"],
+                             "validationHash": input_value["validationHash"],
+                             "evidenceHashes": validation["evidenceHashes"], "receipt": receipt_data})
+        tx.delete(_base(subject) + "validations/" + input_value["validatedPatchRef"])
+    except BaseException:
+        tx.changes, tx.deleted = saved_changes, saved_deleted
+        raise
+    return queries.result("ok", receipt_data, evidence_refs=list(evidence),
+                          source_versions=sorted({item["sourceVersion"] for item in evidence.values()}))
+
+
+def _apply(subject, prepared, patch, evidence, scope, validation_hash):
+    tx = current_state()
+    at = now()
+    local_refs = {}
+    revisions = {}
+    for candidate in prepared:
+        if candidate["outcome"] == "duplicate":
+            ref = local_refs.get(candidate["duplicateRef"], candidate["duplicateRef"])
+            local_refs[candidate["localRef"]] = ref
+            old = tx.get(f"subjects/{subject}/memories/" + ref)
+            if old:
+                revisions[ref] = old["version"]
+            continue
+        ref = candidate.get("expectedMemoryRef") or str(uuid.uuid4())
+        local_refs[candidate["localRef"]] = ref
+    for candidate in prepared:
+        if candidate["outcome"] == "duplicate":
+            continue
+        ref = local_refs[candidate["localRef"]]
+        key = f"subjects/{subject}/memories/" + ref
+        old = tx.get(key)
+        content = copy.deepcopy(candidate["content"])
+        if isinstance(content, dict) and content.get("subjectLocalRef"):
+            content["subjectMemoryRef"] = local_refs[content.pop("subjectLocalRef")]
+        refs = candidate["evidenceRefs"]
+        record = {
+            "memoryType": candidate["memoryType"], "content": content,
+            "sourceType": "chat_extraction" if any(evidence[item]["event"].get("sessionType") == "astrbot_chat" for item in refs) else "business_event",
+            "sourceRef": refs[0], "status": "proposed", "confidence": 0.0,
+            "consentScope": "memory_extraction", "allowedUses": ["memory_extraction"],
+            "validFrom": candidate.get("validFrom", at), "validUntil": candidate.get("validUntil"),
+            "createdAt": old["createdAt"] if old else at, "updatedAt": at,
+            "version": int(old["version"]) + 1 if old else 1,
+            "evidenceRefs": refs, "sourceSessionRefs": candidate["sourceSessionRefs"],
+            "evidenceDigests": {item: evidence[item]["eventHash"] for item in refs},
+            "sourceVersions": sorted({evidence[item]["sourceVersion"] for item in refs}),
+            "sourceWatermarks": {evidence[item]["sessionRef"]: evidence[item]["sourceWatermark"] for item in refs},
+            "aliases": content.get("aliases", []) if isinstance(content, dict) else [], "conflicts": [],
+        }
+        if candidate.get("comparisonKey"):
+            record["comparisonKey"] = candidate["comparisonKey"]
+        _check_capacity(subject, ref, record)
+        tx.put(key, record)
+        revisions[ref] = record["version"]
+    for ref in local_refs.values():
+        if ref not in revisions:
+            record = tx.get(f"subjects/{subject}/memories/" + ref)
+            _require(record is not None, "stale_reference")
+            revisions[ref] = record["version"]
+    relation_refs = []
+    for relation in patch["relations"]:
+        ref = str(uuid.uuid4())
+        row = {**copy.deepcopy(relation), "subjectKey": subject, "status": "proposed", "createdAt": at}
+        for side in ("leftMemoryRef", "rightMemoryRef"):
+            row[side] = local_refs.get(row[side], row[side])
+        tx.put(_base(subject) + "relations/" + ref, row)
+        relation_refs.append(ref)
+    for continuation in patch["continuations"]:
+        ref = str(uuid.uuid4())
+        tx.put(_base(subject) + "continuations/" + ref, {
+            **copy.deepcopy(continuation), "subjectKey": subject, "status": "proposed", "createdAt": at,
+        })
+        relation_refs.append(ref)
+    return {"operationStatus": "committed", "operationId": scope["operationId"],
+            "validationHash": validation_hash, "memoryRefs": list(dict.fromkeys(local_refs.values())),
+            "revisions": revisions, "relationRefs": relation_refs, "committedAt": at}

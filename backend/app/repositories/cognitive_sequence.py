@@ -424,6 +424,10 @@ def _remove_old_private_copies(subject, cutoff, memory_keys):
         record = tx.get(key)
         if record is not None:
             tx.changes[key] = {**record, "content": "[erased]", "status": "deleted", "deletedAt": cutoff}
+    # Uncommitted model proposals can retain the same erased source plaintext.
+    for key, value in tx.scan(f"subjects/{subject}/memoryAgent/"):
+        if ("/validations/" in key or "/issued/" in key) and value.get("createdAt", "") <= cutoff:
+            tx.delete(key)
     for namespace in ("reflections/", "turns/", "affectEvents/", "receipts/"):
         for key, value in tx.scan(namespace):
             if isinstance(value, dict) and (value.get("subjectKey") == subject or subject in value.get("subjects", [])):
@@ -460,6 +464,8 @@ def resume_archive_privacy(owner):
     token = _active.set(tx)
     try:
         tx.put("control/cognitivePrivacyLedgerInitialized", True)
+        from app.repositories.memory_agent_operations import prune_expired_validations
+        prune_expired_validations()
         for subject, intent in ledger["subjects"].items():
             if tx.get("deletions/" + subject):
                 continue
@@ -469,8 +475,9 @@ def resume_archive_privacy(owner):
         pending = {key.split("/")[1] for key, value in tx.scan("subjects/")
             if key.endswith("/sequence/cleanupPending") and value}
         owner.commit(tx, uuid.uuid4().hex, {"privacyFencesRecovered": len(ledger["subjects"])})
-        if pending:
+        if pending or tx.checkpoint_requested:
             owner.checkpoint(compact_deleted=True)
+        if pending:
             settle_archive_cleanup(owner, pending)
     finally:
         _active.reset(token)
