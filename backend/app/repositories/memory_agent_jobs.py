@@ -60,7 +60,7 @@ def _session_root_candidates():
     return roots
 
 
-def _session_candidates():
+def _session_candidates(started_after: str):
     candidates = []
     scanned = 0
     for session_type, root in _session_root_candidates():
@@ -88,6 +88,10 @@ def _session_candidates():
                             or meta.get("status") != "active" or not isinstance(subject, dict)
                             or meta.get("purpose") != "student_assistant" or not events):
                         continue
+                    created_at = meta.get("createdAt")
+                    if (not isinstance(created_at, str)
+                            or datetime.fromisoformat(created_at.replace("Z", "+00:00")) < datetime.fromisoformat(started_after.replace("Z", "+00:00"))):
+                        continue
                     last_recorded = events[-1].get("recordedAt")
                     if not isinstance(last_recorded, str) or datetime.fromisoformat(last_recorded.replace("Z", "+00:00")) > datetime.now(UTC) - timedelta(seconds=IDLE_SECONDS):
                         continue
@@ -96,7 +100,6 @@ def _session_candidates():
                     if session_type == "astrbot_chat":
                         chat = meta.get("chat")
                         if (not isinstance(chat, dict)
-                                or chat.get("boundary") != "idle"
                                 or not isinstance(identity_hash, str) or path.parent.name != identity_hash):
                             continue
                     candidates.append({"sessionRef": session_ref, "sessionType": session_type,
@@ -155,7 +158,12 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
     tx = current_state()
     maximum = max(1, min(int(limit), 50))
     queued_total = 0
-    candidates = _session_candidates()
+    started_after = tx.get("control/memoryAgentStartAt")
+    if not isinstance(started_after, str):
+        started_after = _now()
+        tx.put("control/memoryAgentStartAt", started_after)
+        return {"queued": 0, "disabled": False, "initialized": True}
+    candidates = _session_candidates(started_after)
     active_jobs = [(key, job) for key, job in tx.scan("subjects/")
                    if "/memoryAgent/jobs/" in key and job.get("status") in {"queued", "leased"}]
     if len(active_jobs) >= MAX_QUEUED_GLOBAL:
@@ -221,13 +229,26 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
         raise ValueError("Invalid MemoryAgent worker id")
     tx = current_state()
     now = _now()
+    candidates = []
     for key, job in tx.scan("subjects/"):
         if "/memoryAgent/jobs/" not in key:
             continue
         expired = job.get("status") == "leased" and job.get("leaseUntil", "") <= now
-        due = job.get("status") == "queued" and job.get("nextAttemptAt", "") <= now
+        due = job.get("status") == "queued" and (
+            job.get("pendingCommit") is not None or job.get("nextAttemptAt", "") <= now
+        )
         if not (expired or due):
             continue
+        if int(job.get("attempts", 0)) >= MAX_ATTEMPTS:
+            job.update(status="failed", lastErrorCode="attempt_limit", failedAt=now, updatedAt=now)
+            job.pop("leaseToken", None)
+            job.pop("leaseUntil", None)
+            job.pop("workerId", None)
+            tx.put(key, job)
+            continue
+        candidates.append((0 if job.get("pendingCommit") else 1,
+                           job.get("nextAttemptAt", ""), key, job))
+    for _, _, key, job in sorted(candidates):
         token = uuid.uuid4().hex
         job.update(status="leased", workerId=worker_id, leaseToken=token,
                    leaseUntil=(datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)).isoformat(),
@@ -237,6 +258,7 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
     return None
 
 
+@command
 def persist_pending_commit(scope: dict, input_value: dict) -> None:
     """Persist the exact owner-issued commit handle before any write can be lost."""
     subject = queries.authorize_scope(scope)

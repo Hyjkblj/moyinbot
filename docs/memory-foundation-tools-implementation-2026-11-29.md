@@ -6,7 +6,7 @@
 
 Core 提供六个按作业注册的工具：`get_session_events`、`search_sessions`、`search_memories`、`get_memory_details`、`validate_memory_patch`、`commit_memory_patch`。固定 Python 模块经本地认证 IPC 进入 `extension_state`，所有写入沿用既有 JSON 单写入者，没有新增 SQL 表或 Entity 权威主存。
 
-`runMemoryExtractionJob` 是异步静默执行入口，使用临时 SessionStore，没有学生消息输出。结果以匹配的持久提交回执判定。取消、模型失败或结果未知时保留精确提交恢复句柄；后续仍需宿主把入口接入业务持久队列和真实模型配置。
+`runMemoryExtractionJob` 是异步静默执行入口，使用临时 SessionStore，没有学生消息输出。结果以匹配的持久提交回执判定。取消、模型失败或结果未知时保留精确提交恢复句柄。2026-11-30 已将该入口接到 Moyin 的 owner-backed JSON durable queue 和现有 `extension_worker`；详细接入、首次启动水位和服务器更新边界见 [后台宿主设计](./superpowers/specs/2026-11-30-memory-agent-background-host.md)。
 
 读取与写入重新检查学生、账号代次、名单、正式发布版本、绑定代次、来源水位、用途和擦除状态。证据在发放时固定 hash 和来源版本；模型看到的证据如果被编辑或撤回，不能在校验阶段换成同 ID 的新内容。Memory 正文内出现 `memoryRef` 等字段不构成授权。
 

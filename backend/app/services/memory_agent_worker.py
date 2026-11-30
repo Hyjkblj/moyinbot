@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -18,6 +19,12 @@ MAX_REQUEST_BYTES = 65_536
 MAX_RESPONSE_BYTES = 16_384
 PROCESS_TIMEOUT_SECONDS = 860
 POLL_SECONDS = 10
+_PASSTHROUGH_ENV = {
+    "HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "DATABASE_PATH", "MOYIN_MEMORY_CHAT_ROOT",
+    "MOYIN_MEMORY_CHAT_PLATFORM_ID", "PYTHONNOUSERSITE", "PYTHONPATH", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+}
 
 
 def _runtime_paths() -> tuple[str, Path]:
@@ -51,11 +58,22 @@ def _parse_response(raw: bytes, job: dict) -> dict:
     pending = value.get("pendingCommit")
     if pending is not None:
         if (not isinstance(pending, dict) or not isinstance(pending.get("input"), dict)
+                or set(pending) != {"input", "scope"}
+                or set(pending["input"]) != {"validatedPatchRef", "validationHash", "operationId"}
                 or pending["input"].get("operationId") != job["operationId"]
+                or not isinstance(pending["input"].get("validatedPatchRef"), str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}", pending["input"]["validatedPatchRef"])
+                or not isinstance(pending["input"].get("validationHash"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", pending["input"]["validationHash"])
+                or value.get("validationHash") != pending["input"]["validationHash"]
                 or pending.get("scope") != job["scope"]):
             raise ValueError("MemoryAgent recovery handle does not match job scope")
-    if value["status"] == "committed" and not isinstance(value.get("validationHash"), str):
+    if value["status"] == "committed" and (pending is not None
+            or not isinstance(value.get("validationHash"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", value["validationHash"])):
         raise ValueError("MemoryAgent receipt hash is missing")
+    if value["status"] == "no_change" and pending is not None:
+        raise ValueError("MemoryAgent no-change result cannot retain a commit handle")
     return value
 
 
@@ -73,7 +91,7 @@ async def _run_process(job: dict, *, node_executable: str | None = None,
             or parsed_base_url.query or parsed_base_url.fragment):
         raise ValueError("MemoryAgent model URL is not secure")
     request = json.dumps(_request(job), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    env = os.environ.copy()
+    env = {key: value for key, value in os.environ.items() if key in _PASSTHROUGH_ENV}
     env.update({
         "DEEPSEEK_API_KEY": settings.assistant_chat_api_key,
         "DEEPSEEK_BASE_URL": base_url,
@@ -87,7 +105,24 @@ async def _run_process(job: dict, *, node_executable: str | None = None,
         node, str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, env=env,
     )
-    communicate = asyncio.create_task(process.communicate(request))
+    async def communicate_bounded() -> bytes:
+        if process.stdin is None or process.stdout is None:
+            raise RuntimeError("MemoryAgent runner pipes are unavailable")
+        process.stdin.write(request)
+        await process.stdin.drain()
+        process.stdin.close()
+        output = bytearray()
+        while True:
+            chunk = await process.stdout.read(4096)
+            if not chunk:
+                break
+            if len(output) + len(chunk) > MAX_RESPONSE_BYTES:
+                raise ValueError("MemoryAgent runner output exceeds size limit")
+            output.extend(chunk)
+        await process.wait()
+        return bytes(output)
+
+    communicate = asyncio.create_task(communicate_bounded())
     try:
         deadline = asyncio.get_running_loop().time() + PROCESS_TIMEOUT_SECONDS
         while not communicate.done():
@@ -100,7 +135,12 @@ async def _run_process(job: dict, *, node_executable: str | None = None,
                 await asyncio.gather(communicate, return_exceptions=True)
                 raise TimeoutError("MemoryAgent Core job exceeded time limit")
             await asyncio.sleep(0.2)
-        stdout, _ = await communicate
+        stdout = await communicate
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+        await asyncio.gather(communicate, return_exceptions=True)
+        raise
     finally:
         if not communicate.done():
             process.kill()

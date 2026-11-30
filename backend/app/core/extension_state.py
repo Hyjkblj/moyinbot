@@ -40,6 +40,7 @@ MODULES = frozenset({
     "app.repositories.student_reflection", "app.repositories.cognitive_sequence",
     "app.repositories.sequence_sources",
     "app.repositories.memory_flow_sessions",
+    "app.repositories.memory_agent_jobs",
     "app.services.memory_agent_gateway",
     "app.repositories.student_assessment",
     "app.repositories.student_insight_timeline",

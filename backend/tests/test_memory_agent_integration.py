@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -34,11 +33,15 @@ NODE_DRIVER = r"""
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const { createPythonMemoryGateway, runMemoryExtractionJob } = await import(pathToFileURL(input.core + '/dist/index.js').href);
+const { createPythonMemoryGateway, runMemoryExtractionJob, runMemoryJobRequest } = await import(pathToFileURL(input.core + '/dist/index.js').href);
 const gateway = createPythonMemoryGateway({ pythonExecutable: input.python, backendDirectory: input.backend });
 const signal = new AbortController().signal;
 if (input.mode === 'request') {
   const result = await gateway[input.method](input.input, input.scope, signal);
+  process.stdout.write(JSON.stringify(result));
+} else if (input.mode === 'recover') {
+  const result = await runMemoryJobRequest({ input: 'Recover the exact validated operation.', scope: input.scope,
+    pendingCommit: input.pendingCommit }, { gateway, provider: { async complete() { throw new Error('provider must not be called during recovery'); } } });
   process.stdout.write(JSON.stringify(result));
 } else {
   let stage = 0;
@@ -77,7 +80,7 @@ if (input.mode === 'request') {
     scope: input.scope, gateway, provider, model: 'deterministic-integration-provider' });
   process.stdout.write(JSON.stringify({ result, observations, commit, patch }));
 }
-"""
+    """
 
 
 class IsolatedOwner:
@@ -157,9 +160,58 @@ def bridge_environment(tmp_path, monkeypatch):
         meta = memory_flow_sessions._meta(sid, subject, flow)
         content = "Alice prefers mathematics" if number == 1 else "Bob prefers physics"
         event = memory_flow_sessions._append_flow_event(path, meta, flow, event_type="flow.entered", key="event-1", actor="student", occurred_at=created, source={"entityType": "flow_instance"}, payload={"text": content})
+        event["recordedAt"] = "2026-11-29T22:00:00.000Z"
+        path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
         scope = {"taskId": "task-" + str(number), "operationId": "operation-" + str(number), "taskKind": "extract", "purpose": "memory_extraction", "subject": subject, "authorizedSessionRefs": [sid], "sourceWatermarks": {sid: 1}, "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608}}
         sessions.append(SimpleNamespace(scope=scope, subject=identity, sid=sid, path=path, meta=meta, event=event, content=content))
     owner = IsolatedOwner(extension_state.state_root(), os.environ.copy())
+    owner.env.update({"ASSISTANT_CHAT_ENABLED": "true", "ASSISTANT_CHAT_API_KEY": "integration-only-key",
+                      "ASSISTANT_CHAT_MODEL": "deepseek-flash"})
+    chats, binding_changes = [], {"control/memoryAgentStartAt": "2026-11-27T00:00:00.000Z"}
+    for number, student in enumerate(sessions, 1):
+        sid = "chat-session-" + str(number)
+        binding_id = "integration-binding-" + str(number)
+        generation = "binding-generation-" + str(number)
+        platform_id = "adapter-id-" + str(number)
+        external_id = "external-student-" + str(number)
+        peer_key = platform_id + ":FriendMessage:wecom_ai_bot_wecomai_" + external_id
+        chat = {"bindingId": binding_id, "bindingGeneration": generation, "platformId": platform_id,
+                "messageType": "FriendMessage", "peerKey": peer_key, "conversationEpisodeId": sid,
+                "boundary": "idle", "startedAt": "2026-11-27T00:00:00Z"}
+        identity = hashlib.sha256(json.dumps([student.scope["subject"]["userId"],
+            student.scope["subject"]["accountGeneration"], binding_id, generation, platform_id,
+            "FriendMessage", peer_key], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        path = chat_root / "chat" / identity / (sid + ".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        meta = {**student.meta, "sessionId": sid, "sessionType": "astrbot_chat", "chat": chat}
+        meta.pop("flow")
+        idempotency_key = hashlib.sha256(("chat.message:" + sid).encode()).hexdigest()
+        event_id = hashlib.sha256(json.dumps([sid, idempotency_key], ensure_ascii=False,
+            separators=(",", ":")).encode()).hexdigest()
+        content = student.content + " from private chat"
+        event = {"recordType": "session_event", "schemaVersion": 1, "payloadVersion": 1,
+                 "sessionId": sid, "sessionType": "astrbot_chat", "sessionSeq": 1,
+                 "eventId": event_id, "idempotencyKey": idempotency_key,
+                 "eventType": "chat.user_message", "actor": "student", "occurredAt": "2026-11-27T10:00:00Z",
+                 "recordedAt": "2026-11-27T10:00:00.000Z", "allowedUses": ["memory_extraction"],
+                 "quality": {"sourceConfirmed": True, "time": "source"},
+                 "sourceRef": {"system": "astrbot", "bindingId": binding_id,
+                     "bindingGeneration": generation, "platformId": platform_id,
+                     "messageType": "FriendMessage", "peerKey": peer_key, "messageId": "message-" + str(number)},
+                 "payload": {"text": content}}
+        path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
+        binding_changes["bindings/" + binding_id] = {
+            "subjectKey": student.subject, "status": "active", "generation": generation,
+            "platform": "wecom_ai_bot", "platformId": platform_id, "channelId": "corp-id-" + str(number),
+            "externalUserId": external_id, "boundAt": "2026-11-27T00:00:00Z",
+        }
+        chats.append(SimpleNamespace(scope={**student.scope, "taskId": "chat-task-" + str(number),
+            "operationId": "chat-operation-" + str(number), "authorizedSessionRefs": [sid],
+            "sourceWatermarks": {sid: 1}, "bindingRef": {"bindingId": binding_id,
+                "bindingGeneration": generation}, "callBudget": {"maxCalls": 16, "maxReferences": 64,
+                    "maxResultBytes": 196608}}, subject=student.subject, sid=sid, path=path, meta=meta,
+            event=event, content=content, binding=binding_changes["bindings/" + binding_id]))
+    owner.offline(binding_changes)
     driver = tmp_path / "driver.mjs"
     driver.write_text(NODE_DRIVER, encoding="utf-8")
     def node(**request):
@@ -169,7 +221,9 @@ def bridge_environment(tmp_path, monkeypatch):
         return json.loads(process.stdout)
     try:
         owner.start()
-        yield SimpleNamespace(owner=owner, node=node, first=sessions[0], second=sessions[1], chat_root=chat_root)
+        yield SimpleNamespace(owner=owner, node=node, first=sessions[0], second=sessions[1],
+            students=sessions, chats=chats, chat_root=chat_root,
+            contents={row.sid: row.content for row in [*sessions, *chats]})
     finally:
         try:
             owner.stop()
@@ -328,58 +382,100 @@ def test_public_memory_erasure_purges_pending_validation_even_after_checkpoint_r
 
 def test_durable_worker_invokes_real_core_job_and_finishes_owner_queue(bridge_environment, monkeypatch):
     env = bridge_environment
-    student = env.first
     monkeypatch.setattr(settings, "assistant_chat_enabled", True)
     monkeypatch.setattr(settings, "assistant_chat_api_key", "local-test-key")
     monkeypatch.setattr(settings, "assistant_chat_model", "deepseek-flash")
-    # The integration job crosses the 30-minute idle window without relying on wall-clock timing.
-    env.owner.stop()
-    records = [json.loads(line) for line in student.path.read_text(encoding="utf-8").splitlines()]
-    records[1]["recordedAt"] = "2026-11-27T10:00:00+00:00"
-    student.path.write_text("\n".join(json.dumps(row) for row in records) + "\n", encoding="utf-8")
-    env.owner.start()
     queued = memory_agent_jobs.discover_memory_agent_jobs()
-    assert queued["queued"] == 1, queued
+    assert queued["queued"] == 4, queued
 
     async def run_core(job, **_kwargs):
-        completed = env.node(mode="job", scope=job["scope"], content=student.content)
+        completed = env.node(mode="job", scope=job["scope"], content=env.contents[job["sourceSessionRef"]])
         assert completed["result"]["completion"] == "committed", completed
         receipt = completed["result"]["commitReceipts"][0]["data"]
         return {"status": "committed", "operationId": job["operationId"],
                 "validationHash": receipt["validationHash"]}
 
-    assert asyncio.run(memory_agent_worker.run_one_memory_agent_job(runner=run_core))
+    for _ in range(4):
+        assert asyncio.run(memory_agent_worker.run_one_memory_agent_job(runner=run_core))
     data = env.owner.offline()
-    jobs = [(key, value) for key, value in data.items()
-            if key.startswith("subjects/" + student.subject + "/memoryAgent/jobs/")]
-    assert len(jobs) == 1
-    job = jobs[0][1]
-    assert job["status"] == "completed"
-    assert job["outcome"] == "committed"
-    assert "pendingCommit" not in job
-    memories = [(key, value) for key, value in data.items()
-                if key.startswith("subjects/" + student.subject + "/memories/")]
-    assert len(memories) == 2
-    assert all(value["status"] == "proposed" for _, value in memories)
-    privacy_path = root.parent / "cognitive-privacy-erasures.json"
-    privacy_fence = privacy_path.read_bytes()
-    assert student.subject in json.loads(privacy_fence)["subjects"]
+    all_jobs = [(key, value) for key, value in data.items() if "/memoryAgent/jobs/" in key]
+    assert len(all_jobs) == 4
+    assert all(value["status"] == "completed" and value["outcome"] == "committed"
+               and "pendingCommit" not in value for _, value in all_jobs)
+    for student in env.students:
+        student_jobs = [value for _, value in all_jobs if value["subjectKey"] == student.subject]
+        assert len(student_jobs) == 2
+        assert all(set(value["scope"]["authorizedSessionRefs"]) <= {student.sid, *[chat.sid for chat in env.chats
+            if chat.subject == student.subject]} for value in student_jobs)
+        memories = [value for key, value in data.items()
+                    if key.startswith("subjects/" + student.subject + "/memories/")]
+        assert len(memories) == 4
+        assert all(value["status"] == "proposed" for value in memories)
+    owner_by_ref = {row.sid: row.subject for row in [*env.students, *env.chats]}
+    assert all(value["subjectKey"] == owner_by_ref[value["sourceSessionRef"]]
+               for _, value in all_jobs)
 
-    # Restore only this isolated owner's old checkpoint/journal. The separate
-    # erasure ledger remains current, as required by the restore protocol.
-    for name in ("checkpoints", "journal"):
-        target = root / name
-        assert target.resolve().parent == root.resolve()
-        shutil.rmtree(target)
-        target.mkdir()
-    for relative, raw in checkpoint_files.items():
-        target = root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
-    assert privacy_path.read_bytes() == privacy_fence
-    assert any(secret.encode() in path.read_bytes() for path in root.rglob("*") if path.is_file())
+
+def test_durable_worker_recovers_the_exact_commit_after_owner_restart(bridge_environment, monkeypatch):
+    env, student = bridge_environment, bridge_environment.first
+    monkeypatch.setattr(settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(settings, "assistant_chat_api_key", "local-test-key")
+    monkeypatch.setattr(settings, "assistant_chat_model", "deepseek-flash")
+    failures = []
+    original_finish = memory_agent_jobs.finish_memory_agent_job
+    original_persist = memory_agent_jobs.persist_pending_commit
+
+    def observe(name, operation):
+        def wrapped(*args, **kwargs):
+            try:
+                return operation(*args, **kwargs)
+            except Exception as error:
+                failures.append((name, type(error).__name__, error.args))
+                raise
+        return wrapped
+
+    monkeypatch.setattr(memory_agent_jobs, "finish_memory_agent_job", observe("finish", original_finish))
+    monkeypatch.setattr(memory_agent_jobs, "persist_pending_commit", observe("persist", original_persist))
+    queued = memory_agent_jobs.discover_memory_agent_jobs()
+    assert queued["queued"] == 4, queued
+
+    async def lost_reply(job, **_kwargs):
+        completed = env.node(mode="job", scope=job["scope"], content=env.contents[job["sourceSessionRef"]])
+        assert completed["result"]["completion"] == "committed", completed
+        receipt = completed["result"]["commitReceipts"][0]["data"]
+        return {"status": "retry", "operationId": job["operationId"],
+                "validationHash": receipt["validationHash"],
+                "pendingCommit": {"input": completed["commit"], "scope": job["scope"]}}
+
+    assert asyncio.run(memory_agent_worker.run_one_memory_agent_job(runner=lost_reply))
+    pending_state = env.owner.offline()
+    job_rows = [(key, value) for key, value in pending_state.items()
+                if isinstance(value, dict) and value.get("subjectKey") == student.subject
+                and "/memoryAgent/jobs/" in key]
+    assert len(job_rows) == 2
+    pending_job = next(value for _, value in job_rows if value.get("pendingCommit"))
+    exact_handle = copy.deepcopy(pending_job["pendingCommit"])
     env.owner.start()
+    async def recover(job, **_kwargs):
+        assert job["jobId"] == pending_job["jobId"]
+        assert job["operationId"] == pending_job["operationId"]
+        assert job["pendingCommit"] == exact_handle
+        if not {"jobId", "leaseToken", "operationId", "scope", "pendingCommit"} <= set(job):
+            raise AssertionError({"missingKeys": sorted({"jobId", "leaseToken", "operationId", "scope", "pendingCommit"} - set(job))})
+        result = env.node(mode="recover", scope=job["scope"], pendingCommit=job["pendingCommit"])
+        if result.get("status") != "committed" or not isinstance(result.get("validationHash"), str):
+            raise AssertionError({"runnerStatus": result.get("status"), "hasValidationHash": isinstance(result.get("validationHash"), str)})
+        return result
+
+    assert asyncio.run(memory_agent_worker.run_one_memory_agent_job(runner=recover))
+    assert failures == [], failures
     recovered = env.owner.offline()
-    assert not [key for key in recovered if key.startswith((validation_prefix, issued_prefix))]
-    assert recovered["subjects/" + student.subject + "/memories/" + memory_ref]["status"] == "deleted"
-    assert all(secret.encode() not in path.read_bytes() for path in root.rglob("*") if path.is_file())
+    completed = recovered["subjects/" + student.subject + "/memoryAgent/jobs/" + pending_job["jobId"]]
+    assert completed["status"] == "completed" and completed.get("outcome") == "committed"
+    assert "pendingCommit" not in completed
+    memories = [value for key, value in recovered.items()
+                if key.startswith("subjects/" + student.subject + "/memories/")]
+    receipts = [value for key, value in recovered.items()
+                if key.startswith("subjects/" + student.subject + "/memoryAgent/operations/")]
+    assert len(memories) == 2
+    assert len(receipts) == 1
