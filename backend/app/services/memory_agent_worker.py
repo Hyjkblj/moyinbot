@@ -5,8 +5,10 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.repositories import memory_agent_jobs
@@ -14,14 +16,14 @@ from app.repositories import memory_agent_jobs
 logger = logging.getLogger(__name__)
 MAX_REQUEST_BYTES = 65_536
 MAX_RESPONSE_BYTES = 16_384
-PROCESS_TIMEOUT_SECONDS = 180
+PROCESS_TIMEOUT_SECONDS = 860
 POLL_SECONDS = 10
 
 
 def _runtime_paths() -> tuple[str, Path]:
     backend_root = Path(__file__).resolve().parents[2]
     configured_node = os.environ.get("MEMORY_AGENT_NODE_EXECUTABLE", "").strip()
-    node = configured_node or os.environ.get("AUDIT_NODE_EXECUTABLE", "node")
+    node = configured_node or settings.audit_node_executable or "node"
     runner = backend_root / "runtime" / "memory-agent" / "job-runner.js"
     return node, runner
 
@@ -64,14 +66,22 @@ async def _run_process(job: dict, *, node_executable: str | None = None,
     runner = runner_path or runner
     if not runner.is_file():
         raise FileNotFoundError("MemoryAgent Core runtime is not installed")
+    base_url = settings.assistant_chat_base_url.strip()
+    parsed_base_url = urlsplit(base_url)
+    if (parsed_base_url.scheme != "https" or not parsed_base_url.hostname
+            or parsed_base_url.username or parsed_base_url.password
+            or parsed_base_url.query or parsed_base_url.fragment):
+        raise ValueError("MemoryAgent model URL is not secure")
     request = json.dumps(_request(job), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     env = os.environ.copy()
     env.update({
         "DEEPSEEK_API_KEY": settings.assistant_chat_api_key,
-        "DEEPSEEK_BASE_URL": settings.assistant_chat_base_url,
+        "DEEPSEEK_BASE_URL": base_url,
         "DSH_MODEL": settings.assistant_chat_model,
         "MOYIN_BACKEND_DIRECTORY": str(Path(__file__).resolve().parents[2]),
-        "MOYIN_BACKEND_PYTHON": os.environ.get("MOYIN_BACKEND_PYTHON", os.sys.executable),
+        "MOYIN_BACKEND_PYTHON": os.environ.get("MOYIN_BACKEND_PYTHON", sys.executable),
+        "MEMORY_AGENT_PROVIDER_TIMEOUT_MS": str(int(settings.assistant_chat_timeout_seconds * 1000)),
+        "MEMORY_AGENT_JOB_TIMEOUT_MS": str((PROCESS_TIMEOUT_SECONDS - 10) * 1000),
     })
     process = await asyncio.create_subprocess_exec(
         node, str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

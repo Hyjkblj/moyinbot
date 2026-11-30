@@ -20,7 +20,7 @@ MAX_SESSIONS_PER_JOB = 64
 MAX_QUEUED_GLOBAL = 500
 MAX_QUEUED_PER_SUBJECT = 8
 MAX_ATTEMPTS = 3
-LEASE_SECONDS = 240
+LEASE_SECONDS = 900
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
 
 
@@ -42,7 +42,7 @@ def _queue_scope(subject: dict, session_refs: list[str], watermarks: dict[str, i
         **({"bindingRef": binding_ref} if binding_ref else {}),
         "authorizedSessionRefs": session_refs,
         "sourceWatermarks": watermarks,
-        "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
+        "callBudget": {"maxCalls": 16, "maxReferences": 64, "maxResultBytes": 196608},
     }
 
 
@@ -167,6 +167,10 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
         subject_key = f"student:{subject['userId']}:{subject['accountGeneration']}"
         if tx.get("deletions/" + subject_key) is not None:
             continue
+        if any(job.get("subjectKey") == subject_key
+               and job.get("sourceSessionRef") == primary["sessionRef"]
+               and job.get("status") in {"queued", "leased"} for _, job in active_jobs):
+            continue
         if sum(job.get("subjectKey") == subject_key for _, job in active_jobs) >= MAX_QUEUED_PER_SUBJECT:
             continue
         chosen = _bounded_sources(primary, sources)
@@ -198,11 +202,13 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
         job = {
             "subjectKey": subject_key, "jobId": job_id, "operationId": scope["operationId"],
             "sourceSessionRef": primary["sessionRef"], "sourceVersion": primary_snapshot["sourceVersion"],
+            "chatSessionRefs": [row["sessionRef"] for row in chosen if row["sessionType"] == "astrbot_chat"],
             "sourceFingerprint": fingerprint, "scope": scope, "status": "queued", "attempts": 0,
             "createdAt": now, "nextAttemptAt": now,
         }
         tx.put(_job_key(subject_key, job_id), job)
         tx.put(cursor_key, {"subjectKey": subject_key, "sessionRef": primary["sessionRef"],
+                            "sessionType": primary["sessionType"],
                             "sourceFingerprint": fingerprint, "scheduledAt": now, "jobId": job_id})
         queued_total += 1
         active_jobs.append((_job_key(subject_key, job_id), job))
@@ -303,6 +309,30 @@ def fail_memory_agent_job(job_id: str, lease_token: str, error_code: str) -> dic
     job.pop("workerId", None)
     tx.put(key, job)
     return {"status": job["status"], "attempts": attempts}
+
+
+def cancel_erased_chat_jobs(subject: str) -> int:
+    """Fence queued/in-flight work whose source includes erased private chat."""
+    tx = current_state()
+    canceled = 0
+    for key, job in tx.scan(_base_prefix(subject) + "jobs/"):
+        if job.get("status") not in {"queued", "leased"} or not job.get("chatSessionRefs"):
+            continue
+        job.update(status="cancelled", outcome="private_chat_erased", cancelledAt=_now())
+        job.pop("leaseToken", None)
+        job.pop("leaseUntil", None)
+        job.pop("workerId", None)
+        job.pop("pendingCommit", None)
+        tx.put(key, job)
+        canceled += 1
+    for key, cursor in tx.scan(_base_prefix(subject) + "sessionCursors/"):
+        if cursor.get("sessionType") == "astrbot_chat":
+            tx.delete(key)
+    return canceled
+
+
+def _base_prefix(subject: str) -> str:
+    return f"subjects/{subject}/memoryAgent/"
 
 
 @command

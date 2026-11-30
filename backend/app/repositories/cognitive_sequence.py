@@ -425,6 +425,8 @@ def _remove_old_private_copies(subject, cutoff, memory_keys):
         if record is not None:
             tx.changes[key] = {**record, "content": "[erased]", "status": "deleted", "deletedAt": cutoff}
     # Uncommitted model proposals can retain the same erased source plaintext.
+    from app.repositories.memory_agent_jobs import cancel_erased_chat_jobs
+    cancel_erased_chat_jobs(subject)
     for key, value in tx.scan(f"subjects/{subject}/memoryAgent/"):
         if ("/validations/" in key or "/issued/" in key) and value.get("createdAt", "") <= cutoff:
             tx.delete(key)

@@ -4,6 +4,7 @@ The deterministic provider exercises the real Agent/tool loop without a model
 request. Each test owns its database, ledger directory and owner process.
 """
 import copy
+import asyncio
 import hashlib
 import json
 import os
@@ -21,7 +22,8 @@ import pytest
 from app.core import extension_state
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
-from app.repositories import memory_flow_sessions, student_companion
+from app.repositories import memory_agent_jobs, memory_flow_sessions, student_companion
+from app.services import memory_agent_worker
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -322,6 +324,43 @@ def test_public_memory_erasure_purges_pending_validation_even_after_checkpoint_r
     issued_prefix = "subjects/" + student.subject + "/memoryAgent/issued/"
     assert not [key for key in after_erasure if key.startswith((validation_prefix, issued_prefix))]
     assert all(secret.encode() not in path.read_bytes() for path in root.rglob("*") if path.is_file())
+
+
+def test_durable_worker_invokes_real_core_job_and_finishes_owner_queue(bridge_environment, monkeypatch):
+    env = bridge_environment
+    student = env.first
+    monkeypatch.setattr(settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(settings, "assistant_chat_api_key", "local-test-key")
+    monkeypatch.setattr(settings, "assistant_chat_model", "deepseek-flash")
+    # The integration job crosses the 30-minute idle window without relying on wall-clock timing.
+    env.owner.stop()
+    records = [json.loads(line) for line in student.path.read_text(encoding="utf-8").splitlines()]
+    records[1]["recordedAt"] = "2026-11-27T10:00:00+00:00"
+    student.path.write_text("\n".join(json.dumps(row) for row in records) + "\n", encoding="utf-8")
+    env.owner.start()
+    queued = memory_agent_jobs.discover_memory_agent_jobs()
+    assert queued["queued"] == 1, queued
+
+    async def run_core(job, **_kwargs):
+        completed = env.node(mode="job", scope=job["scope"], content=student.content)
+        assert completed["result"]["completion"] == "committed", completed
+        receipt = completed["result"]["commitReceipts"][0]["data"]
+        return {"status": "committed", "operationId": job["operationId"],
+                "validationHash": receipt["validationHash"]}
+
+    assert asyncio.run(memory_agent_worker.run_one_memory_agent_job(runner=run_core))
+    data = env.owner.offline()
+    jobs = [(key, value) for key, value in data.items()
+            if key.startswith("subjects/" + student.subject + "/memoryAgent/jobs/")]
+    assert len(jobs) == 1
+    job = jobs[0][1]
+    assert job["status"] == "completed"
+    assert job["outcome"] == "committed"
+    assert "pendingCommit" not in job
+    memories = [(key, value) for key, value in data.items()
+                if key.startswith("subjects/" + student.subject + "/memories/")]
+    assert len(memories) == 2
+    assert all(value["status"] == "proposed" for _, value in memories)
     privacy_path = root.parent / "cognitive-privacy-erasures.json"
     privacy_fence = privacy_path.read_bytes()
     assert student.subject in json.loads(privacy_fence)["subjects"]
