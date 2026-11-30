@@ -1,0 +1,158 @@
+"""Run the durable MemoryAgent queue through the compiled Core runner."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import uuid
+from pathlib import Path
+
+from app.core.config import settings
+from app.repositories import memory_agent_jobs
+
+logger = logging.getLogger(__name__)
+MAX_REQUEST_BYTES = 65_536
+MAX_RESPONSE_BYTES = 16_384
+PROCESS_TIMEOUT_SECONDS = 180
+POLL_SECONDS = 10
+
+
+def _runtime_paths() -> tuple[str, Path]:
+    backend_root = Path(__file__).resolve().parents[2]
+    configured_node = os.environ.get("MEMORY_AGENT_NODE_EXECUTABLE", "").strip()
+    node = configured_node or os.environ.get("AUDIT_NODE_EXECUTABLE", "node")
+    runner = backend_root / "runtime" / "memory-agent" / "job-runner.js"
+    return node, runner
+
+
+def _request(job: dict) -> dict:
+    if job.get("pendingCommit") is not None:
+        value = {"input": "Recover the previously validated commit.", "scope": job["scope"],
+                 "pendingCommit": job["pendingCommit"]}
+    else:
+        value = {"input": "Extract evidence-backed reusable candidate memories from the authorized source Sessions.",
+                 "scope": job["scope"]}
+    if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_REQUEST_BYTES:
+        raise ValueError("MemoryAgent job request exceeds size limit")
+    return value
+
+
+def _parse_response(raw: bytes, job: dict) -> dict:
+    if not raw or len(raw) > MAX_RESPONSE_BYTES:
+        raise ValueError("MemoryAgent runner output exceeds size limit")
+    value = json.loads(raw.decode("utf-8", errors="strict"))
+    if (not isinstance(value, dict) or value.get("status") not in {"committed", "no_change", "incomplete", "retry"}
+            or value.get("operationId") != job["operationId"]
+            or set(value) - {"status", "operationId", "validationHash", "pendingCommit"}):
+        raise ValueError("MemoryAgent runner output is invalid")
+    pending = value.get("pendingCommit")
+    if pending is not None:
+        if (not isinstance(pending, dict) or not isinstance(pending.get("input"), dict)
+                or pending["input"].get("operationId") != job["operationId"]
+                or pending.get("scope") != job["scope"]):
+            raise ValueError("MemoryAgent recovery handle does not match job scope")
+    if value["status"] == "committed" and not isinstance(value.get("validationHash"), str):
+        raise ValueError("MemoryAgent receipt hash is missing")
+    return value
+
+
+async def _run_process(job: dict, *, node_executable: str | None = None,
+                       runner_path: Path | None = None, stop: asyncio.Event | None = None) -> dict:
+    node, runner = _runtime_paths()
+    node = node_executable or node
+    runner = runner_path or runner
+    if not runner.is_file():
+        raise FileNotFoundError("MemoryAgent Core runtime is not installed")
+    request = json.dumps(_request(job), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    env = os.environ.copy()
+    env.update({
+        "DEEPSEEK_API_KEY": settings.assistant_chat_api_key,
+        "DEEPSEEK_BASE_URL": settings.assistant_chat_base_url,
+        "DSH_MODEL": settings.assistant_chat_model,
+        "MOYIN_BACKEND_DIRECTORY": str(Path(__file__).resolve().parents[2]),
+        "MOYIN_BACKEND_PYTHON": os.environ.get("MOYIN_BACKEND_PYTHON", os.sys.executable),
+    })
+    process = await asyncio.create_subprocess_exec(
+        node, str(runner), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, env=env,
+    )
+    communicate = asyncio.create_task(process.communicate(request))
+    try:
+        deadline = asyncio.get_running_loop().time() + PROCESS_TIMEOUT_SECONDS
+        while not communicate.done():
+            if stop is not None and stop.is_set():
+                process.kill()
+                await asyncio.gather(communicate, return_exceptions=True)
+                raise asyncio.CancelledError()
+            if asyncio.get_running_loop().time() >= deadline:
+                process.kill()
+                await asyncio.gather(communicate, return_exceptions=True)
+                raise TimeoutError("MemoryAgent Core job exceeded time limit")
+            await asyncio.sleep(0.2)
+        stdout, _ = await communicate
+    finally:
+        if not communicate.done():
+            process.kill()
+            await asyncio.gather(communicate, return_exceptions=True)
+    if process.returncode != 0:
+        raise RuntimeError("MemoryAgent Core runner returned nonzero exit status")
+    return _parse_response(stdout, job)
+
+
+async def run_one_memory_agent_job(*, stop: asyncio.Event | None = None,
+                                   node_executable: str | None = None,
+                                   runner_path: Path | None = None,
+                                   runner=_run_process) -> bool:
+    if not settings.assistant_chat_enabled or not settings.assistant_chat_api_key.strip() or not settings.assistant_chat_model.strip():
+        return False
+    worker_id = "moyin-" + uuid.uuid4().hex
+    job = await asyncio.to_thread(memory_agent_jobs.claim_next_memory_agent_job, worker_id)
+    if job is None:
+        return False
+    try:
+        response = await runner(job, node_executable=node_executable, runner_path=runner_path, stop=stop)
+        if response["status"] == "committed":
+            await asyncio.to_thread(memory_agent_jobs.finish_memory_agent_job, job["jobId"],
+                                    job["leaseToken"], "committed", response["validationHash"])
+        elif response["status"] == "no_change":
+            await asyncio.to_thread(memory_agent_jobs.finish_memory_agent_job, job["jobId"],
+                                    job["leaseToken"], "no_change")
+        else:
+            pending = response.get("pendingCommit")
+            if pending is not None:
+                job["pendingCommit"] = pending
+                await asyncio.to_thread(memory_agent_jobs.persist_pending_commit,
+                                        pending["scope"], pending["input"])
+            await asyncio.to_thread(memory_agent_jobs.fail_memory_agent_job, job["jobId"],
+                                    job["leaseToken"], "recovery_unresolved" if pending else "job_incomplete")
+    except asyncio.CancelledError:
+        await asyncio.to_thread(memory_agent_jobs.release_memory_agent_job, job["jobId"], job["leaseToken"])
+        raise
+    except FileNotFoundError:
+        await asyncio.to_thread(memory_agent_jobs.fail_memory_agent_job, job["jobId"],
+                                job["leaseToken"], "runner_unavailable")
+        logger.warning("MemoryAgent job deferred: Core runtime unavailable")
+    except Exception as error:
+        await asyncio.to_thread(memory_agent_jobs.fail_memory_agent_job, job["jobId"],
+                                job["leaseToken"], "provider_unavailable")
+        logger.warning("MemoryAgent job deferred (%s)", type(error).__name__)
+    return True
+
+
+async def run_memory_agent_worker(stop: asyncio.Event) -> None:
+    """Discover quiet Sessions and process the durable queue serially."""
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(memory_agent_jobs.discover_memory_agent_jobs)
+            did_work = await run_one_memory_agent_job(stop=stop)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("MemoryAgent worker pass deferred (%s)", type(error).__name__)
+            did_work = False
+        if not did_work:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                pass

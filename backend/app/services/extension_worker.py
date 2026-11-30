@@ -40,6 +40,8 @@ def run_student_assessment():
 
 
 async def run_extension_worker(stop: asyncio.Event):
+    from app.services.memory_agent_worker import run_memory_agent_worker
+
     async def assessment_loop():
         while not stop.is_set():
             try:
@@ -52,6 +54,7 @@ async def run_extension_worker(stop: asyncio.Event):
                 pass
 
     assessment_task = asyncio.create_task(assessment_loop(), name="student-assessment-worker")
+    memory_task = asyncio.create_task(run_memory_agent_worker(stop), name="memory-agent-worker")
     try:
         while not stop.is_set():
             for operation in (ingest_business_events, maintenance, ingest_task_audits,
@@ -66,6 +69,11 @@ async def run_extension_worker(stop: asyncio.Event):
             except TimeoutError:
                 pass
     finally:
+        memory_task.cancel()
+        try:
+            await memory_task
+        except asyncio.CancelledError:
+            pass
         assessment_task.cancel()
         try:
             await assessment_task

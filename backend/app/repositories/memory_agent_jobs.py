@@ -1,0 +1,323 @@
+"""Durable, reference-only queue for silent MemoryAgent extraction jobs."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from app.core.config import settings
+from app.core.extension_state import command, current_state, state_root
+from app.repositories import memory_agent_queries as queries
+
+logger = logging.getLogger(__name__)
+IDLE_SECONDS = 30 * 60
+MAX_SESSIONS_PER_JOB = 64
+MAX_QUEUED_GLOBAL = 500
+MAX_QUEUED_PER_SUBJECT = 8
+MAX_ATTEMPTS = 3
+LEASE_SECONDS = 240
+_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _job_key(subject: str, job_id: str) -> str:
+    return f"subjects/{subject}/memoryAgent/jobs/{job_id}"
+
+
+def _queue_scope(subject: dict, session_refs: list[str], watermarks: dict[str, int], binding_ref=None) -> dict:
+    return {
+        "taskId": uuid.uuid4().hex,
+        "operationId": uuid.uuid4().hex,
+        "taskKind": "extract",
+        "purpose": "memory_extraction",
+        "subject": {"userId": str(subject["userId"]), "accountGeneration": subject["accountGeneration"]},
+        **({"bindingRef": binding_ref} if binding_ref else {}),
+        "authorizedSessionRefs": session_refs,
+        "sourceWatermarks": watermarks,
+        "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
+    }
+
+
+def _session_root_candidates():
+    flow_root = state_root() / "sessions" / "flow"
+    roots = [("moyin_flow_task", flow_root)]
+    configured = os.environ.get("MOYIN_MEMORY_CHAT_ROOT", "").strip()
+    if configured:
+        chat_root = Path(configured).expanduser().resolve() / "chat"
+    else:
+        project_root = state_root().parent.parent.parent
+        chat_root = project_root / "astrbot" / "data" / "memory-sessions" / "chat"
+    if chat_root.is_dir() and not chat_root.is_symlink():
+        roots.append(("astrbot_chat", chat_root))
+    return roots
+
+
+def _session_candidates():
+    candidates = []
+    scanned = 0
+    for session_type, root in _session_root_candidates():
+        if not root.is_dir() or root.is_symlink():
+            continue
+        if session_type == "moyin_flow_task":
+            directories = [(None, root)]
+        else:
+            directories = [(directory.name, directory) for directory in root.iterdir()
+                           if directory.is_dir() and not directory.is_symlink()]
+        for identity_hash, directory in directories:
+            for path in directory.glob("*.jsonl"):
+                scanned += 1
+                if scanned > 4096:
+                    return candidates
+                if path.is_symlink() or not path.is_file():
+                    continue
+                session_ref = path.stem
+                if not _REF.fullmatch(session_ref):
+                    continue
+                try:
+                    meta, events, partial = queries._read_records(path)
+                    subject = meta.get("subject")
+                    if (partial or meta.get("sessionType") != session_type or meta.get("sessionId") != session_ref
+                            or meta.get("status") != "active" or not isinstance(subject, dict)
+                            or meta.get("purpose") != "student_assistant" or not events):
+                        continue
+                    last_recorded = events[-1].get("recordedAt")
+                    if not isinstance(last_recorded, str) or datetime.fromisoformat(last_recorded.replace("Z", "+00:00")) > datetime.now(UTC) - timedelta(seconds=IDLE_SECONDS):
+                        continue
+                    if not any(queries._eligible(event) for event in events):
+                        continue
+                    if session_type == "astrbot_chat":
+                        chat = meta.get("chat")
+                        if (not isinstance(chat, dict)
+                                or chat.get("boundary") != "idle"
+                                or not isinstance(identity_hash, str) or path.parent.name != identity_hash):
+                            continue
+                    candidates.append({"sessionRef": session_ref, "sessionType": session_type,
+                                       "meta": meta, "events": events, "subject": subject,
+                                       "path": path, "identityHash": identity_hash})
+                except Exception as error:
+                    logger.info("MemoryAgent Session discovery skipped (%s)", type(error).__name__)
+    return candidates
+
+
+def _source_groups(candidates):
+    by_subject = {}
+    for item in candidates:
+        subject = item["subject"]
+        subject_key = (str(subject.get("userId")), str(subject.get("accountGeneration")))
+        by_subject.setdefault(subject_key, []).append(item)
+    groups = []
+    for items in by_subject.values():
+        flows = [item for item in items if item["sessionType"] == "moyin_flow_task"]
+        chats = [item for item in items if item["sessionType"] == "astrbot_chat"]
+        for primary in flows:
+            groups.append((primary, flows, None))
+        bindings = {}
+        for item in chats:
+            chat = item["meta"]["chat"]
+            binding = {"bindingId": chat["bindingId"], "bindingGeneration": chat["bindingGeneration"]}
+            bindings.setdefault((binding["bindingId"], binding["bindingGeneration"]), (binding, []))[1].append(item)
+        for binding, scoped_chats in bindings.values():
+            sources = [*flows, *scoped_chats]
+            for primary in scoped_chats:
+                groups.append((primary, sources, binding))
+    return groups
+
+
+def _bounded_sources(primary, sources):
+    ordered = sorted(sources, key=lambda row: row["events"][-1].get("recordedAt", ""), reverse=True)
+    chosen = [primary, *(row for row in ordered if row["sessionRef"] != primary["sessionRef"])][:MAX_SESSIONS_PER_JOB]
+    return chosen
+
+
+def _job_fingerprint(scope, primary):
+    snapshot = {
+        "subject": scope["subject"], "bindingRef": scope.get("bindingRef"),
+        "sessionRef": primary["sessionRef"], "sourceVersion": primary["sourceVersion"],
+        "watermarks": scope["sourceWatermarks"],
+    }
+    raw = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+@command
+def discover_memory_agent_jobs(limit: int = 50) -> dict:
+    """Queue quiet, currently authorized Sessions without copying their contents."""
+    if not settings.assistant_chat_enabled or not settings.assistant_chat_api_key.strip() or not settings.assistant_chat_model.strip():
+        return {"queued": 0, "disabled": True}
+    tx = current_state()
+    maximum = max(1, min(int(limit), 50))
+    queued_total = 0
+    candidates = _session_candidates()
+    active_jobs = [(key, job) for key, job in tx.scan("subjects/")
+                   if "/memoryAgent/jobs/" in key and job.get("status") in {"queued", "leased"}]
+    if len(active_jobs) >= MAX_QUEUED_GLOBAL:
+        return {"queued": 0, "disabled": False, "capacity": True}
+    for primary, sources, binding in _source_groups(candidates):
+        if queued_total >= maximum:
+            break
+        subject = primary["subject"]
+        subject_key = f"student:{subject['userId']}:{subject['accountGeneration']}"
+        if tx.get("deletions/" + subject_key) is not None:
+            continue
+        if sum(job.get("subjectKey") == subject_key for _, job in active_jobs) >= MAX_QUEUED_PER_SUBJECT:
+            continue
+        chosen = _bounded_sources(primary, sources)
+        refs = [row["sessionRef"] for row in chosen]
+        watermarks = {row["sessionRef"]: len(row["events"]) for row in chosen}
+        scope = _queue_scope(subject, refs, watermarks, binding)
+        valid = True
+        primary_snapshot = None
+        for row in chosen:
+            try:
+                snapshot = queries.load_session(scope, row["sessionRef"])
+            except queries.MemoryAccessError:
+                valid = False
+                break
+            if row["sessionRef"] == primary["sessionRef"]:
+                primary_snapshot = snapshot
+        if not valid or primary_snapshot is None:
+            continue
+        fingerprint = _job_fingerprint({**scope, "sourceWatermarks": watermarks},
+                                       {**primary, "sourceVersion": primary_snapshot["sourceVersion"]})
+        cursor_key = f"subjects/{subject_key}/memoryAgent/sessionCursors/{hashlib.sha256(primary['sessionRef'].encode()).hexdigest()}"
+        cursor = tx.get(cursor_key)
+        if isinstance(cursor, dict) and cursor.get("sourceFingerprint") == fingerprint:
+            continue
+        job_id = uuid.uuid4().hex
+        scope["taskId"] = job_id
+        scope["operationId"] = uuid.uuid4().hex
+        now = _now()
+        job = {
+            "subjectKey": subject_key, "jobId": job_id, "operationId": scope["operationId"],
+            "sourceSessionRef": primary["sessionRef"], "sourceVersion": primary_snapshot["sourceVersion"],
+            "sourceFingerprint": fingerprint, "scope": scope, "status": "queued", "attempts": 0,
+            "createdAt": now, "nextAttemptAt": now,
+        }
+        tx.put(_job_key(subject_key, job_id), job)
+        tx.put(cursor_key, {"subjectKey": subject_key, "sessionRef": primary["sessionRef"],
+                            "sourceFingerprint": fingerprint, "scheduledAt": now, "jobId": job_id})
+        queued_total += 1
+        active_jobs.append((_job_key(subject_key, job_id), job))
+    return {"queued": queued_total, "disabled": False}
+
+
+@command
+def claim_next_memory_agent_job(worker_id: str) -> dict | None:
+    if not _REF.fullmatch(worker_id):
+        raise ValueError("Invalid MemoryAgent worker id")
+    tx = current_state()
+    now = _now()
+    for key, job in tx.scan("subjects/"):
+        if "/memoryAgent/jobs/" not in key:
+            continue
+        expired = job.get("status") == "leased" and job.get("leaseUntil", "") <= now
+        due = job.get("status") == "queued" and job.get("nextAttemptAt", "") <= now
+        if not (expired or due):
+            continue
+        token = uuid.uuid4().hex
+        job.update(status="leased", workerId=worker_id, leaseToken=token,
+                   leaseUntil=(datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)).isoformat(),
+                   attempts=int(job.get("attempts", 0)) + 1, updatedAt=now)
+        tx.put(key, job)
+        return job
+    return None
+
+
+def persist_pending_commit(scope: dict, input_value: dict) -> None:
+    """Persist the exact owner-issued commit handle before any write can be lost."""
+    subject = queries.authorize_scope(scope)
+    if (not isinstance(input_value, dict) or input_value.get("operationId") != scope.get("operationId")
+            or not _REF.fullmatch(str(input_value.get("validatedPatchRef", "")))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(input_value.get("validationHash", "")))):
+        raise queries.MemoryAccessError("invalid_request")
+    tx = current_state()
+    key = _job_key(subject, scope["taskId"])
+    job = tx.get(key)
+    if job is None:
+        # The public Core library can be used by a host-managed ephemeral job.
+        # Only the Moyin background host has a durable job row to recover.
+        return
+    if (not isinstance(job, dict) or job.get("operationId") != scope["operationId"]
+            or job.get("status") != "leased"):
+        raise queries.MemoryAccessError("stale_reference")
+    job["pendingCommit"] = {"input": input_value, "scope": scope}
+    tx.put(key, job)
+
+
+@command
+def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
+                             validation_hash: str | None = None) -> dict:
+    subject_prefix = "subjects/"
+    tx = current_state()
+    found = next(((key, job) for key, job in tx.scan(subject_prefix)
+                  if key.endswith("/memoryAgent/jobs/" + job_id)), None)
+    if found is None:
+        raise ValueError("MemoryAgent job was not found")
+    key, job = found
+    if job.get("status") != "leased" or job.get("leaseToken") != lease_token or job.get("leaseUntil", "") <= _now():
+        raise ValueError("MemoryAgent lease is stale")
+    if status not in {"committed", "no_change"}:
+        raise ValueError("Invalid MemoryAgent completion status")
+    if status == "committed" and (not isinstance(validation_hash, str)
+            or job.get("pendingCommit", {}).get("input", {}).get("validationHash") != validation_hash):
+        raise ValueError("MemoryAgent receipt does not match its pending handle")
+    job.update(status="completed", completedAt=_now(), outcome=status)
+    job.pop("leaseToken", None)
+    job.pop("leaseUntil", None)
+    job.pop("workerId", None)
+    job.pop("pendingCommit", None)
+    tx.put(key, job)
+    return {"status": status}
+
+
+@command
+def fail_memory_agent_job(job_id: str, lease_token: str, error_code: str) -> dict:
+    if error_code not in {"provider_unavailable", "runner_unavailable", "job_incomplete", "recovery_unresolved"}:
+        raise ValueError("Invalid MemoryAgent error code")
+    tx = current_state()
+    found = next(((key, job) for key, job in tx.scan("subjects/")
+                  if key.endswith("/memoryAgent/jobs/" + job_id)), None)
+    if found is None:
+        raise ValueError("MemoryAgent job was not found")
+    key, job = found
+    if job.get("status") != "leased" or job.get("leaseToken") != lease_token:
+        raise ValueError("MemoryAgent lease is stale")
+    attempts = int(job.get("attempts", 0))
+    terminal = attempts >= MAX_ATTEMPTS
+    job.update(status="failed" if terminal else "queued", lastErrorCode=error_code,
+               updatedAt=_now())
+    if not terminal:
+        job["nextAttemptAt"] = (datetime.now(UTC) + timedelta(seconds=min(300, 30 * 2 ** max(0, attempts - 1)))).isoformat()
+    else:
+        job["failedAt"] = _now()
+    job.pop("leaseToken", None)
+    job.pop("leaseUntil", None)
+    job.pop("workerId", None)
+    tx.put(key, job)
+    return {"status": job["status"], "attempts": attempts}
+
+
+@command
+def release_memory_agent_job(job_id: str, lease_token: str) -> bool:
+    tx = current_state()
+    found = next(((key, job) for key, job in tx.scan("subjects/")
+                  if key.endswith("/memoryAgent/jobs/" + job_id)), None)
+    if found is None:
+        return False
+    key, job = found
+    if job.get("status") != "leased" or job.get("leaseToken") != lease_token:
+        return False
+    job.update(status="queued", nextAttemptAt=_now(), updatedAt=_now())
+    job.pop("leaseToken", None)
+    job.pop("leaseUntil", None)
+    job.pop("workerId", None)
+    tx.put(key, job)
+    return True

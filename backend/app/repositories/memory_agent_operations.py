@@ -8,6 +8,7 @@ from app.core.extension_state import current_state
 from app.domain.sequence_contract import digest, encode, now
 from app.repositories import memory_agent_queries as queries
 from app.repositories.student_companion import ALLOWED_MEMORY_TYPES, _check_capacity, _content
+from app.repositories import memory_agent_jobs as jobs
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
 _FORBIDDEN_CONTENT = {
@@ -349,6 +350,7 @@ def commit_patch(input_value, scope):
     _reference(input_value["validatedPatchRef"])
     _require(input_value["operationId"] == scope["operationId"], "forbidden")
     tx = current_state()
+    jobs.persist_pending_commit(scope, input_value)
     receipt_key = _base(subject) + "operations/" + digest(input_value["operationId"])
     receipt = tx.get(receipt_key)
     if receipt is not None:

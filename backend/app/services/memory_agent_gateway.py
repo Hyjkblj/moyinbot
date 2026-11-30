@@ -35,7 +35,12 @@ def execute_request(request):
         if action == "validate_memory_patch":
             response = operations.validate_patch(input_value, scope)
         elif action == "commit_memory_patch":
-            response = operations.commit_patch(input_value, scope)
+            try:
+                response = operations.commit_patch(input_value, scope)
+            except queries.MemoryAccessError as error:
+                if error.status in {"stale_reference", "forbidden"}:
+                    return rollback(error.status, issues=[{"code": error.code}])
+                return rollback(error.status, issues=[{"code": error.code}])
         else:
             response = queries.dispatch_query(action, input_value, scope)
             queries.issue_result_evidence(response, scope)

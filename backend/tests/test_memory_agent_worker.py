@@ -1,0 +1,65 @@
+import json
+
+import pytest
+
+from app.services import memory_agent_worker as worker
+
+
+@pytest.mark.asyncio
+async def test_runner_request_contains_scope_but_no_session_content():
+    job = {"operationId": "operation-1", "scope": {
+        "taskId": "job-1", "operationId": "operation-1", "taskKind": "extract", "purpose": "memory_extraction",
+        "subject": {"userId": "1", "accountGeneration": "generation-1"},
+        "authorizedSessionRefs": ["session-1"], "sourceWatermarks": {"session-1": 12},
+        "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
+    }}
+    raw = json.dumps(worker._request(job))
+    assert "session-1" in raw
+    assert "Session content" not in raw
+    assert "student transcript" not in raw
+
+
+@pytest.mark.asyncio
+async def test_serial_worker_finishes_only_on_matching_commit_receipt(monkeypatch):
+    calls = []
+    job = {"jobId": "job-1", "operationId": "operation-1", "leaseToken": "lease-1", "scope": {}}
+    async def runner(_job, **_kwargs):
+        return {"status": "committed", "operationId": "operation-1", "validationHash": "a" * 64}
+    monkeypatch.setattr(worker.settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(worker.settings, "assistant_chat_api_key", "test-key")
+    monkeypatch.setattr(worker.settings, "assistant_chat_model", "deepseek-flash")
+    monkeypatch.setattr(worker.memory_agent_jobs, "claim_next_memory_agent_job", lambda _worker: job)
+    monkeypatch.setattr(worker.memory_agent_jobs, "finish_memory_agent_job",
+                        lambda *args: calls.append(("finish", args)))
+    monkeypatch.setattr(worker.memory_agent_jobs, "fail_memory_agent_job", lambda *args: calls.append(("fail", args)))
+    assert await worker.run_one_memory_agent_job(runner=runner) is True
+    assert calls == [("finish", ("job-1", "lease-1", "committed", "a" * 64))]
+
+
+@pytest.mark.asyncio
+async def test_unknown_commit_handle_is_persisted_before_retry(monkeypatch):
+    calls = []
+    scope = {"taskId": "job-1", "operationId": "operation-1"}
+    job = {"jobId": "job-1", "operationId": "operation-1", "leaseToken": "lease-1", "scope": scope}
+    pending = {"input": {"operationId": "operation-1", "validatedPatchRef": "validated", "validationHash": "b" * 64},
+               "scope": scope}
+    async def runner(_job, **_kwargs):
+        return {"status": "retry", "operationId": "operation-1", "validationHash": "b" * 64,
+                "pendingCommit": pending}
+    monkeypatch.setattr(worker.settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(worker.settings, "assistant_chat_api_key", "test-key")
+    monkeypatch.setattr(worker.settings, "assistant_chat_model", "deepseek-flash")
+    monkeypatch.setattr(worker.memory_agent_jobs, "claim_next_memory_agent_job", lambda _worker: job)
+    monkeypatch.setattr(worker.memory_agent_jobs, "persist_pending_commit", lambda *args: calls.append(("persist", args)))
+    monkeypatch.setattr(worker.memory_agent_jobs, "fail_memory_agent_job", lambda *args: calls.append(("fail", args)))
+    await worker.run_one_memory_agent_job(runner=runner)
+    assert [call[0] for call in calls] == ["persist", "fail"]
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_model_never_claims_job(monkeypatch):
+    claimed = []
+    monkeypatch.setattr(worker.settings, "assistant_chat_enabled", False)
+    monkeypatch.setattr(worker.memory_agent_jobs, "claim_next_memory_agent_job", lambda worker_id: claimed.append(worker_id))
+    assert await worker.run_one_memory_agent_job() is False
+    assert claimed == []

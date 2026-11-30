@@ -150,9 +150,8 @@ def _read_records(path: Path):
 
 def _chat_path(session_ref: str) -> Path:
     configured = os.environ.get("MOYIN_MEMORY_CHAT_ROOT")
-    if not configured:
-        raise MemoryAccessError("unavailable", "chat_source_not_mounted")
-    root = Path(configured).resolve() / "chat"
+    root = (Path(configured).expanduser().resolve() if configured else
+            state_root().parent.parent.parent / "astrbot" / "data" / "memory-sessions") / "chat"
     if not root.is_dir() or root.is_symlink():
         raise MemoryAccessError("unavailable")
     # Host supplied session IDs name files; model input never supplies paths.
