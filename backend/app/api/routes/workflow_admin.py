@@ -1,4 +1,5 @@
 from typing import Literal
+import logging
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -63,12 +64,45 @@ from app.services.object_storage import (
 from app.services.security import get_current_super_admin, get_current_teacher
 
 router = APIRouter(dependencies=[Depends(get_current_teacher)])
+logger = logging.getLogger(__name__)
 router.include_router(personal_drive_router)
 
 
 class DeadlineRequest(BaseModel):
     deadlineAt: str
     reason: str = Field(min_length=1, max_length=500)
+
+
+class ConsistencyRecheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    submissionId: str = Field(min_length=1, max_length=100)
+    scopeFingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: Literal["recheck", "confirm"] = "recheck"
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/node-instances/{node_instance_id}/consistency-review", status_code=202)
+def recheck_consistency(node_instance_id: str, payload: ConsistencyRecheckRequest, teacher=Depends(get_current_teacher)):
+    from app.core.database import get_connection
+    from app.repositories.memory_consistency import review
+
+    try:
+        with get_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            capture = review(connection, node_instance_id, payload.submissionId, int(teacher["id"]),
+                             payload.scopeFingerprint, action=payload.action, reason=payload.reason)
+    except KeyError as exc:
+        raise HTTPException(404, "审核任务不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if capture:
+        from app.repositories.memory_flow_sessions import capture_review_transition
+        try:
+            capture_review_transition(*capture)
+        except Exception:
+            logger.warning("Memory consistency confirmed; Session capture deferred")
+    return {"status": "pending" if payload.action == "recheck" else "confirmed"}
 
 
 class ManualApprovalRequest(BaseModel):

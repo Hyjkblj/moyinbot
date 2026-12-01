@@ -48,6 +48,7 @@ BUSINESS_NODE_FIELDS = (
     "auditScriptType",
     "auditScriptName",
     "autoApprove",
+    "consistencyReview",
     "scanAuditEnabled",
     "scanAuditMode",
 )
@@ -132,6 +133,7 @@ def business_node_snapshot(node: dict[str, Any]) -> dict[str, Any]:
 
 def progress_node_snapshot(node: dict[str, Any]) -> dict[str, Any]:
     snapshot = business_node_snapshot(node)
+    snapshot.pop("consistencyReview", None)
     if node.get("kind") in {"form", "answer_sheet", "announcement"}:
         for field in FORM_PROGRESS_PRESERVING_FIELDS:
             snapshot.pop(field, None)

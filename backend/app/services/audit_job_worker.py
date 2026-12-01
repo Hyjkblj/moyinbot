@@ -96,6 +96,11 @@ async def _worker_loop(stop_event: asyncio.Event) -> None:
             if not await asyncio.to_thread(audit_job_execution_allowed, job.id):
                 await asyncio.to_thread(cancel_audit_job, job.id, "script_updated")
                 continue
+            from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
+            if job.script_id == CONSISTENCY_SCRIPT_ID:
+                from app.services.memory_consistency_runner import run
+                await run(job, cancelled)
+                continue
             descriptor = await asyncio.to_thread(
                 resolve_audit_script,
                 job.script_id,

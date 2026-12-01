@@ -17,6 +17,8 @@ FIELDS = {
 }
 # Branch labels still use the existing revision/publish path.
 REVISION_FIELDS = {**FIELDS, 'branch': TIMED_FIELDS}
+for _kind in ('form', 'file'):
+    REVISION_FIELDS[_kind] = (*REVISION_FIELDS[_kind], 'consistencyReview')
 AUDIT_FIELDS = ('auditScriptParams', 'auditModelCardId')
 
 

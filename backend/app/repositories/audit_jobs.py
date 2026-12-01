@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from app.core.database import get_connection
+from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
 from app.repositories.audit_policies import AuditPolicyConflictError, resolve_effective_audit_binding, resolve_effective_audit_policy
 from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.flow_runtime_state import advance_downstream, complete_flow_if_ready, version_config
@@ -75,13 +76,15 @@ def create_audit_job(
             job_id, submission_id, node_instance_id, flow_id, node_key, script_id,
             script_generation, script_content_hash, policy_generation, policy_hash,
             canonical_json(script_params), canonical_json(script_settings), step_index, canonical_json(snapshot or {}),
-            3 if step_index is None else 0, now, now, now,
+            3 if step_index is None or script_id == CONSISTENCY_SCRIPT_ID else 0, now, now, now,
         ),
     )
     return job_id
 
 
 def _uses_live_review_parameters(connection, job):
+    if job['script_id'] == CONSISTENCY_SCRIPT_ID:
+        return False
     row = connection.execute("SELECT config_snapshot FROM flow_versions WHERE id = ?", (job['flow_version_id'],)).fetchone()
     return bool(row and any(n['id'] == job['node_key'] and n.get('kind') in {'file', 'confirmation'}
                            for n in json.loads(row['config_snapshot'])['nodes']))
@@ -100,14 +103,20 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
         row = connection.execute(
             """
             SELECT j.id FROM audit_jobs j
-            JOIN audit_script_runtime_states r ON r.script_id = j.script_id
+            LEFT JOIN audit_script_runtime_states r ON r.script_id = j.script_id
             JOIN node_submissions s ON s.id = j.submission_id
             JOIN node_instances n ON n.id = j.node_instance_id
             JOIN flow_instances i ON i.id = n.flow_instance_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             LEFT JOIN audit_runs run ON run.submission_id = j.submission_id
-            WHERE j.status = 'pending' AND j.next_attempt_at <= ?
-              AND n.status = 'reviewing' AND n.attempt_no = s.attempt_no
+            WHERE j.status = 'pending' AND j.next_attempt_at <= :now
+              AND n.attempt_no = s.attempt_no
+              AND ((j.script_id = :consistency AND v.status = 'published'
+                    AND (n.status = 'reviewing' OR
+                         (n.status IN ('approved', 'rejected') AND
+                          (json_extract(j.snapshot_json, '$.policy.mode') = 'observe' OR
+                           json_extract(j.snapshot_json, '$.recheckingAmendment') = 1))))
+                OR (j.script_id != :consistency AND n.status = 'reviewing'
               AND ((j.step_index IS NULL AND (run.submission_id IS NULL OR
                     (run.status = 'active' AND json_extract(run.steps_json, '$[' || run.step_index || ']') = 'ai')))
                 OR (j.step_index IS NOT NULL AND run.status = 'active' AND run.step_index = j.step_index))
@@ -115,12 +124,15 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
               AND r.content_hash = j.script_content_hash
               AND (SELECT COUNT(*) FROM audit_jobs active
                    WHERE active.script_id = j.script_id AND active.status = 'running') < r.max_concurrency
+              AND NOT EXISTS (SELECT 1 FROM audit_jobs c WHERE c.submission_id=j.submission_id
+                  AND c.script_id=:consistency AND json_extract(c.snapshot_json, '$.policy.mode')='enforce'
+                  AND (c.status != 'succeeded' OR COALESCE(json_extract(c.result_json, '$.consistency.outcome'), '') != 'step_passed'))))
               AND (v.status != 'preview' OR EXISTS (SELECT 1 FROM flow_preview_sessions p
-                   WHERE p.flow_instance_id = i.id AND p.status = 'active' AND p.expires_at > ?))
+                   WHERE p.flow_instance_id = i.id AND p.status = 'active' AND p.expires_at > :now))
             ORDER BY j.step_index IS NULL, j.next_attempt_at, j.created_at, j.step_index
             LIMIT 1
             """,
-            (now, now),
+            {"now": now, "consistency": CONSISTENCY_SCRIPT_ID},
         ).fetchone()
         if row is None:
             return None
@@ -189,6 +201,7 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
                 "flowInstanceId": job["flow_instance_id"],
                 "nodeInstanceId": job["node_instance_id"], "nodeKey": job["node_key"],
                 "submissionId": job["submission_id"], "attemptNo": int(job["attempt_no"]),
+                "claimAttempt": int(job["attempt_count"]),
                 **({"stepModelCardId": model_id} if model_id else {}),
             },
         )
@@ -210,6 +223,14 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
             return
         if not _audit_write_allowed(connection, job) or not _generation_matches(connection, job):
             return
+        if result.get("passed") is True:
+            from app.repositories.memory_consistency import allow_finalization
+            if not allow_finalization(connection, job["submission_id"]):
+                connection.execute(
+                    "UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?, updated_at=? WHERE id=?",
+                    (now, now, job_id),
+                )
+                return
         connection.execute(
             """UPDATE audit_jobs SET status = 'succeeded', result_json = ?, error_message = NULL,
                finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'""",
@@ -300,6 +321,10 @@ def manual_approve_audit_job(
             raise AuditJobConflictError("该文件使用顺序审核，请在文件节点的人工审核入口处理")
         if row["submission_id"] != submission_id:
             raise AuditJobConflictError("学生提交已变化，请刷新后重新审核")
+        from app.repositories.memory_consistency import allow_finalization
+        if not allow_finalization(connection, submission_id):
+            connection.commit()
+            raise AuditJobConflictError("记忆一致性证据已变化，等待重新核对")
         if row["job_id"] is None:
             raise AuditJobConflictError("当前提交不需要人工审核")
         if row["node_status"] not in {"reviewing", "rejected", "audit_error"}:
@@ -401,6 +426,8 @@ def fail_audit_job(job_id: str, message: str, *, retry: bool = True) -> None:
             _record_execution(connection, 'audit_job', job_id,
                               {'attempt': job['attempt_count'], 'status': 'failed', 'error': message}, now_iso)
         attempt_count = int(job["attempt_count"])
+        if job["script_id"] == CONSISTENCY_SCRIPT_ID:
+            attempt_count -= json.loads(job["snapshot_json"]).get("retryFromAttempt", 0)
         if retry and attempt_count <= min(job["max_retries"], len(RETRY_DELAYS_SECONDS)):
             next_attempt = now + timedelta(seconds=RETRY_DELAYS_SECONDS[attempt_count - 1])
             connection.execute(
@@ -414,7 +441,7 @@ def fail_audit_job(job_id: str, message: str, *, retry: bool = True) -> None:
                finished_at = ?, updated_at = ? WHERE id = ?""",
             (message, now_iso, now_iso, job_id),
         )
-        if _is_current_attempt(job):
+        if _is_current_attempt(job) and not _consistency_job_is_non_mutating(job):
             connection.execute("UPDATE node_submissions SET status = 'audit_error' WHERE id = ?", (job["submission_id"],))
             connection.execute(
                 """UPDATE node_instances SET status = 'audit_error', approved_at = NULL
@@ -432,6 +459,17 @@ def cancel_audit_jobs_for_policy(flow_id: str, node_key: str, reason: str) -> li
 
 
 def cancel_audit_job(job_id: str, reason: str) -> list[str]:
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        changed = connection.execute(
+            """UPDATE audit_jobs SET status='cancelled', cancellation_reason=?, finished_at=?, updated_at=?
+               WHERE id=? AND script_id=? AND status IN ('pending','running')
+                 AND (json_extract(snapshot_json, '$.policy.mode')='observe'
+                      OR json_extract(snapshot_json, '$.recheckingAmendment')=1)""",
+            (reason, utc_now_iso(), utc_now_iso(), job_id, CONSISTENCY_SCRIPT_ID),
+        ).rowcount
+        if changed:
+            return [job_id]
     return _cancel_jobs("j.id = ?", (job_id,), reason)
 
 
@@ -440,7 +478,7 @@ def _cancel_jobs(condition: str, values: tuple[object, ...], reason: str) -> lis
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         rows = connection.execute(
-            f"""SELECT j.id, j.status, j.submission_id, j.node_instance_id,
+            f"""SELECT j.id, j.status, j.submission_id, j.node_instance_id, j.script_id, j.snapshot_json,
                        s.attempt_no AS submission_attempt, n.attempt_no AS node_attempt
                 FROM audit_jobs j
                 JOIN node_submissions s ON s.id = j.submission_id
@@ -458,6 +496,8 @@ def _cancel_jobs(condition: str, values: tuple[object, ...], reason: str) -> lis
                    finished_at = ?, updated_at = ? WHERE id = ?""",
                 (reason, now, now, row["id"]),
             )
+            if _consistency_job_is_non_mutating(row):
+                continue
             connection.execute("UPDATE audit_runs SET status = 'cancelled' WHERE submission_id = ? AND status = 'active'", (row["submission_id"],))
             connection.execute("UPDATE node_submissions SET status = 'cancelled' WHERE id = ? AND status IN ('reviewing', 'audit_error')", (row["submission_id"],))
             if int(row["submission_attempt"]) == int(row["node_attempt"]):
@@ -477,11 +517,11 @@ def recover_audit_jobs() -> None:
             """
             SELECT j.id FROM audit_jobs j
             LEFT JOIN audit_script_runtime_states r ON r.script_id = j.script_id
-            WHERE j.status IN ('pending', 'running')
+            WHERE j.status IN ('pending', 'running') AND j.script_id != ?
               AND (r.script_id IS NULL OR r.status != 'ready'
                    OR r.generation != j.script_generation
                    OR r.content_hash != j.script_content_hash)
-            """
+            """, (CONSISTENCY_SCRIPT_ID,)
         ).fetchall()
         pending = connection.execute("""SELECT j.*, i.flow_version_id FROM audit_jobs j
             JOIN node_instances n ON n.id = j.node_instance_id
@@ -548,9 +588,11 @@ def retry_audit_job(node_instance_id: str, student_id: int) -> str:
             JOIN audit_jobs j ON j.submission_id = s.id
             LEFT JOIN audit_runs r ON r.submission_id = s.id
             WHERE n.id = ? AND i.student_account_id = ?
-              AND (j.step_index IS NULL OR (r.status = 'active' AND r.step_index = j.step_index))
+              AND (j.step_index IS NULL OR (r.status = 'active' AND r.step_index = j.step_index)
+                   OR (j.script_id = ? AND json_extract(j.snapshot_json, '$.policy.mode') = 'enforce'))
+            ORDER BY (j.status = 'failed') DESC, (j.script_id = ?) DESC
             """,
-            (node_instance_id, student_id),
+            (node_instance_id, student_id, CONSISTENCY_SCRIPT_ID, CONSISTENCY_SCRIPT_ID),
         ).fetchone()
         if row is None:
             raise KeyError(node_instance_id)
@@ -563,6 +605,8 @@ def retry_audit_job(node_instance_id: str, student_id: int) -> str:
             binding = _resolve_job_binding(connection, {**dict(previous), 'flow_version_id': row['flow_version_id']})
         except (AuditPolicyConflictError, AuditScriptCatalogError, AuditScriptParameterError) as exc:
             raise AuditJobConflictError(str(exc)) from exc
+        if previous["script_id"] == CONSISTENCY_SCRIPT_ID:
+            binding["snapshot"]["retryFromAttempt"] = previous["attempt_count"]
         connection.execute(
             """UPDATE audit_jobs SET status = 'pending', attempt_count = CASE WHEN step_index IS NULL THEN 0 ELSE attempt_count END,
                next_attempt_at = ?, result_json = NULL, error_message = NULL,
@@ -603,6 +647,8 @@ def _current_job_context(connection, job_id: str):
 
 
 def _generation_matches(connection, job) -> bool:
+    if job["script_id"] == CONSISTENCY_SCRIPT_ID:
+        return _policy_matches(connection, job)
     state = connection.execute(
         "SELECT generation, content_hash, status FROM audit_script_runtime_states WHERE script_id = ?",
         (job["script_id"],),
@@ -616,6 +662,8 @@ def _generation_matches(connection, job) -> bool:
 
 
 def _policy_matches(connection, job):
+    if job["script_id"] == CONSISTENCY_SCRIPT_ID:
+        return isinstance(json.loads(job["snapshot_json"]).get("policy"), dict)
     if job['step_index'] is not None:
         try:
             _review_step(connection, job)
@@ -637,7 +685,18 @@ def _is_current_attempt(job) -> bool:
     return int(job["submission_attempt"]) == int(job["node_attempt"])
 
 
+def _consistency_job_is_non_mutating(job) -> bool:
+    if job["script_id"] != CONSISTENCY_SCRIPT_ID:
+        return False
+    snapshot = json.loads(job["snapshot_json"])
+    return snapshot["policy"]["mode"] == "observe" or snapshot.get("recheckingAmendment", False)
+
+
 def _audit_write_allowed(connection, job) -> bool:
+    if job["script_id"] == CONSISTENCY_SCRIPT_ID:
+        return (_is_current_attempt(job) and job["version_status"] == "published"
+                and (job["node_status"] in {"reviewing", "audit_error"} or
+                     _consistency_job_is_non_mutating(job) and job["node_status"] in {"approved", "rejected"}))
     if not _is_current_attempt(job) or job['node_status'] not in {'reviewing', 'audit_error'}:
         return False
     run = connection.execute('SELECT * FROM audit_runs WHERE submission_id = ?', (job['submission_id'],)).fetchone()
@@ -672,6 +731,10 @@ def _review_step(connection, job):
 
 
 def _resolve_job_binding(connection, job):
+    if job["script_id"] == CONSISTENCY_SCRIPT_ID:
+        return {"scriptGeneration": job["script_generation"], "scriptContentHash": job["script_content_hash"],
+                "policyGeneration": job["policy_generation"], "policyHash": job["policy_hash"],
+                "params": {}, "settings": {}, "snapshot": json.loads(job["snapshot_json"])}
     if job['step_index'] is None:
         return resolve_effective_audit_binding(connection, job['flow_id'], job['node_key'],
                                                job['script_id'], job['flow_version_id'])

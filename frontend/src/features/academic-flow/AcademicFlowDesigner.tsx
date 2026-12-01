@@ -3075,6 +3075,61 @@ function NodeInspector({
           </section>
         ) : null}
 
+        {node.kind === "form" || node.kind === "file" ? (
+          <section className="inspector-section">
+            <label>
+              <span>记忆一致性审核</span>
+              <select value={node.consistencyReview?.mode ?? ""} disabled={editingLocked}
+                onChange={(event) => {
+                  const mode = event.target.value;
+                  onUpdateNode(node.id, { consistencyReview: mode === "observe" || mode === "enforce"
+                    ? { ruleText: "", modelCardId: "", ...node.consistencyReview, mode } : undefined });
+                }}>
+                <option value="">关闭</option>
+                <option value="observe">观察</option>
+                <option value="enforce">启用审核</option>
+              </select>
+            </label>
+            {node.consistencyReview ? <>
+              <label>
+                <span>审核规则</span>
+                <textarea value={node.consistencyReview.ruleText} maxLength={3000}
+                  placeholder="核对本次材料中的实习单位与 {{公司名}} 一致"
+                  disabled={editingLocked}
+                  onChange={(event) => {
+                    if (node.consistencyReview) onUpdateNode(node.id, {
+                      consistencyReview: { ...node.consistencyReview, ruleText: event.target.value },
+                    });
+                  }} />
+              </label>
+              <NodeModelSelector value={node.consistencyReview.modelCardId || null}
+                disabled={editingLocked} onChange={(cardId) => {
+                  if (node.consistencyReview) onUpdateNode(node.id, {
+                    consistencyReview: { ...node.consistencyReview, modelCardId: cardId ?? "" },
+                  });
+                }} />
+              {node.kind === "file" ? (
+                <label>
+                  <span>审核单元格，每行按「工作表!单元格 字段名」填写</span>
+                  <textarea key={node.id} disabled={editingLocked}
+                    defaultValue={(node.consistencyReview.cells ?? []).map(
+                      (cell) => cell.sheet + "!" + cell.cell + " " + cell.label,
+                    ).join("\n")}
+                    onChange={(event) => {
+                      if (!node.consistencyReview) return;
+                      const cells = event.target.value.split("\n").filter((line) => line.trim()).map((line) => {
+                        const parts = /^(.*)!([A-Za-z]+[0-9]+)\s+(\S.*)$/.exec(line.trim());
+                        return parts ? { sheet: parts[1], cell: parts[2], label: parts[3] }
+                          : { sheet: "", cell: "", label: line };
+                      });
+                      onUpdateNode(node.id, { consistencyReview: { ...node.consistencyReview, cells } });
+                    }} />
+                </label>
+              ) : null}
+            </> : null}
+          </section>
+        ) : null}
+
         {node.kind === "answer_sheet" && node.answerSheet && answerSheetKey ? (
           <AnswerSheetEditor
             answerDisabled={hasPublishedAnswerKeyPolicy

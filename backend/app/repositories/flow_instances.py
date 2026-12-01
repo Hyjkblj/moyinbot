@@ -25,6 +25,7 @@ from app.domain.workflow_runtime import (
     validate_submission,
 )
 from app.repositories.audit_jobs import create_audit_job
+from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID, compile_consistency
 from app.domain.file_review_steps import structured_steps, step_kind
 from app.repositories.manual_review_state import review_evidence
 from app.repositories.branch_state import sync_branch_states
@@ -302,6 +303,8 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                 WHERE submission_id = ? AND status = 'rejected'
                 AND COALESCE(json_extract(steps_json, '$[' || step_index || '].kind'), json_extract(steps_json, '$[' || step_index || ']')) = 'manual'""",
                 (row["submission_id"],)).fetchone() if status in {"rejected", "expired"} else None
+            from app.repositories.memory_consistency import audit_view
+            consistency_audit = audit_view(connection, row["submission_id"], status) if row["submission_id"] else None
             nodes.append(
                 {
                     "id": row["id"],
@@ -332,7 +335,7 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                     "submittedAt": row["submitted_at"],
                     "approvedAt": row["approved_at"],
                     "manualReview": None,
-                    "audit": (_file_step_audit(connection, row, status) if structured_steps(config_node) else
+                    "audit": consistency_audit or (_file_step_audit(connection, row, status) if structured_steps(config_node) else
                         None if manual_file_rejection or current_review_stage == "manual" else _audit_summary(row, status, config_node)),
                     "grade": (
                         student_grade_view(
@@ -359,6 +362,7 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                             "_configMeta",
                             ANSWER_KEY,
                             "auditScriptParams",
+                            "consistencyReview",
                             "auditModelCardId",
                             "fileReviewConfigHistory",
                             "auditScriptVersion",
@@ -707,6 +711,7 @@ def submit_node(
                     "branchLabel": next(option["label"] for option in node["branches"] if option["id"] == branch_id),
                 }
             attempt_no = int(row["attempt_no"]) + 1
+            consistency = compile_consistency(node) if not preview else None
             if node.get("kind") == "answer_sheet":
                 submission_status = "approved"
             elif approved_resubmission:
@@ -717,6 +722,14 @@ def submit_node(
                 submission_status = "approved"
             else:
                 submission_status = "approved" if node.get("autoApprove", True) else "reviewing"
+            if consistency and consistency["mode"] == "enforce":
+                submission_status = "reviewing"
+                if approved_resubmission:
+                    from app.domain.workflow_revision import reachable_successors
+                    from app.repositories.manual_review_state import invalidate_nodes
+
+                    successors = reachable_successors(config, {row["node_key"]}) - {row["node_key"]}
+                    invalidate_nodes(connection, row["flow_instance_id"], config, successors, now)
             submission_id = str(uuid.uuid4())
             connection.execute(
                 """
@@ -769,6 +782,11 @@ def submit_node(
                     script_settings=dict(audit_binding["settings"]),
                     now=now,
                 )
+            if consistency:
+                from app.repositories.memory_consistency import enqueue
+                enqueue(connection, node=node, submission_id=submission_id, node_instance_id=node_instance_id,
+                        flow_id=str(row["flow_id"]), node_key=str(row["node_key"]), now=now, policy=consistency,
+                        has_review=bool(audit_binding or node.get("fileReviewSteps")))
             connection.execute(
                 "DELETE FROM node_drafts WHERE node_instance_id = ?",
                 (node_instance_id,),
@@ -837,8 +855,9 @@ def _audit_history(connection, node_row, config_node: dict[str, Any]) -> list[di
             "reviewedAt": record["finished_at"],
         })
     tasks = connection.execute("""SELECT t.*, s.attempt_no FROM audit_jobs t
-        JOIN node_submissions s ON s.id = t.submission_id WHERE s.node_instance_id = ? AND t.step_index IS NOT NULL AND t.status = 'succeeded'
-        ORDER BY s.attempt_no DESC, t.step_index""", (node_row["id"],)).fetchall()
+        JOIN node_submissions s ON s.id = t.submission_id WHERE s.node_instance_id = ? AND t.step_index IS NOT NULL
+            AND t.status = 'succeeded' AND t.script_id != ?
+        ORDER BY s.attempt_no DESC, t.step_index""", (node_row["id"], CONSISTENCY_SCRIPT_ID)).fetchall()
     for task in tasks:
         result = _json_object(task["result_json"])
         snapshot = _json_object(task["snapshot_json"])
@@ -1177,10 +1196,13 @@ def get_teacher_submission_detail(
         ).fetchall() if row["submission_id"] else []
         scans = effective_files(connection, scans)
         submission = effective_submission(connection, _json_object(row["submission_payload"]), row["submission_id"])
+        from app.repositories.memory_consistency import teacher_view
+        consistency = teacher_view(connection, row["submission_id"]) if row["submission_id"] else None
     return {
         "nodeInstanceId": row["id"],
         "submissionId": row["submission_id"],
         "submission": submission,
+        "consistencyReview": consistency,
         "attemptNo": int(row["attempt_no"]),
         "nodeTitle": node.get("title") or row["node_key"],
         "student": {"studentNo": row["student_no"], "name": row["student_name"]},

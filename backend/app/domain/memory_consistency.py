@@ -1,0 +1,62 @@
+"""Published configuration for OA memory consistency checks."""
+
+import re
+
+SCRIPT_ID = "memory-consistency"
+OBSERVE_STEP = 2_147_483_647
+_VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
+_LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
+
+
+def compile_consistency(node: dict) -> dict | None:
+    rule = node.get("consistencyReview")
+    if rule is None:
+        return None
+    if (not isinstance(rule, dict) or set(rule) - {"mode", "ruleText", "modelCardId", "cells"}
+            or rule.get("mode") not in ("observe", "enforce")
+            or node.get("kind") not in {"form", "file"}):
+        raise ValueError("记忆一致性审核配置无效")
+    text = rule.get("ruleText")
+    card = rule.get("modelCardId")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
+        raise ValueError("请输入 1 至 3000 字的记忆一致性审核规则")
+    if not isinstance(card, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", card):
+        raise ValueError("请选择兼容的审核模型卡")
+    variables = [
+        {"ref": f"v{index}", "expression": match[1].strip(), "rule": text}
+        for index, match in enumerate(_VARIABLE.finditer(text), 1)
+    ]
+    remainder = _VARIABLE.sub("", text)
+    if (not 1 <= len(variables) <= 8 or "{{" in remainder or "}}" in remainder
+            or any(not _LABEL.fullmatch(item["expression"]) or "(" in item["expression"]
+                   or ")" in item["expression"] for item in variables)):
+        raise ValueError("请使用 1 至 8 个有效的 {{变量}} 引用")
+    cells = rule.get("cells", [])
+    if node["kind"] == "file":
+        template = node.get("templateAsset")
+        if (
+            not isinstance(template, dict) or not str(template.get("originalName", "")).lower().endswith(".xlsx")
+            or not isinstance(cells, list) or not 1 <= len(cells) <= 20
+        ):
+            raise ValueError("文件一致性审核需要固定 XLSX 模板及校验单元格")
+        normalized = []
+        for cell in cells:
+            if (
+                not isinstance(cell, dict) or set(cell) != {"sheet", "cell", "label"}
+                or not isinstance(cell["sheet"], str) or not 1 <= len(cell["sheet"].strip()) <= 31
+                or not isinstance(cell["cell"], str) or not re.fullmatch(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}", cell["cell"])
+                or not isinstance(cell["label"], str) or not 1 <= len(cell["label"].strip()) <= 160
+            ):
+                raise ValueError("请填写有效的工作表、单元格和字段名称")
+            from openpyxl.utils.cell import coordinate_to_tuple
+            row, column = coordinate_to_tuple(cell["cell"])
+            if row > 1_048_576 or column > 16_384:
+                raise ValueError("Excel 单元格超出范围")
+            normalized.append({**cell, "cell": cell["cell"].upper()})
+        cells = normalized
+        if len({(item["sheet"].casefold(), item["cell"]) for item in cells}) != len(cells):
+            raise ValueError("Excel 单元格已重复登记")
+    elif cells:
+        raise ValueError("表单规则使用已发布的表单字段")
+    return {"schemaVersion": 1, "mode": rule["mode"], "modelCardId": card,
+            "variables": variables, "cells": cells}

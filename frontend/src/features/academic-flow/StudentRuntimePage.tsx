@@ -850,7 +850,9 @@ function RuntimeNodeDialog({
         {runtime.progressResetReason != null ? <p className="runtime-state-hint">教师已撤销通过，需要重新完成。{runtime.progressResetReason ? `原因：${runtime.progressResetReason}` : ""}</p> : null}
         {runtime.requiresResubmission && runtime.progressResetReason == null && runtime.status !== "approved" ? <p className="runtime-state-hint">前置材料已变更，本节点需要重新完成，原提交记录仍保留。</p> : null}
         <div data-assistant-review tabIndex={-1}>
-        {runtime.audit && !replacingAuditMaterial && !awaitingReview && !(["file", "confirmation"].includes(node.kind) && runtime.reviewTimeline?.length && runtime.status !== "audit_error") ? <AuditResult audit={runtime.audit} /> : null}
+        {runtime.audit && !replacingAuditMaterial && (runtime.audit.consistencyOutcome
+          || (!awaitingReview && !(["file", "confirmation"].includes(node.kind) && runtime.reviewTimeline?.length && runtime.status !== "audit_error")))
+          ? <AuditResult audit={runtime.audit} /> : null}
         {(node.kind === "file" || (node.kind === "confirmation" && Boolean(node.fileReviewSteps?.length))) && !awaitingReview ? <ReviewProgress runtime={runtime} onPreviewReview={onPreviewReview} /> : null}
         {["file", "confirmation"].includes(node.kind) && runtime.status === "approved" ? <CompletedReviewFeedback runtime={runtime} /> : null}
         {["file", "confirmation"].includes(node.kind) && !runtime.reviewTimeline?.length ? <ManualFeedbackList feedback={(runtime.feedback ?? []).filter((item) => !item.historical)} student /> : null}
@@ -1425,7 +1427,7 @@ function AuditMarkdown({ value }: { value: string }) {
 
 function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"]> }) {
   const reason = audit.reason?.trim() ?? "";
-  const visibleReason = audit.status === "reviewing"
+  const visibleReason = audit.status === "reviewing" && audit.consistencyOutcome !== "needs_review"
     ? ""
     : reason || (
       audit.status === "rejected"
@@ -1436,7 +1438,8 @@ function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"
   return (
     <section className={`runtime-audit-result ${audit.status}`}>
       <strong>
-        {audit.status === "reviewing" ? `自动审核中（第 ${audit.attemptCount || 1} 次执行）` : "审核结果"}
+        {audit.consistencyOutcome === "needs_review" ? "待核对"
+          : audit.status === "reviewing" ? `自动审核中（第 ${audit.attemptCount || 1} 次执行）` : "审核结果"}
       </strong>
       {visibleReason ? <AuditMarkdown value={visibleReason} /> : null}
     </section>

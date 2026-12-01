@@ -200,6 +200,12 @@ export type FileReviewConfigHistory = Record<string, {
 }>;
 
 export type AcademicFlowNode = {
+  consistencyReview?: {
+    mode: "observe" | "enforce";
+    ruleText: string;
+    modelCardId: string;
+    cells?: { sheet: string; cell: string; label: string }[];
+  };
   fileReviewConfigHistory?: FileReviewConfigHistory;
   fileReviewSteps?: Array<"ai" | "manual" | FileReviewStep>;
   branches?: Array<{ id: string; label: string }>;

@@ -3,6 +3,8 @@ import hashlib
 import json
 import uuid
 
+from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
+
 from app.domain.node_assets import asset_entries
 
 from app.domain.workflow_runtime import node_by_key
@@ -129,7 +131,8 @@ def file_review_detail(connection, row, config, node, status):
     prior_ai = []
     if submission_id:
         for task in connection.execute('''SELECT step_index, snapshot_json, result_json FROM audit_jobs
-            WHERE submission_id = ? AND step_index IS NOT NULL AND status = 'succeeded' ORDER BY step_index''', (submission_id,)):
+            WHERE submission_id = ? AND step_index IS NOT NULL AND status = 'succeeded'
+              AND script_id != ? ORDER BY step_index''', (submission_id, CONSISTENCY_SCRIPT_ID)):
             result = json.loads(task['result_json'])
             snapshot = json.loads(task['snapshot_json'])
             prior_ai.append({'step': task['step_index'] + 1, 'scriptName': snapshot.get('scriptName', 'AI 审核'),
@@ -159,6 +162,11 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
     amending = can_amend_review(connection, submission_id, status)
     if fingerprint != evidence_hash or (not amending and (status != 'reviewing' or review_stage(connection, submission_id) != 'manual')):
         raise ManualReviewConflict('本次材料或审核状态已变化，请刷新后重试')
+    if passed:
+        from app.repositories.memory_consistency import allow_finalization
+        if not allow_finalization(connection, submission_id, amending=amending):
+            connection.commit()
+            raise ManualReviewConflict('记忆一致性证据已变化，等待重新核对')
     publish_feedback(connection, row['id'], teacher_id, fingerprint, revision, remark)
     now = utc_now_iso()
     review_id = str(uuid.uuid4())
