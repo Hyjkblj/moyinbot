@@ -151,7 +151,12 @@ def bridge_environment(tmp_path, monkeypatch):
         conn.execute("INSERT INTO flow_versions (id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at) VALUES ('version','flow',1,'{}','config','1',?)", (created,))
         for number, name in [(1, "Alice"), (2, "Bob")]:
             conn.execute("INSERT INTO flow_roster_entries (flow_id,student_no,name,created_at,updated_at,updated_by) VALUES ('flow',?,?,?,?,'1')", (str(number), name, created, created))
-            conn.execute("INSERT INTO flow_instances (id,flow_version_id,student_account_id,started_at,last_active_at) VALUES (?,'version',?,?,?)", ("instance-" + str(number), number, created, created))
+            conn.execute(
+                """INSERT INTO flow_instances
+                   (id,flow_version_id,student_account_id,status,started_at,completed_at,last_active_at)
+                   VALUES (?,'version',?,'completed',?,?,?)""",
+                ("instance-" + str(number), number, created, created, created),
+            )
     sessions = []
     for number in [1, 2]:
         with closing(get_connection()) as conn:
@@ -162,6 +167,9 @@ def bridge_environment(tmp_path, monkeypatch):
         event = memory_flow_sessions._append_flow_event(path, meta, flow, event_type="flow.entered", key="event-1", actor="student", occurred_at=created, source={"entityType": "flow_instance"}, payload={"text": content})
         event["recordedAt"] = "2026-11-29T22:00:00.000Z"
         path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
+        memory_flow_sessions._record_flow_completion(
+            path, meta, flow, {"status": "completed", "completed_at": created},
+        )
         scope = {"taskId": "task-" + str(number), "operationId": "operation-" + str(number), "taskKind": "extract", "purpose": "memory_extraction", "subject": subject, "authorizedSessionRefs": [sid], "sourceWatermarks": {sid: 1}, "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608}}
         sessions.append(SimpleNamespace(scope=scope, subject=identity, sid=sid, path=path, meta=meta, event=event, content=content))
     owner = IsolatedOwner(extension_state.state_root(), os.environ.copy())

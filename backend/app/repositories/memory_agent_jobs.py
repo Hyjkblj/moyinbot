@@ -7,15 +7,17 @@ import logging
 import os
 import re
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.database import get_connection
 from app.core.extension_state import command, current_state, state_root
 from app.repositories import memory_agent_queries as queries
 
 logger = logging.getLogger(__name__)
-IDLE_SECONDS = 30 * 60
+CHAT_IDLE_SECONDS = 30 * 60
 MAX_SESSIONS_PER_JOB = 64
 MAX_QUEUED_GLOBAL = 500
 MAX_QUEUED_PER_SUBJECT = 8
@@ -60,9 +62,42 @@ def _session_root_candidates():
     return roots
 
 
-def _session_candidates(started_after: str):
+def _completed_flow_events(connection, meta: dict, events: list[dict]) -> list[dict]:
+    flow = meta.get("flow")
+    if not isinstance(flow, dict) or not any(event.get("eventType") == "flow.completed" for event in events):
+        return []
+    instance_id = flow.get("flowInstanceId")
+    if not isinstance(instance_id, str) or not _REF.fullmatch(instance_id):
+        return []
+    instance = connection.execute(
+        "SELECT completed_at FROM flow_instances WHERE id=? AND status='completed'", (instance_id,),
+    ).fetchone()
+    if instance is None or not instance["completed_at"]:
+        return []
+    completion_key = f"flow-completed:{instance_id}:{instance['completed_at']}"
+    through = next((
+        index for index, event in enumerate(events, 1)
+        if event.get("eventType") == "flow.completed" and event.get("idempotencyKey") == completion_key
+        and queries._eligible(event)
+    ), 0)
+    if not through:
+        return []
+    # A retry can archive a submission or review after its completion marker.
+    # Include those records when they arrive, while a later draft alone leaves the watermark intact.
+    for index in range(through, len(events)):
+        event = events[index]
+        if (event.get("eventType") in {"flow.node_submitted", "flow.node_approved", "attachment.registered"}
+                and isinstance(event.get("sourceRef"), dict)
+                and event["sourceRef"].get("submissionId") and queries._eligible(event)):
+            through = index + 1
+    return events[:through]
+
+
+def _session_candidates(started_after: str, connection):
     candidates = []
     scanned = 0
+    started_at = datetime.fromisoformat(started_after.replace("Z", "+00:00"))
+    chat_idle_before = datetime.now(UTC) - timedelta(seconds=CHAT_IDLE_SECONDS)
     for session_type, root in _session_root_candidates():
         if not root.is_dir() or root.is_symlink():
             continue
@@ -90,14 +125,18 @@ def _session_candidates(started_after: str):
                         continue
                     created_at = meta.get("createdAt")
                     if (not isinstance(created_at, str)
-                            or datetime.fromisoformat(created_at.replace("Z", "+00:00")) < datetime.fromisoformat(started_after.replace("Z", "+00:00"))):
+                            or datetime.fromisoformat(created_at.replace("Z", "+00:00")) < started_at):
                         continue
-                    last_recorded = events[-1].get("recordedAt")
-                    if not isinstance(last_recorded, str) or datetime.fromisoformat(last_recorded.replace("Z", "+00:00")) > datetime.now(UTC) - timedelta(seconds=IDLE_SECONDS):
-                        continue
-                    if not any(queries._eligible(event) for event in events):
-                        continue
-                    if session_type == "astrbot_chat":
+                    if session_type == "moyin_flow_task":
+                        events = _completed_flow_events(connection, meta, events)
+                        if not events:
+                            continue
+                    else:
+                        last_recorded = events[-1].get("recordedAt")
+                        if (not isinstance(last_recorded, str)
+                                or datetime.fromisoformat(last_recorded.replace("Z", "+00:00")) > chat_idle_before
+                                or not any(queries._eligible(event) for event in events)):
+                            continue
                         chat = meta.get("chat")
                         if (not isinstance(chat, dict)
                                 or not isinstance(identity_hash, str) or path.parent.name != identity_hash):
@@ -152,7 +191,7 @@ def _job_fingerprint(scope, primary):
 
 @command
 def discover_memory_agent_jobs(limit: int = 50) -> dict:
-    """Queue quiet, currently authorized Sessions without copying their contents."""
+    """Queue authorized completed flows and quiet chats using their Session references."""
     if not settings.assistant_chat_enabled or not settings.assistant_chat_api_key.strip() or not settings.assistant_chat_model.strip():
         return {"queued": 0, "disabled": True}
     tx = current_state()
@@ -163,11 +202,12 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
         started_after = _now()
         tx.put("control/memoryAgentStartAt", started_after)
         return {"queued": 0, "disabled": False, "initialized": True}
-    candidates = _session_candidates(started_after)
     active_jobs = [(key, job) for key, job in tx.scan("subjects/")
                    if "/memoryAgent/jobs/" in key and job.get("status") in {"queued", "leased"}]
     if len(active_jobs) >= MAX_QUEUED_GLOBAL:
         return {"queued": 0, "disabled": False, "capacity": True}
+    with closing(get_connection()) as connection:
+        candidates = _session_candidates(started_after, connection)
     for primary, sources, binding in _source_groups(candidates):
         if queued_total >= maximum:
             break
@@ -201,8 +241,13 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
                                        {**primary, "sourceVersion": primary_snapshot["sourceVersion"]})
         cursor_key = f"subjects/{subject_key}/memoryAgent/sessionCursors/{hashlib.sha256(primary['sessionRef'].encode()).hexdigest()}"
         cursor = tx.get(cursor_key)
-        if isinstance(cursor, dict) and cursor.get("sourceFingerprint") == fingerprint:
-            continue
+        if isinstance(cursor, dict):
+            if cursor.get("sourceFingerprint") == fingerprint:
+                continue
+            if primary["sessionType"] == "moyin_flow_task" and isinstance(cursor.get("jobId"), str):
+                previous = tx.get(_job_key(subject_key, cursor["jobId"]))
+                if isinstance(previous, dict) and previous.get("sourceVersion") == primary_snapshot["sourceVersion"]:
+                    continue
         job_id = uuid.uuid4().hex
         scope["taskId"] = job_id
         scope["operationId"] = uuid.uuid4().hex

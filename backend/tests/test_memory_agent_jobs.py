@@ -1,8 +1,12 @@
 import copy
 import hashlib
 import json
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 
+from app.core.database import get_connection
 from app.repositories import memory_agent_jobs as jobs
+from app.repositories import memory_flow_sessions
 from app.repositories.memory_agent_queries import dispatch_query
 
 pytest_plugins = ("test_memory_agent_gateway",)
@@ -19,20 +23,33 @@ def _record_flow_time(session, recorded_at):
     session["path"].write_text("\n".join(json.dumps(row) for row in records) + "\n", encoding="utf-8")
 
 
-def test_idle_flow_session_creates_one_durable_scoped_job(query_state, monkeypatch):
+def _archive_completion(session, completed_at):
+    memory_flow_sessions._record_flow_completion(
+        session["path"], session["meta"], session["flow"],
+        {"status": "completed", "completed_at": completed_at},
+    )
+
+
+def _complete_flow(session, *, archive=True):
+    completed_at = datetime.now(UTC).isoformat()
+    with closing(get_connection()) as connection, connection:
+        connection.execute(
+            "UPDATE flow_instances SET status='completed', completed_at=? WHERE id=?",
+            (completed_at, session["flow"]["flowInstanceId"]),
+        )
+    if archive:
+        _archive_completion(session, completed_at)
+    return completed_at
+
+
+def test_completed_flow_session_creates_one_durable_scoped_job_immediately(query_state, monkeypatch):
     tx, (first, second) = query_state
     _seed_discovery_boundary(tx)
     monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
     monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
     monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
-    monkeypatch.setattr(jobs, "_now", lambda: "2026-11-30T00:00:00+00:00")
-    def age(path):
-        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        for row in records[1:]:
-                row["recordedAt"] = "2026-11-29T22:00:00.000Z"
-        path.write_text("\n".join(json.dumps(row) for row in records) + "\n", encoding="utf-8")
-    age(first["path"])
-    age(second["path"])
+    _complete_flow(first)
+    _complete_flow(second)
     queued = jobs.discover_memory_agent_jobs()
     assert queued["queued"] == 2
     rows = [row for _, row in tx.scan("subjects/" + first["subject"] + "/memoryAgent/jobs/")]
@@ -46,32 +63,67 @@ def test_idle_flow_session_creates_one_durable_scoped_job(query_state, monkeypat
 
 
 def test_missing_chat_directory_does_not_block_flow_jobs(query_state, monkeypatch):
-    tx, (first, second) = query_state
+    tx, (first, _) = query_state
     _seed_discovery_boundary(tx)
     monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
     monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
     monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
     monkeypatch.setenv("MOYIN_MEMORY_CHAT_ROOT", str(first["path"].parent / "missing-chat-root"))
-    _record_flow_time(first, "2026-11-29T22:00:00.000Z")
-    _record_flow_time(second, "2099-01-01T00:00:00.000Z")
+    _complete_flow(first)
     discovered = jobs.discover_memory_agent_jobs()
     assert discovered["queued"] == 1
     rows = tx.scan("subjects/" + first["subject"] + "/memoryAgent/jobs/")
     assert len(rows) == 1 and rows[0][1]["scope"].get("bindingRef") is None
 
 
-def test_non_idle_session_is_not_enqueued(query_state, monkeypatch):
+def test_unfinished_flow_session_is_not_enqueued_after_idle(query_state, monkeypatch):
     tx, (first, second) = query_state
     _seed_discovery_boundary(tx)
     monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
     monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
     monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
-    monkeypatch.setattr(jobs, "_now", lambda: "2026-11-30T00:00:00+00:00")
-    _record_flow_time(first, "2099-01-01T00:00:00+00:00")
-    _record_flow_time(second, "2099-01-01T00:00:00+00:00")
+    idle_since = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    _record_flow_time(first, idle_since)
+    _record_flow_time(second, idle_since)
     response = jobs.discover_memory_agent_jobs()
     assert response["queued"] == 0
     assert tx.scan("subjects/" + first["subject"] + "/memoryAgent/jobs/") == []
+
+
+def test_completed_flow_retries_follow_the_same_session_at_the_new_completion(query_state, monkeypatch):
+    tx, (first, _) = query_state
+    _seed_discovery_boundary(tx)
+    monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
+    monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
+    _complete_flow(first)
+    assert jobs.discover_memory_agent_jobs()["queued"] == 1
+    original = jobs.claim_next_memory_agent_job("worker-test")
+    original_watermark = original["scope"]["sourceWatermarks"][first["sid"]]
+    memory_flow_sessions._append_flow_event(
+        first["path"], first["meta"], first["flow"], event_type="flow.node_draft_saved",
+        key="amended-draft", actor="student", occurred_at=datetime.now(UTC).isoformat(),
+        source={"entityType": "node_draft", "nodeKey": "form", "nodeInstanceId": "node-1"},
+        payload={"snapshot": {"topic": "新主题"}},
+    )
+    jobs.finish_memory_agent_job(original["jobId"], original["leaseToken"], "no_change")
+    assert jobs.discover_memory_agent_jobs()["queued"] == 0
+
+    completed_at = _complete_flow(first, archive=False)
+    assert jobs.discover_memory_agent_jobs()["queued"] == 0
+    memory_flow_sessions._append_flow_event(
+        first["path"], first["meta"], first["flow"], event_type="flow.node_submitted",
+        key="amended-submission", actor="student", occurred_at=completed_at,
+        source={"entityType": "node_submission", "nodeKey": "form", "nodeInstanceId": "node-1",
+                "submissionId": "submission-2", "attemptNo": 2},
+        payload={"payloadSnapshot": {"topic": "新主题"}},
+    )
+    _archive_completion(first, completed_at)
+    assert jobs.discover_memory_agent_jobs()["queued"] == 1
+    updated = jobs.claim_next_memory_agent_job("worker-test")
+    assert updated["sourceSessionRef"] == original["sourceSessionRef"] == first["sid"]
+    assert updated["scope"]["sourceWatermarks"][first["sid"]] == original_watermark + 3
+    assert jobs.discover_memory_agent_jobs()["queued"] == 0
 
 
 def test_chat_jobs_are_pinned_to_current_binding_and_directory(query_state, tmp_path, monkeypatch):
@@ -83,8 +135,6 @@ def test_chat_jobs_are_pinned_to_current_binding_and_directory(query_state, tmp_
     root = tmp_path / "astrbot-data" / "memory-sessions"
     monkeypatch.setenv("MOYIN_MEMORY_CHAT_ROOT", str(root))
     monkeypatch.setattr(jobs, "_now", lambda: "2026-11-30T00:00:00+00:00")
-    _record_flow_time(first, "2099-01-01T00:00:00+00:00")
-    _record_flow_time(second, "2099-01-01T00:00:00+00:00")
     sid = hashlib.sha256(b"chat-session").hexdigest()
     peer = "adapter-id:FriendMessage:wecom_ai_bot_wecomai_peer"
     chat = {"bindingId": "binding", "bindingGeneration": "generation", "platformId": "adapter-id",
@@ -109,13 +159,16 @@ def test_chat_jobs_are_pinned_to_current_binding_and_directory(query_state, tmp_
              "quality": {"sourceConfirmed": True, "time": "source"},
              "sourceRef": {"system": "astrbot", **{field: chat[field] for field in
                  ("bindingId", "bindingGeneration", "platformId", "messageType", "peerKey")}, "messageId": "message-1"}}
-    event["recordedAt"] = "2026-11-29T22:00:00+00:00"
+    event["recordedAt"] = datetime.now(UTC).isoformat()
     path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
     tx.put("bindings/" + chat["bindingId"], {
         "subjectKey": first["subject"], "status": "active", "generation": chat["bindingGeneration"],
         "platform": "wecom_ai_bot", "externalUserId": "peer", "channelId": "corp",
         "boundAt": "2026-11-29T00:00:00Z",
     })
+    assert jobs.discover_memory_agent_jobs()["queued"] == 0
+    event["recordedAt"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
     result = jobs.discover_memory_agent_jobs()
     assert result["queued"] == 1
     queued = tx.scan("subjects/" + first["subject"] + "/memoryAgent/jobs/")
@@ -260,12 +313,13 @@ def test_first_discovery_persists_rollout_boundary_without_importing_old_session
     monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
     monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
     monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
-    monkeypatch.setattr(jobs, "_now", lambda: "2026-11-30T00:00:00+00:00")
-    _record_flow_time(first, "2026-11-29T22:00:00+00:00")
-    _record_flow_time(second, "2026-11-29T22:00:00+00:00")
+    _complete_flow(first)
+    _complete_flow(second)
+    cutoff = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    monkeypatch.setattr(jobs, "_now", lambda: cutoff)
     result = jobs.discover_memory_agent_jobs()
     assert result == {"queued": 0, "disabled": False, "initialized": True}
-    assert tx.get("control/memoryAgentStartAt") == "2026-11-30T00:00:00+00:00"
+    assert tx.get("control/memoryAgentStartAt") == cutoff
     assert tx.scan("subjects/") == []
     assert jobs.discover_memory_agent_jobs()["queued"] == 0
     assert tx.scan("subjects/") == []
