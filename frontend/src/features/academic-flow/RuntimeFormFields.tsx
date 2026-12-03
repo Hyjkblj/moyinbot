@@ -5,22 +5,28 @@ import {
 } from "./formFields";
 
 export function RuntimeFormFields({
+  disabled = false,
   errors,
   fields,
   onBlur,
   onUpdate,
   payload,
+  memoryFill = [],
 }: {
+  disabled?: boolean;
   errors: Record<string, string>;
   fields: FormFieldConfig[];
   onBlur: (fieldId: string) => void;
   onUpdate: (answerKey: string, value: unknown, fieldId: string) => void;
   payload: Record<string, unknown>;
+  memoryFill?: { fieldId: string; status: "active" | "proposed"; sourceDescription: string }[];
 }) {
+  const memoryFillByField = new Map(memoryFill.map((item) => [item.fieldId, item]));
   return (
     <div className="runtime-form-fields">
       {normalizeFormFields(fields).map((field) => {
         const error = errors[field.id];
+        const memory = memoryFillByField.get(field.id);
         const errorId = `runtime-field-error-${field.id}`;
         const rawValue = payload[field.answerKey];
         const answer = asRecord(rawValue);
@@ -42,10 +48,19 @@ export function RuntimeFormFields({
           >
             <div className="runtime-form-field-label">
               <strong>{field.label}</strong>
+              {memory ? (
+                <span className={`runtime-memory-fill-tag ${memory.status}`}>记忆填写</span>
+              ) : null}
             </div>
+            {memory ? (
+              <small className="runtime-memory-fill-source">
+                {memory.status === "proposed" ? "待核实 · " : ""}{memory.sourceDescription}
+              </small>
+            ) : null}
 
             {field.type === "text" ? (
               <input
+                disabled={disabled}
                 aria-describedby={error ? errorId : undefined}
                 value={typeof rawValue === "string" ? rawValue : ""}
                 onBlur={() => onBlur(field.id)}
@@ -56,6 +71,7 @@ export function RuntimeFormFields({
             {field.type === "textarea" ? (
               <>
                 <textarea
+                  disabled={disabled}
                   aria-describedby={error ? errorId : undefined}
                   value={typeof rawValue === "string" ? rawValue : ""}
                   onBlur={() => onBlur(field.id)}
@@ -72,6 +88,7 @@ export function RuntimeFormFields({
             {field.type === "radio" ? (
               <div className="runtime-form-field-select">
                 <select
+                  disabled={disabled}
                   aria-describedby={error ? errorId : undefined}
                   aria-label={field.label}
                   value={selectedRadio ?? ""}
@@ -97,6 +114,7 @@ export function RuntimeFormFields({
                 {(field.options ?? []).map((option) => (
                   <label key={option.id}>
                     <input
+                      disabled={disabled}
                       checked={selectedCheckboxes.has(option.id)}
                       type="checkbox"
                       onChange={(event) => onUpdate(field.answerKey, checkboxAnswer(

@@ -21,8 +21,8 @@ def invalidate_nodes(connection, instance_id, config, node_keys, now):
         node = next(item for item in config['nodes'] if item['id'] == node_key)
         if node.get('kind') in {'form', 'answer_sheet'}:
             connection.execute(
-                """INSERT INTO node_drafts (node_instance_id, payload, updated_at)
-                   SELECT node_instance_id, payload_snapshot, ? FROM node_submissions
+                """INSERT INTO node_drafts (node_instance_id, payload, memory_fill_json, revision, updated_at)
+                   SELECT node_instance_id, payload_snapshot, memory_fill_json, 1, ? FROM node_submissions
                    WHERE node_instance_id = ? AND attempt_no = ?
                    ON CONFLICT(node_instance_id) DO NOTHING""",
                 (now, row['id'], row['attempt_no']),

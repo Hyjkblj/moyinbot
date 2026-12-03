@@ -75,15 +75,18 @@ export function StudentRuntimePage({
   >({});
   const formDraftRevisions = useRef(new Map<string, number>());
   const formDraftChanges = useRef(new Map<string, Record<string, unknown>>());
-  const pendingPrefills = useRef(new Map<string, AbortController>());
   const locallyUploadedFiles = useRef(new Set<string>());
   const nodeOpenRequest = useRef(0);
 
   useEffect(() => {
-    if (initialInstance?.id === instanceId) return;
+    if (initialInstance?.id === instanceId) {
+      if (!preview) {
+        workflowApi.prepareMemoryFill(instanceId).then(setInstance).catch(() => undefined);
+      }
+      return;
+    }
     let cancelled = false;
-    workflowApi
-      .getInstance(instanceId)
+    (preview ? workflowApi.getInstance(instanceId) : workflowApi.prepareMemoryFill(instanceId))
       .then((value) => {
         if (!cancelled) setInstance(value);
       })
@@ -120,6 +123,26 @@ export function StudentRuntimePage({
       (node) => node.status === "reviewing" || node.status === "submitted",
     ),
   );
+  const isPreparingMemory = Boolean(
+    instance?.nodeInstances.some((node) => node.memoryPrefillStatus === "queued"
+      || node.memoryPrefillStatus === "running"),
+  );
+
+  useEffect(() => {
+    if (!isPreparingMemory) return;
+    let cancelled = false;
+    const refresh = () => {
+      const requestVersion = nodeOpenRequest.current;
+      void workflowApi.getInstance(instanceId).then((value) => {
+        if (!cancelled && requestVersion === nodeOpenRequest.current) setInstance(value);
+      }).catch(() => undefined);
+    };
+    const timer = window.setInterval(refresh, 1_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [instanceId, isPreparingMemory]);
 
   useEffect(() => {
     if (!isAwaitingReview) return;
@@ -173,55 +196,9 @@ export function StudentRuntimePage({
   const activeNode = instance?.config.nodes.find((node) => node.id === activeNodeKey) ?? null;
   const activeRuntime = activeNodeKey ? runtimeByKey.get(activeNodeKey) ?? null : null;
 
-  const mergePrefilledRuntime = (next: RuntimeFlowInstance, runtimeId: string) => {
-    const incoming = next.nodeInstances.find((node) => node.id === runtimeId);
-    if (!incoming) return;
-    const changes = formDraftChanges.current.get(runtimeId);
-    if (changes) {
-      setDrafts((current) => ({
-        ...current,
-        [runtimeId]: { ...incoming.draft, ...changes },
-      }));
-      formDraftRevisions.current.set(runtimeId, incoming.draftRevision ?? 0);
-    }
-    setInstance((current) => {
-      if (!current || current.id !== next.id) return current;
-      const existing = current.nodeInstances.find((node) => node.id === runtimeId);
-      if (existing && (existing.draftRevision ?? 0) > (incoming.draftRevision ?? 0)) return current;
-      return {
-        ...current,
-        nodeInstances: current.nodeInstances.map((node) => node.id === runtimeId ? incoming : node),
-      };
-    });
-  };
-
   const openNode = (nodeKey: string) => {
-    const requestId = ++nodeOpenRequest.current;
-    const node = instance?.config.nodes.find((item) => item.id === nodeKey);
-    const runtime = runtimeByKey.get(nodeKey);
-    const needsPrefill = !preview && runtime && writableStatuses.has(runtime.status)
-      && !formDraftRevisions.current.has(runtime.id) && node?.kind === "form"
-      && normalizeFormFields(node.infoFields ?? []).some((field) =>
-        (field.type === "text" || field.type === "textarea")
-        && !Object.prototype.hasOwnProperty.call(runtime.draft, field.answerKey));
+    nodeOpenRequest.current += 1;
     setActiveNodeKey(nodeKey);
-    const previousPrefill = runtime ? pendingPrefills.current.get(runtime.id) : undefined;
-    previousPrefill?.abort();
-    if (runtime) pendingPrefills.current.delete(runtime.id);
-    const controller = needsPrefill && runtime ? new AbortController() : undefined;
-    if (controller && runtime) pendingPrefills.current.set(runtime.id, controller);
-    const refresh = needsPrefill && runtime
-      ? workflowApi.prefillForm(runtime.id, controller?.signal)
-      : workflowApi.getInstance(instanceId);
-    void refresh.then((next) => {
-      if (requestId !== nodeOpenRequest.current) return;
-      if (needsPrefill && runtime) mergePrefilledRuntime(next, runtime.id);
-      else setInstance(next);
-    }).catch((reason: Error) => {
-      if (!controller?.signal.aborted && requestId === nodeOpenRequest.current) setNotice(reason.message);
-    }).finally(() => {
-      if (runtime && pendingPrefills.current.get(runtime.id) === controller) pendingPrefills.current.delete(runtime.id);
-    });
   };
 
   const beginFormAmendment = (runtime: RuntimeNodeInstance) => {
@@ -235,6 +212,25 @@ export function StudentRuntimePage({
     formDraftChanges.current.delete(runtime.id);
     setAmendingNodeId(runtime.id);
   };
+
+  const recoverMemoryPrefillRace = async (
+    runtimeId: string,
+  ): Promise<{ payload: Record<string, unknown>; revision: number } | null> => {
+    const changes = formDraftChanges.current.get(runtimeId);
+    if (!changes || Object.keys(changes).length === 0) return null;
+    const latest = await workflowApi.getInstance(instanceId);
+    const latestRuntime = latest.nodeInstances.find((node) => node.id === runtimeId);
+    const latestNode = latest.config.nodes.find((node) => node.id === latestRuntime?.nodeKey);
+    if (!latestRuntime || latestNode?.kind !== "form" || !latestRuntime.draftMemoryFill?.length) return null;
+    const payload = { ...latestRuntime.draft, ...changes };
+    setInstance(latest);
+    setDrafts((current) => ({ ...current, [runtimeId]: payload }));
+    formDraftRevisions.current.set(runtimeId, latestRuntime.draftRevision ?? 0);
+    return { payload, revision: latestRuntime.draftRevision ?? 0 };
+  };
+
+  const isStaleDraftError = (reason: unknown): reason is ApiError =>
+    reason instanceof ApiError && reason.status === 409 && reason.message.includes("草稿已更新");
 
   const updateDraft = (
     runtimeId: string,
@@ -280,9 +276,19 @@ export function StudentRuntimePage({
     setNotice("");
     setActionWarning("");
     try {
-      const next = await workflowApi.saveNodeDraft(
-        runtime.id, activeDraft(runtime), formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision,
-      );
+      let payload = activeDraft(runtime);
+      let revision = formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision;
+      let next;
+      try {
+        next = await workflowApi.saveNodeDraft(runtime.id, payload, revision);
+      } catch (reason) {
+        if (!isStaleDraftError(reason)) throw reason;
+        const recovered = await recoverMemoryPrefillRace(runtime.id);
+        if (!recovered) throw reason;
+        payload = recovered.payload;
+        revision = recovered.revision;
+        next = await workflowApi.saveNodeDraft(runtime.id, payload, revision);
+      }
       setInstance(next);
       const saved = next.nodeInstances.find((node) => node.id === runtime.id);
       if (saved && getDraftFile(saved.draft.file)?.fileId === getDraftFile(drafts[runtime.id]?.file)?.fileId) {
@@ -333,12 +339,22 @@ export function StudentRuntimePage({
     setNotice("");
     setActionWarning("");
     try {
-      const next = await workflowApi.submitNode(
-        runtime.id,
-        activeDraft(runtime),
-        `${runtime.id}-${Date.now()}`,
-        formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision,
-      );
+      let payload = activeDraft(runtime);
+      let revision = formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision;
+      const idempotencyKey = `${runtime.id}-${Date.now()}`;
+      let next;
+      try {
+        next = await workflowApi.submitNode(
+          runtime.id, payload, idempotencyKey, revision,
+        );
+      } catch (reason) {
+        if (!isStaleDraftError(reason)) throw reason;
+        const recovered = await recoverMemoryPrefillRace(runtime.id);
+        if (!recovered) throw reason;
+        payload = recovered.payload;
+        revision = recovered.revision;
+        next = await workflowApi.submitNode(runtime.id, payload, idempotencyKey, revision);
+      }
       setInstance(next);
       formDraftRevisions.current.delete(runtime.id);
       formDraftChanges.current.delete(runtime.id);
@@ -510,10 +526,6 @@ export function StudentRuntimePage({
           onUploadFile={(file) => uploadFile(activeRuntime, file)}
           onUpdate={(field, value, fieldId) => {
             const initialDraft = activeDraft(activeRuntime);
-            if (activeNode.kind === "form") {
-              pendingPrefills.current.get(activeRuntime.id)?.abort();
-              pendingPrefills.current.delete(activeRuntime.id);
-            }
             if (activeNode.kind === "form" && !formDraftRevisions.current.has(activeRuntime.id)) {
               formDraftRevisions.current.set(activeRuntime.id, activeRuntime.draftRevision ?? 0);
             }

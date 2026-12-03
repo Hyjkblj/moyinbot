@@ -15,6 +15,7 @@ from app.api.routes import (
     model_connections,
     sms_auth,
     student_flows,
+    student_memory_fill,
     student_observations,
     submissions,
     teacher_invitations,
@@ -53,6 +54,7 @@ api_router.include_router(
 )
 api_router.include_router(flow_roster.router, prefix="/workflows", tags=["flow-roster"])
 api_router.include_router(student_flows.router, prefix="/student", tags=["student-flows"])
+api_router.include_router(student_memory_fill.router, prefix="/student", tags=["student-memory-fill"])
 api_router.include_router(student_observations.router, prefix="/student", tags=["student-observations"])
 api_router.include_router(workflow_admin.router, prefix="/workflow-admin", tags=["workflow-admin"])
 

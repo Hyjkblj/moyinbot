@@ -168,6 +168,11 @@ def update_admin_row(
             f"UPDATE {_quoted_identifier(table)} SET {set_clause} WHERE {where_clause}",
             [*changes.values(), *key_values],
         )
+        if table == "node_drafts" and "payload" in changes:
+            connection.execute(
+                "UPDATE node_drafts SET memory_fill_json='{}', revision=revision+1 WHERE " + where_clause,
+                key_values,
+            )
         after = connection.execute(
             f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
         ).fetchone()

@@ -41,6 +41,9 @@ def run_student_assessment():
 
 async def run_extension_worker(stop: asyncio.Event):
     from app.services.memory_agent_worker import run_memory_agent_worker
+    from app.services.memory_agent_fill_worker import run_memory_fill_worker
+    from app.services.memory_fill_application_worker import run_memory_fill_application_worker
+    from app.services.memory_prefill_worker import run_memory_prefill_worker
 
     async def assessment_loop():
         while not stop.is_set():
@@ -55,6 +58,13 @@ async def run_extension_worker(stop: asyncio.Event):
 
     assessment_task = asyncio.create_task(assessment_loop(), name="student-assessment-worker")
     memory_task = asyncio.create_task(run_memory_agent_worker(stop), name="memory-agent-worker")
+    fill_task = asyncio.create_task(run_memory_fill_worker(stop), name="memory-agent-fill-worker")
+    fill_apply_task = asyncio.create_task(
+        run_memory_fill_application_worker(stop), name="memory-fill-application-worker",
+    )
+    memory_prefill_task = asyncio.create_task(
+        run_memory_prefill_worker(stop), name="memory-prefill-worker",
+    )
     try:
         while not stop.is_set():
             for operation in (ingest_business_events, maintenance, ingest_task_audits,
@@ -72,6 +82,21 @@ async def run_extension_worker(stop: asyncio.Event):
         memory_task.cancel()
         try:
             await memory_task
+        except asyncio.CancelledError:
+            pass
+        fill_task.cancel()
+        try:
+            await fill_task
+        except asyncio.CancelledError:
+            pass
+        fill_apply_task.cancel()
+        try:
+            await fill_apply_task
+        except asyncio.CancelledError:
+            pass
+        memory_prefill_task.cancel()
+        try:
+            await memory_prefill_task
         except asyncio.CancelledError:
             pass
         assessment_task.cancel()

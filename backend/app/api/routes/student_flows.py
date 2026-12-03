@@ -1,4 +1,5 @@
 import hashlib
+import asyncio
 import sqlite3
 from io import BytesIO
 from pathlib import PurePosixPath
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.core.config import settings
 from app.core.extension_state import StateConflict, StateUnavailable
 from app.services.image_compression import compress_image_to_jpeg
+from app.services import memory_consistency_runner
 from app.domain.form_fields import FormAnswerValidationError
 from app.domain.answer_sheet import AnswerSheetSubmissionError
 from app.domain.workflow_runtime import (
@@ -107,11 +109,13 @@ def presence_heartbeat(student: dict = Depends(get_authenticated_student)) -> di
 
 class DraftRequest(BaseModel):
     payload: dict[str, Any]
+    expectedDraftRevision: int | None = Field(default=None, ge=0, strict=True)
 
 
 class SubmitRequest(BaseModel):
     payload: dict[str, Any]
     idempotencyKey: str = Field(min_length=1, max_length=100)
+    expectedDraftRevision: int | None = Field(default=None, ge=0, strict=True)
 
 
 class ScanOrderRequest(BaseModel):
@@ -478,12 +482,17 @@ def student_progress_summary(
 
 
 @router.post("/flows/{flow_id}/enter")
-def enter_student_flow(
+async def enter_student_flow(
     flow_id: str,
+    request: Request,
     student: dict[str, object] = Depends(get_current_student),
 ) -> dict[str, object]:
     try:
-        return enter_flow(flow_id, int(student["id"]))
+        account_id = int(student["id"])
+        instance = await asyncio.to_thread(enter_flow, flow_id, account_id)
+        if "x-flow-preview-token" in request.headers:
+            return instance
+        return await memory_consistency_runner.prefill_available_forms(instance["id"], account_id, instance)
     except RosterAccessError as exc:
         raise runtime_error(exc) from exc
     except KeyError as exc:
@@ -507,6 +516,17 @@ def flow_instance(
         raise runtime_error(exc) from exc
 
 
+@router.post("/flow-instances/{instance_id}/memory-fill/prepare")
+async def prepare_flow_memory(
+    instance_id: str,
+    student: dict[str, object] = Depends(get_current_runtime_student),
+) -> dict[str, object]:
+    try:
+        return await memory_consistency_runner.prefill_available_forms(instance_id, int(student["id"]))
+    except (KeyError, RosterAccessError) as exc:
+        raise runtime_error(exc) from exc
+
+
 @router.put("/node-instances/{node_instance_id}/draft")
 def put_draft(
     node_instance_id: str,
@@ -514,7 +534,10 @@ def put_draft(
     student: dict[str, object] = Depends(get_current_runtime_student),
 ) -> dict[str, object]:
     try:
-        return save_node_draft(node_instance_id, int(student["id"]), payload.payload)
+        return save_node_draft(
+            node_instance_id, int(student["id"]), payload.payload,
+            expected_draft_revision=payload.expectedDraftRevision,
+        )
     except (
         AnswerSheetSubmissionError,
         KeyError,
@@ -525,18 +548,21 @@ def put_draft(
 
 
 @router.post("/node-instances/{node_instance_id}/submit")
-def post_submit(
+async def post_submit(
     node_instance_id: str,
     payload: SubmitRequest,
+    request: Request,
     student: dict[str, object] = Depends(get_current_runtime_student),
 ) -> dict[str, object]:
     try:
-        return submit_node(
-            node_instance_id,
-            int(student["id"]),
-            payload.payload,
-            payload.idempotencyKey,
+        account_id = int(student["id"])
+        instance = await asyncio.to_thread(
+            submit_node, node_instance_id, account_id, payload.payload, payload.idempotencyKey,
+            expected_draft_revision=payload.expectedDraftRevision,
         )
+        if "x-flow-preview-token" in request.headers:
+            return instance
+        return await memory_consistency_runner.prefill_available_forms(instance["id"], account_id, instance)
     except (
         AnswerSheetSubmissionError,
         KeyError,

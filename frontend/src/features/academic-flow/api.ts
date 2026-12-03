@@ -452,6 +452,12 @@ export const workflowApi = {
       `/api/student/flow-instances/${encodeURIComponent(instanceId)}`,
     );
   },
+  prepareMemoryFill(instanceId: string) {
+    return request<RuntimeFlowInstance>(
+      `/api/student/flow-instances/${encodeURIComponent(instanceId)}/memory-fill/prepare`,
+      { method: "POST" },
+    );
+  },
   prefillForm(nodeInstanceId: string, signal?: AbortSignal) {
     return request<RuntimeFlowInstance>(
       `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/prefill`,

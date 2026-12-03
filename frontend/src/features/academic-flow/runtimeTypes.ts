@@ -141,6 +141,7 @@ export type RuntimeNodeInstance = {
   progressResetReason?: string | null;
   draft: Record<string, unknown>;
   draftRevision?: number;
+  memoryPrefillStatus?: "queued" | "running" | "completed" | "failed" | null;
   draftMemoryFill?: { fieldId: string; status: "active" | "proposed"; sourceDescription: string }[];
   draftMemoryFileSources?: {
     fieldId: string;

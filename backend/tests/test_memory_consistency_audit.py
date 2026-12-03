@@ -23,6 +23,7 @@ from app.repositories.flow_templates import record_template_download, remove_tem
 from app.repositories.manual_reviews import get_manual_review
 from app.repositories.memory_agent_queries import digest
 from app.repositories.memory_consistency import evaluate
+from app.repositories.flow_runtime_state import advance_downstream
 from app.repositories.student_companion import set_memory_status, update_memory
 from app.repositories.workflows import create_flow, get_flow, save_draft
 from app.services import memory_consistency_runner, object_storage
@@ -334,6 +335,27 @@ def test_legacy_job_waiting_for_teacher_confirmation_resumes_automatically(audit
     task, _, complete = memory_consistency.project(data)
     assert complete
     assert task["ruleText"] == "核对 {{项目名}}"
+
+
+def test_approved_node_queues_memory_prefill_for_newly_unlocked_form(audit_flows):
+    next_node = {"id": "next", "title": "补充信息", "kind": "form",
+                 "infoFields": [{"id": "major", "label": "专业", "type": "text", "required": False}]}
+    with closing(get_connection()) as db, db:
+        source_config = json.loads(
+            db.execute("SELECT config_snapshot FROM flow_versions WHERE id='target'").fetchone()["config_snapshot"]
+        )
+        config = {"nodes": [*source_config["nodes"], next_node],
+                  "edges": [{"source": "target", "target": "next"}]}
+        db.execute("UPDATE flow_versions SET config_snapshot=? WHERE id='target'",
+                   (json.dumps(config, ensure_ascii=False),))
+        db.execute("UPDATE node_instances SET status='approved' WHERE id='target-1'")
+        db.execute("""INSERT INTO node_instances
+            (id,flow_instance_id,node_key,status,attempt_no)
+            VALUES ('next-1','target-instance-1','next','locked',0)""")
+        advance_downstream(db, "target-instance-1", "target", config)
+        job = db.execute("""SELECT status FROM memory_prefill_jobs
+            WHERE node_instance_id='next-1' AND student_account_id=1""").fetchone()
+        assert job["status"] == "queued"
 
 
 def test_facts_link_only_to_authorized_entities_within_the_same_task(audit_flows):

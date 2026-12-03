@@ -279,10 +279,14 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
             SELECT n.*, d.payload AS draft_payload, d.memory_fill_json AS draft_memory_fill_json,
                    d.revision AS draft_revision, s.payload_snapshot AS submission_payload,
                    s.id AS submission_id, s.memory_fill_json AS submission_memory_fill_json,
+                   (SELECT p.status FROM memory_prefill_jobs p
+                    WHERE p.node_instance_id=n.id AND p.student_account_id=i.student_account_id
+                      AND p.attempt_no=n.attempt_no) AS memory_prefill_status,
                    j.status AS audit_job_status, j.attempt_count AS audit_attempt_count,
                    j.result_json AS audit_result_json,
                    j.cancellation_reason AS audit_cancellation_reason
             FROM node_instances n
+            JOIN flow_instances i ON i.id = n.flow_instance_id
             LEFT JOIN node_drafts d ON d.node_instance_id = n.id
             LEFT JOIN node_submissions s
               ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
@@ -405,6 +409,7 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                     "attemptsRemaining": attempts_remaining,
                     "draft": draft_payload,
                     "draftRevision": int(row["draft_revision"] or 0),
+                    "memoryPrefillStatus": row["memory_prefill_status"],
                     "draftMemoryFill": (
                         _draft_memory_fill_view(
                             memory_fill_source, draft_payload,

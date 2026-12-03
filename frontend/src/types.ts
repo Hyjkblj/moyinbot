@@ -221,6 +221,16 @@ export type AcademicFlowNode = {
   id: string;
   infoFields: FormFieldConfig[];
   kind: AcademicFlowNodeKind;
+  memoryFill?: {
+    fields?: {
+      fieldId: string;
+      predicate: string;
+      sourcePolicy?: "approved_flow" | "student_chat";
+      sourceForm?: { flowVersionId: string; nodeKey: string; fieldId: string };
+    }[];
+    cells?: { fieldId: string; sheetName: string; cellAddress: string }[];
+    templateSha256?: string;
+  };
   requirement: string;
   scanAuditEnabled?: boolean;
   scanAuditMode?: "pass_fail" | "score";

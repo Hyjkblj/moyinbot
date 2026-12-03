@@ -241,7 +241,8 @@ export function StudentFlowTopology({
                 </> : null}
                 <span className="student-topology-node-meta">
                   <em>{getKindLabel(node)}</em>
-                  <i>{getTopologyStatusLabel(runtime.status, node.kind)}</i>
+                  <i>{runtime.memoryPrefillStatus === "queued" || runtime.memoryPrefillStatus === "running"
+                    ? "正在准备记忆填写" : getTopologyStatusLabel(runtime.status, node.kind)}</i>
                 </span>
               </button>
             );

@@ -51,6 +51,40 @@ def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _exclude_memory_filled_answers(snapshot: dict, raw_metadata: object) -> list[dict[str, object]]:
+    if not isinstance(raw_metadata, str):
+        return []
+    try:
+        metadata = json.loads(raw_metadata)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(metadata, dict):
+        return []
+    excluded = []
+    for field_id, item in metadata.items():
+        if not isinstance(item, dict) or not isinstance(item.get("answerKey"), str):
+            continue
+        answer_key = item["answerKey"]
+        if answer_key not in snapshot:
+            continue
+        value = snapshot[answer_key]
+        if (answer_key == "file" and isinstance(item.get("fileId"), str)
+                and isinstance(value, dict) and value.get("fileId") == item["fileId"]):
+            snapshot.pop(answer_key)
+            excluded.append({"fileId": item["fileId"]})
+            continue
+        value_hash = hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+        if value_hash != item.get("valueHash") or item.get("memoryStatus") not in {"active", "proposed"}:
+            continue
+        snapshot.pop(answer_key, None)
+        excluded.append({
+            "fieldId": field_id,
+            "memoryStatus": item["memoryStatus"],
+            "sourceDescription": item.get("sourceDescription"),
+        })
+    return excluded
+
+
 def _is_id(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 512 and "\0" not in value
 
@@ -452,7 +486,8 @@ def _queue_flow_operation(operation_id: str, operation_name: str, subject_identi
         "nodeInstanceId": node_instance_id, "flowInstanceId": flow_instance_id,
         "submissionIdempotencyKey": submission_idempotency_key,
         "automaticApprovalId": automatic_approval_id,
-        "draftSnapshot": {key: draft_snapshot[key] for key in ("payload", "updated_at")}
+        "draftSnapshot": {key: draft_snapshot[key] for key in ("payload", "updated_at", "memory_fill_json")
+                          if key in draft_snapshot}
         if draft_snapshot is not None else None,
     }))
 
@@ -522,12 +557,14 @@ def _capture_flow_operation(operation_name: str, account_id: int,
             if draft is None:
                 # Older queued operations may carry only the node identifier.
                 draft = connection.execute(
-                    "SELECT payload, updated_at FROM node_drafts WHERE node_instance_id = ?",
+                    "SELECT payload, memory_fill_json, updated_at FROM node_drafts WHERE node_instance_id = ?",
                     (node_instance_id,),
                 ).fetchone()
             if draft is None:
                 return False
             snapshot = json.loads(draft["payload"])
+            metadata = dict(draft).get("memory_fill_json")
+            memory_derived = _exclude_memory_filled_answers(snapshot, metadata)
             content_hash = hashlib.sha256(_canonical(snapshot).encode("utf-8")).hexdigest()
             _append_flow_event(
                 path, meta, flow, event_type="flow.node_draft_saved",
@@ -535,14 +572,15 @@ def _capture_flow_operation(operation_name: str, account_id: int,
                 actor="student", occurred_at=draft["updated_at"],
                 source={**source_base, "entityType": "node_draft", "sourceRevision": str(draft["updated_at"]),
                         "contentHash": "sha256:" + content_hash},
-                payload={"snapshot": snapshot, "historyCoverage": "latest_persisted_snapshot_only"},
+                payload={"snapshot": snapshot, **({"memoryDerivedFields": memory_derived} if memory_derived else {}),
+                         "historyCoverage": "latest_persisted_snapshot_only"},
             )
             return True
 
         if not submission_idempotency_key:
             return False
         submission = connection.execute(
-            """SELECT id, attempt_no, payload_snapshot, submitted_at
+            """SELECT id, attempt_no, payload_snapshot, memory_fill_json, submitted_at
                FROM node_submissions WHERE node_instance_id = ? AND idempotency_key = ?""",
             (node_instance_id, submission_idempotency_key),
         ).fetchone()
@@ -552,18 +590,24 @@ def _capture_flow_operation(operation_name: str, account_id: int,
         attempt_no = int(submission["attempt_no"])
         source = {**source_base, "entityType": "node_submission", "submissionId": submission_id,
                   "attemptNo": attempt_no, "sourceRevision": attempt_no}
+        submitted_snapshot = json.loads(submission["payload_snapshot"])
+        memory_derived = _exclude_memory_filled_answers(submitted_snapshot, submission["memory_fill_json"])
         _append_flow_event(
             path, meta, flow, event_type="flow.node_submitted",
             key="node-submission:" + submission_id, actor="student",
             occurred_at=submission["submitted_at"], source=source,
-            payload={"payloadSnapshot": json.loads(submission["payload_snapshot"])},
+            payload={"payloadSnapshot": submitted_snapshot,
+                     **({"memoryDerivedFields": memory_derived} if memory_derived else {})},
         )
         files = connection.execute(
             """SELECT id, original_name, content_type, size_bytes, sha256, created_at
                FROM student_uploaded_files WHERE submission_id = ? ORDER BY display_order, created_at, id""",
             (submission_id,),
         ).fetchall()
+        derived_file_ids = {item["fileId"] for item in memory_derived if "fileId" in item}
         for file in files:
+            if file["id"] in derived_file_ids:
+                continue
             _append_flow_event(
                 path, meta, flow, event_type="attachment.registered",
                 key="submission-file:" + submission_id + ":" + str(file["id"]),

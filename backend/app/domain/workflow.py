@@ -6,6 +6,8 @@ from app.domain.answer_sheet import AnswerSheetConfigError, validate_public_answ
 from app.domain.node_assets import reference_assets
 from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.form_fields import FormFieldConfigError, validate_form_config
+from app.domain.memory_fill_workbook import workbook_fill_fields
+from app.domain.memory_fill_form import form_fill_mappings
 from app.domain.memory_consistency import compile_consistency
 
 
@@ -59,6 +61,14 @@ def validate_flow_config(
             compile_consistency(node)
         except ValueError as exc:
             raise FlowValidationError(str(exc)) from exc
+        if node.get("memoryFill") is not None:
+            try:
+                if node["kind"] == "form":
+                    form_fill_mappings(node)
+                else:
+                    workbook_fill_fields(node)
+            except ValueError as exc:
+                raise FlowValidationError(str(exc)) from exc
         if "referenceAssets" in node and (
             not isinstance(node["referenceAssets"], list)
             or any(not isinstance(asset, dict) for asset in node["referenceAssets"])

@@ -124,7 +124,10 @@ def test_drain_keeps_draft_snapshot_after_submitting_removes_draft(tmp_path, mon
         connection.executescript("""
             CREATE TABLE node_instances (id TEXT, flow_instance_id TEXT);
             INSERT INTO node_instances VALUES ('node-instance-1', 'instance-1');
-            CREATE TABLE node_drafts (node_instance_id TEXT, payload TEXT, updated_at TEXT);
+            CREATE TABLE node_drafts (
+                node_instance_id TEXT, payload TEXT, memory_fill_json TEXT NOT NULL DEFAULT '{}',
+                revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT
+            );
         """)
         monkeypatch.setattr(memory_flow_sessions, "get_connection", lambda: connection)
         monkeypatch.setattr(memory_flow_sessions, "_flow_rows", lambda *_: (
@@ -194,8 +197,11 @@ def test_submission_retry_after_review_uses_an_immutable_snapshot(tmp_path, monk
             CREATE TABLE node_instances (id TEXT, flow_instance_id TEXT);
             INSERT INTO node_instances VALUES ('node-instance-1', 'instance-1');
             CREATE TABLE node_submissions (id TEXT, node_instance_id TEXT, attempt_no INTEGER,
-                idempotency_key TEXT, payload_snapshot TEXT, submitted_at TEXT, status TEXT);
-            INSERT INTO node_submissions VALUES ('sub-1', 'node-instance-1', 1, 'request-1',
+                idempotency_key TEXT, payload_snapshot TEXT, submitted_at TEXT, status TEXT,
+                memory_fill_json TEXT NOT NULL DEFAULT '{}');
+            INSERT INTO node_submissions
+                (id, node_instance_id, attempt_no, idempotency_key, payload_snapshot, submitted_at, status)
+                VALUES ('sub-1', 'node-instance-1', 1, 'request-1',
                 '{"course":"Calculus"}', '2026-11-27T10:00:00+00:00', 'reviewing');
             CREATE TABLE student_uploaded_files (id TEXT, submission_id TEXT, original_name TEXT,
                 content_type TEXT, size_bytes INTEGER, sha256 TEXT, created_at TEXT,

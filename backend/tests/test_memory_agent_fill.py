@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import sqlite3
 from contextlib import closing
 from io import BytesIO
 
@@ -19,10 +20,10 @@ from app.api.routes.student_memory_fill import router
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
 from app.core.extension_state import state_root, subject_key
-from app.repositories import memory_agent_fill, memory_flow_sessions
+from app.repositories import flow_instances, memory_agent_fill, memory_flow_sessions, memory_prefill_jobs
 from app.repositories.flow_instances import get_instance, save_node_draft
 from app.repositories.memory_agent_queries import digest
-from app.services import memory_fill_artifacts
+from app.services import memory_consistency_runner, memory_fill_artifacts, memory_prefill_worker
 from app.services.memory_agent_fill_worker import run_one_memory_fill_job
 from app.services.memory_fill_application_worker import run_one_memory_fill_application
 from app.services.object_storage import UploadedObject
@@ -52,6 +53,90 @@ def test_semantic_prefill_uses_only_verified_unique_source_spans():
     assert memory_agent_fill._verified_semantic_prefill(
         {"sources": [{"ref": "m1", "value": "软件工程专业"}]}, memories,
     ) is None
+
+
+def test_prefill_queue_targets_only_ready_forms_missing_text_values():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript("""
+        CREATE TABLE flow_preview_sessions(flow_instance_id TEXT);
+        CREATE TABLE student_accounts(id INTEGER, account_kind TEXT, status TEXT);
+        CREATE TABLE node_instances(id TEXT, node_key TEXT, attempt_no INTEGER, status TEXT, flow_instance_id TEXT);
+        CREATE TABLE node_drafts(node_instance_id TEXT, payload TEXT);
+        CREATE TABLE memory_prefill_jobs(
+            id TEXT, node_instance_id TEXT, student_account_id INTEGER, attempt_no INTEGER,
+            status TEXT, attempts INTEGER, lease_token TEXT, lease_until TEXT,
+            created_at TEXT, updated_at TEXT
+        );
+    """)
+    connection.execute("INSERT INTO student_accounts VALUES (1,'normal','active')")
+    connection.executemany(
+        "INSERT INTO node_instances VALUES (?,?,?,?,?)",
+        [
+            ("ready", "ready-form", 0, "available", "instance"),
+            ("locked", "locked-form", 0, "locked", "instance"),
+            ("complete", "complete-form", 0, "draft", "instance"),
+        ],
+    )
+    connection.execute("INSERT INTO node_drafts VALUES ('complete','{\"major\":\"软件工程\"}')")
+    config = {"nodes": [
+        {"id": "ready-form", "kind": "form", "infoFields": [
+            {"id": "major", "label": "专业", "type": "text", "required": False},
+        ]},
+        {"id": "locked-form", "kind": "form", "infoFields": [
+            {"id": "major", "label": "专业", "type": "text", "required": False},
+        ]},
+        {"id": "complete-form", "kind": "form", "infoFields": [
+            {"id": "major", "label": "专业", "type": "text", "required": False},
+        ]},
+    ]}
+
+    memory_prefill_jobs.enqueue_available(connection, "instance", 1, config)
+
+    jobs = connection.execute("SELECT node_instance_id,status FROM memory_prefill_jobs").fetchall()
+    assert [(row["node_instance_id"], row["status"]) for row in jobs] == [("ready", "queued")]
+    connection.close()
+
+
+def test_flow_entry_prepares_only_available_forms_with_missing_text_answers(monkeypatch):
+    fields = [{"id": "major", "label": "专业", "type": "text", "required": False}]
+    instance = {
+        "config": {"nodes": [
+            {"id": "ready-form", "kind": "form", "infoFields": fields},
+            {"id": "locked-form", "kind": "form", "infoFields": fields},
+            {"id": "complete-form", "kind": "form", "infoFields": fields},
+            {"id": "file-node", "kind": "file"},
+        ]},
+        "nodeInstances": [
+            {"id": "ready", "nodeKey": "ready-form", "status": "available", "draft": {}},
+            {"id": "locked", "nodeKey": "locked-form", "status": "locked", "draft": {}},
+            {"id": "complete", "nodeKey": "complete-form", "status": "draft", "draft": {"major": "软件工程"}},
+            {"id": "file", "nodeKey": "file-node", "status": "available", "draft": {}},
+        ],
+    }
+    prepared = []
+    queued = []
+    monkeypatch.setattr(flow_instances, "get_instance", lambda *_: instance)
+    monkeypatch.setattr(memory_prefill_jobs, "enqueue", lambda nodes, account_id: queued.append((nodes, account_id)))
+
+    async def prefill(node_instance_id, account_id):
+        prepared.append((node_instance_id, account_id))
+        return "instance"
+
+    monkeypatch.setattr(memory_consistency_runner, "prefill_form", prefill)
+    result = asyncio.run(memory_consistency_runner.prefill_available_forms("instance", 1))
+
+    assert result is instance
+    assert prepared == []
+    assert queued == [(["ready"], 1)]
+    finished = []
+    monkeypatch.setattr(memory_prefill_jobs, "claim_next", lambda: {
+        "node_instance_id": "ready", "student_account_id": 1, "attempts": 1, "leaseToken": "lease",
+    })
+    monkeypatch.setattr(memory_prefill_jobs, "finish", lambda job, status: finished.append((job["node_instance_id"], status)))
+    assert asyncio.run(memory_prefill_worker.run_one_memory_prefill_job())
+    assert prepared == [("ready", 1)]
+    assert finished == [("ready", "completed")]
 
 
 @pytest.mark.parametrize("mode", ["preview", "on-open", "default"])

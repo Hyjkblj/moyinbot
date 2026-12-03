@@ -9004,6 +9004,81 @@ button {
   font-size: 14px;
 }
 
+.runtime-memory-fill-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid #b8c9e8;
+  border-radius: 999px;
+  color: #234f91;
+  background: #f2f6fc;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.runtime-memory-fill-tag.proposed {
+  border-color: #e6c875;
+  color: #74540a;
+  background: #fff9e8;
+}
+
+.runtime-memory-fill-source {
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.runtime-memory-file-sources {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid #d8e0eb;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.runtime-memory-file-sources h3 {
+  margin: 0;
+  color: #1d2939;
+  font-size: 14px;
+}
+
+.runtime-memory-file-sources ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runtime-memory-file-sources li {
+  display: grid;
+  gap: 5px;
+  padding-top: 10px;
+  border-top: 1px solid #e4e7ec;
+}
+
+.runtime-memory-file-source-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.runtime-memory-file-source-heading > strong {
+  color: #344054;
+  font-size: 13px;
+}
+
+.runtime-memory-file-source-heading > span {
+  color: #667085;
+  font-size: 12px;
+}
+
 .runtime-form-field textarea {
   width: 100%;
   min-height: 150px;
@@ -9078,6 +9153,163 @@ button {
   color: #b42318;
   font-size: 12px;
   font-weight: 700;
+}
+
+.runtime-memory-fill-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid #d8e0eb;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.runtime-memory-fill-entry,
+.runtime-memory-fill-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.runtime-memory-fill-entry > div,
+.runtime-memory-fill-preview-heading {
+  min-width: 0;
+}
+
+.runtime-memory-fill-entry strong,
+.runtime-memory-fill-preview-heading strong {
+  display: block;
+  color: #1d2939;
+  font-size: 14px;
+}
+
+.runtime-memory-fill-entry small {
+  display: block;
+  margin-top: 4px;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.runtime-memory-fill-entry button,
+.runtime-memory-fill-preview-heading button,
+.runtime-memory-fill-preview > .primary-action {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #b8c9e8;
+  border-radius: 7px;
+  background: #fff;
+  color: #234f91;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.runtime-memory-fill-entry button:disabled,
+.runtime-memory-fill-preview-heading button:disabled,
+.runtime-memory-fill-preview > .primary-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.runtime-memory-fill-status {
+  margin: 0;
+  color: #475467;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.runtime-memory-fill-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.runtime-memory-fill-progress button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid #cfd7e5;
+  border-radius: 6px;
+  background: #fff;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.runtime-memory-fill-status.is-error {
+  color: #b42318;
+}
+
+.runtime-memory-fill-preview {
+  display: grid;
+  gap: 12px;
+  padding-top: 4px;
+  border-top: 1px solid #e4e7ec;
+}
+
+.runtime-memory-fill-preview ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runtime-memory-fill-preview li {
+  padding: 10px;
+  border: 1px solid #e4e7ec;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.runtime-memory-fill-preview li label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.runtime-memory-fill-preview li input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  margin: 2px 0 0;
+  accent-color: #2b74ff;
+}
+
+.runtime-memory-fill-preview li label > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.runtime-memory-fill-preview li label strong {
+  color: #1d2939;
+  font-size: 13px;
+}
+
+.runtime-memory-fill-preview li label > span > span {
+  color: #344054;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.runtime-memory-fill-preview li label small {
+  color: #667085;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.runtime-memory-fill-preview > .primary-action {
+  justify-self: end;
+  border-color: #1d6feb;
+  background: #1d6feb;
+  color: #fff;
 }
 
 .runtime-readonly-field strong {
@@ -9216,6 +9448,13 @@ button {
   font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.runtime-file-workspace-filename {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
 }
 
 .runtime-file-workspace-copy small {

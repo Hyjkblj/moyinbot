@@ -331,8 +331,65 @@ CREATE TABLE IF NOT EXISTS audit_manual_feedback_context (
 CREATE TABLE IF NOT EXISTS node_drafts (
     node_instance_id TEXT PRIMARY KEY REFERENCES node_instances(id) ON DELETE CASCADE,
     payload TEXT NOT NULL,
+    memory_fill_json TEXT NOT NULL DEFAULT '{}',
+    revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_prefill_jobs (
+    id TEXT PRIMARY KEY,
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    attempt_no INTEGER NOT NULL CHECK(attempt_no >= 0),
+    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    lease_token TEXT,
+    lease_until TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(node_instance_id, student_account_id, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_prefill_queue
+    ON memory_prefill_jobs(status, lease_until, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_fill_operations (
+    id TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL,
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    operation_kind TEXT NOT NULL CHECK(operation_kind IN ('form', 'workbook')),
+    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'ready', 'applied', 'failed', 'cancelled', 'expired')),
+    request_json TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    preview_json TEXT,
+    receipt_json TEXT,
+    lease_token TEXT,
+    lease_until TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    error_code TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(node_instance_id, student_account_id, operation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_fill_queue ON memory_fill_operations(status, lease_until, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
+    id TEXT PRIMARY KEY,
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    operation_id TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    lease_token TEXT,
+    lease_until TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(node_instance_id, student_account_id, operation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue
+    ON memory_fill_apply_jobs(status, lease_until, created_at);
 
 CREATE TABLE IF NOT EXISTS node_submissions (
     id TEXT PRIMARY KEY,
@@ -340,6 +397,7 @@ CREATE TABLE IF NOT EXISTS node_submissions (
     attempt_no INTEGER NOT NULL,
     idempotency_key TEXT NOT NULL,
     payload_snapshot TEXT NOT NULL,
+    memory_fill_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL,
     submitted_at TEXT NOT NULL,
     UNIQUE(node_instance_id, attempt_no),
@@ -443,6 +501,25 @@ def get_connection() -> sqlite3.Connection:
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = WAL")
     return connection
+
+
+def _apply_memory_fill_migration(connection: sqlite3.Connection) -> None:
+    migration_id = "20261201_memory_agent_fill"
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(node_drafts)")}
+    if "memory_fill_json" not in columns:
+        connection.execute("ALTER TABLE node_drafts ADD COLUMN memory_fill_json TEXT NOT NULL DEFAULT '{}'")
+    if "revision" not in columns:
+        connection.execute(
+            "ALTER TABLE node_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)"
+        )
+    submissions = {row["name"] for row in connection.execute("PRAGMA table_info(node_submissions)")}
+    if "memory_fill_json" not in submissions:
+        connection.execute(
+            "ALTER TABLE node_submissions ADD COLUMN memory_fill_json TEXT NOT NULL DEFAULT '{}'"
+        )
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE id=?", (migration_id,)).fetchone() is None:
+        connection.execute("INSERT INTO schema_migrations (id,applied_at) VALUES (?,?)",
+                           (migration_id, datetime.now(UTC).isoformat()))
 
 
 def _apply_flow_authoring_migration(connection: sqlite3.Connection) -> None:
@@ -573,6 +650,7 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        _apply_memory_fill_migration(connection)
         _apply_flow_authoring_migration(connection)
         _apply_flow_authoring_metadata_compaction(connection)
         from app.core.psychology_removal_migration import remove_psychology_workflows

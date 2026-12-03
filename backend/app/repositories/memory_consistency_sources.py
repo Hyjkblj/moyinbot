@@ -16,13 +16,13 @@ MAX_SESSION_BYTES = 32 * 1024 * 1024
 _EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered"}
 
 
-def _approved_source(connection, audit, source):
-    target = audit["row"]
+def _approved_source(connection, target, source):
     source_id = source.get("submissionId")
     if not source_id or source_id == target["submission_id"]:
         return None
     row = connection.execute(
-        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, older.config_snapshot
+        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, older.config_snapshot,
+                  f.name AS flow_title, s.submitted_at
            FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
            JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id
@@ -44,7 +44,8 @@ def _approved_source(connection, audit, source):
     _, _, ready = resolve_routes(connection, row["instance_id"], config)
     if row["node_key"] not in ready:
         return None
-    return next((node for node in json.loads(row["config_snapshot"])["nodes"] if node["id"] == row["node_key"]), None)
+    node = next((node for node in json.loads(row["config_snapshot"])["nodes"] if node["id"] == row["node_key"]), None)
+    return (node, row) if node is not None else None
 
 
 def _eligible_attachment(connection, event):
@@ -95,14 +96,47 @@ def _project(content, node):
     return item
 
 
-def audit_memories(connection, audit):
-    """Resolve Memory content from the owner. Use SQL only to authorize its cited events."""
-    subject = audit["subject"]
+def _form_source(connection, content, evidence, source, ledger_events, submissions):
+    node, row = source
+    if node["kind"] != "form":
+        return None
+    submission_id = evidence["sourceRef"]["submissionId"]
+    submitted = next((event["payload"].get("payloadSnapshot") for event in ledger_events.values()
+                      if event["eventType"] == "flow.node_submitted"
+                      and event["sourceRef"]["submissionId"] == submission_id), None)
+    if not isinstance(submitted, dict):
+        return None
+    value = content.get("value") if content["category"] == "fact" else content.get("name")
+    if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+        return None
+
+    fields = normalize_form_fields(node.get("infoFields", []))
+    named = [field for field in fields if content.get("predicate") in {
+        field["id"], field["label"], field["answerKey"],
+    }]
+    matches = [field for field in (named or fields) if submitted.get(field["answerKey"]) == value]
+    if len(matches) != 1 or matches[0]["type"] not in {"text", "textarea"}:
+        return None
+    field = matches[0]
+    if submission_id not in submissions:
+        submission = connection.execute("SELECT payload_snapshot FROM node_submissions WHERE id=?",
+                                        (submission_id,)).fetchone()
+        submissions[submission_id] = json.loads(submission["payload_snapshot"])
+    if (sum(item["answerKey"] == field["answerKey"] for item in fields) != 1
+            or submissions[submission_id].get(field["answerKey"]) != value):
+        return None
+    return {"label": field["label"], "value": value, "flowTitle": row["flow_title"],
+            "nodeTitle": node.get("title") or row["node_key"], "submittedAt": row["submitted_at"],
+            "submissionId": submission_id, "fieldId": field["id"]}
+
+
+def _read_oa_memories(connection, subject, target, *, for_prefill):
     records = current_state().scan(f"subjects/{subject}/memories/")
     complete = True
     checked_at = queries._time(queries.now())
     ledgers = {}
     sources = {}
+    submissions = {}
     eligible = []
     entity_refs = {}
     fact_subjects = []
@@ -112,7 +146,7 @@ def audit_memories(connection, audit):
     scope = {
         "taskId": "oa-consistency", "operationId": "oa-consistency",
         "taskKind": "extract", "purpose": "memory_extraction",
-        "subject": {"userId": str(audit["row"]["student_account_id"]),
+        "subject": {"userId": str(target["student_account_id"]),
                     "accountGeneration": subject.rsplit(":", 1)[-1]},
         "callBudget": {"maxCalls": 1, "maxReferences": 64, "maxResultBytes": 32768},
     }
@@ -133,6 +167,10 @@ def audit_memories(connection, audit):
                 or not isinstance(watermarks, dict) or set(sessions) != watermarks.keys()
                 or not isinstance(hashes, dict) or not isinstance(refs, list)
                 or not 1 <= len(refs) <= 64 or not all(queries._ref(ref) for ref in refs)):
+            continue
+        if for_prefill and (len(sessions) != 1 or record.get("consentScope", "assistant_context") not in {
+            "assistant_context", "memory_extraction", "student_assistant",
+        }):
             continue
         try:
             if ((record.get("validFrom") and queries._time(record["validFrom"]) > checked_at)
@@ -170,29 +208,43 @@ def audit_memories(connection, audit):
                 evidence.update({ref: events[ref] for ref in refs if ref in events})
             if set(evidence) != set(refs) or any(hashes.get(ref) != digest(event) for ref, event in evidence.items()):
                 continue
-            nodes = []
+            authorized_sources = []
             has_content_evidence = False
             for event in evidence.values():
+                if for_prefill and (event["sourceRef"].get("flowId") == target["flow_id"]
+                                    or event["eventType"] == "attachment.registered"):
+                    break
                 event_ref = event["eventId"]
                 if event_ref not in sources:
-                    node = _approved_source(connection, audit, event["sourceRef"])
-                    if node and event["eventType"] == "attachment.registered" and not _eligible_attachment(connection, event):
-                        node = None
-                    sources[event_ref] = node
-                node = sources[event_ref]
-                if node is None:
+                    source = _approved_source(connection, target, event["sourceRef"])
+                    if source and event["eventType"] == "attachment.registered" and not _eligible_attachment(connection, event):
+                        source = None
+                    sources[event_ref] = source
+                source = sources[event_ref]
+                if source is None:
                     break
-                nodes.append(node)
+                authorized_sources.append(source)
                 has_content_evidence |= event["eventType"] == "attachment.registered" or (
                     event["eventType"] == "flow.node_submitted" and bool(event["payload"].get("payloadSnapshot"))
                 )
-            if len(nodes) != len(evidence) or not has_content_evidence:
+            if len(authorized_sources) != len(evidence) or (not for_prefill and not has_content_evidence):
                 continue
         except queries.MemoryAccessError as exc:
             if exc.status in {"limit_exceeded", "unavailable"}:
                 complete = False
             continue
-        item = _project(content, nodes[0])
+        if for_prefill:
+            if len({event["sourceRef"].get("submissionId") for event in evidence.values()}) != 1:
+                continue
+            session = sessions[0]
+            item = _form_source(connection, content, next(iter(evidence.values())), authorized_sources[0],
+                                ledgers[(session, watermarks[session])][1], submissions)
+            if item is not None:
+                item.update(memoryRef=key.rsplit("/", 1)[-1], revision=record.get("version", 1),
+                            status=record["status"], sourceRefs=sessions, sourceVersions=versions,
+                            validFrom=record.get("validFrom"), validUntil=record.get("validUntil"))
+        else:
+            item = _project(content, authorized_sources[0][0])
         if item is None:
             continue
         if len(eligible) == MAX_CANDIDATES:
@@ -201,13 +253,23 @@ def audit_memories(connection, audit):
         item.update({field: record[field] for field in ("validFrom", "validUntil") if record.get(field)})
         item["ref"] = f"m{len(eligible) + 1}"
         eligible.append(item)
-        if content["category"] == "entity":
-            entity_refs[key.rsplit("/", 1)[-1]] = item["ref"]
-        elif isinstance(content.get("subjectMemoryRef"), str):
-            fact_subjects.append((item, content["subjectMemoryRef"]))
+        if not for_prefill:
+            if content["category"] == "entity":
+                entity_refs[key.rsplit("/", 1)[-1]] = item["ref"]
+            elif isinstance(content.get("subjectMemoryRef"), str):
+                fact_subjects.append((item, content["subjectMemoryRef"]))
         provenance.append([key, record.get("version"), record["status"], content, hashes, versions])
 
     for item, subject_memory_ref in fact_subjects:
         if subject_memory_ref in entity_refs:
             item["subjectRef"] = entity_refs[subject_memory_ref]
     return {"items": eligible, "complete": complete, "fingerprint": digest([eligible, provenance, complete])}
+
+
+def audit_memories(connection, audit):
+    """Resolve Memory content from the owner. Use SQL only to authorize its cited events."""
+    return _read_oa_memories(connection, audit["subject"], audit["row"], for_prefill=False)
+
+
+def form_prefill_memories(connection, subject, target):
+    return _read_oa_memories(connection, subject, target, for_prefill=True)
