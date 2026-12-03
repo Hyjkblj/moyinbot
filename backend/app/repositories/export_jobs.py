@@ -1,7 +1,9 @@
 """Teacher-owned persistent export queue."""
+import json
 import uuid
 
 from app.core.database import get_connection
+from app.domain.memory_consistency import private_submission
 from app.services.security import utc_now_iso
 
 
@@ -52,6 +54,26 @@ def owned_export_job(job_id: str, teacher_id: int):
         if row is None:
             raise KeyError(job_id)
         return dict(row)
+
+
+def version_has_private_submissions(version_id: str, teacher_id: int) -> bool:
+    with get_connection() as db:
+        row = db.execute("""SELECT v.config_snapshot FROM flow_versions v
+            JOIN flows f ON f.id = v.flow_id
+            WHERE v.id = ? AND f.owner_id = ?""", (version_id, str(teacher_id))).fetchone()
+        if row is None:
+            raise KeyError(version_id)
+        nodes = json.loads(row["config_snapshot"]).get("nodes", [])
+        return any(isinstance(node, dict) and private_submission(node) for node in nodes)
+
+
+def queue_safe_export_rebuild(job_id: str, teacher_id: int, finished_at: str) -> bool:
+    with get_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        return db.execute("""UPDATE material_export_jobs SET status='pending', error=NULL,
+            filename=NULL, finished_at=NULL, expires_at=NULL, seen_at=NULL
+            WHERE id=? AND teacher_id=? AND status='completed' AND finished_at=?""",
+            (job_id, teacher_id, finished_at)).rowcount == 1
 
 
 def mark_export_seen(job_id: str, teacher_id: int):

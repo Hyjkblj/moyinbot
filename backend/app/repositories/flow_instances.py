@@ -2,6 +2,7 @@ from app.services.task_sequence_capture import capture_task_operation, note_auto
 from app.repositories.effective_files import effective_submission, effective_files
 from app.repositories.review_timeline import review_timeline
 import json
+import hashlib
 import math
 import uuid
 from datetime import UTC, datetime
@@ -25,7 +26,7 @@ from app.domain.workflow_runtime import (
     validate_submission,
 )
 from app.repositories.audit_jobs import create_audit_job
-from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID, compile_consistency
+from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID, compile_consistency, private_submission
 from app.domain.file_review_steps import structured_steps, step_kind
 from app.repositories.manual_review_state import review_evidence
 from app.repositories.branch_state import sync_branch_states
@@ -91,6 +92,70 @@ def _json_object(value: object) -> dict[str, object]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _draft_value_hash(value: object) -> str:
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _matching_memory_fill(raw: object, payload: dict[str, Any]) -> dict[str, dict]:
+    matches = {}
+    for field_id, item in _json_object(raw).items():
+        if not isinstance(item, dict) or not isinstance(item.get("answerKey"), str):
+            continue
+        answer_key = item["answerKey"]
+        if answer_key not in payload:
+            continue
+        value = payload[answer_key]
+        if (answer_key == "file" and isinstance(item.get("fileId"), str)
+                and isinstance(value, dict) and value.get("fileId") == item["fileId"]):
+            matches[field_id] = item
+        elif item.get("memoryStatus") in {"active", "proposed"} and item.get("valueHash") == _draft_value_hash(value):
+            valid_until = item.get("validUntil")
+            if isinstance(valid_until, str):
+                try:
+                    parsed = parse_datetime(valid_until)
+                except (TypeError, ValueError, OverflowError):
+                    parsed = None
+                if parsed is None or parsed <= datetime.now(UTC):
+                    continue
+            matches[field_id] = item
+    return matches
+
+
+def _draft_memory_fill_view(raw: object, payload: dict[str, object]) -> list[dict[str, object]]:
+    metadata = _matching_memory_fill(raw, payload)
+    return [
+        {"fieldId": field_id, "status": item["memoryStatus"],
+         "sourceDescription": item["sourceDescription"]}
+        for field_id, item in metadata.items()
+        if item.get("memoryStatus") in {"active", "proposed"}
+        and isinstance(item.get("sourceDescription"), str)
+    ]
+
+
+def _draft_memory_file_sources_view(
+    raw: object, payload: dict[str, object], *, file_sha256: str | None = None,
+) -> list[dict[str, object]]:
+    file_metadata = _matching_memory_fill(raw, payload).get("file")
+    if (file_metadata and isinstance(file_sha256, str)
+            and file_metadata.get("fileSha256") == file_sha256
+            and isinstance(file_metadata.get("items"), list)):
+        visible = []
+        for item in file_metadata["items"]:
+            if (not isinstance(item, dict) or item.get("memoryStatus") not in {"active", "proposed"}
+                    or not isinstance(item.get("sourceDescription"), str)):
+                continue
+            visible.append({key: item[key] for key in (
+                "fieldId", "fieldLabel", "status", "sourceDescription", "sheetName", "cellAddress",
+            ) if key in item} | {"status": item["memoryStatus"]})
+        return visible
+    return []
+
+
+def _check_draft_revision(draft, expected: int | None) -> None:
+    if expected is not None and expected != (int(draft["revision"]) if draft else 0):
+        raise RuntimeConflictError("草稿已更新，请刷新后再试")
 
 
 def _is_approved_resubmission(status: str, node: dict[str, Any]) -> bool:
@@ -191,8 +256,8 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
             params.append(student_id)
         instance = connection.execute(
             f"""
-            SELECT i.*, a.student_no, a.name, v.config_snapshot, v.flow_id,
-                   f.name AS flow_name, f.description
+            SELECT i.*, a.student_no, a.name, a.account_kind, v.config_snapshot, v.flow_id,
+                   f.name AS flow_name, f.description, f.kind AS flow_kind
             FROM flow_instances i
             JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
@@ -211,8 +276,9 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
         preview = is_preview_instance(connection, instance_id)
         node_rows = connection.execute(
             """
-            SELECT n.*, d.payload AS draft_payload, s.payload_snapshot AS submission_payload,
-                   s.id AS submission_id,
+            SELECT n.*, d.payload AS draft_payload, d.memory_fill_json AS draft_memory_fill_json,
+                   d.revision AS draft_revision, s.payload_snapshot AS submission_payload,
+                   s.id AS submission_id, s.memory_fill_json AS submission_memory_fill_json,
                    j.status AS audit_job_status, j.attempt_count AS audit_attempt_count,
                    j.result_json AS audit_result_json,
                    j.cancellation_reason AS audit_cancellation_reason
@@ -303,6 +369,19 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                 WHERE submission_id = ? AND status = 'rejected'
                 AND COALESCE(json_extract(steps_json, '$[' || step_index || '].kind'), json_extract(steps_json, '$[' || step_index || ']')) = 'manual'""",
                 (row["submission_id"],)).fetchone() if status in {"rejected", "expired"} else None
+            draft_payload = _json_object(row["draft_payload"])
+            memory_fill_source = row["draft_memory_fill_json"]
+            memory_fill_file_hash = None
+            if (student_id is not None and config_node.get("kind") == "file"
+                    and isinstance(draft_payload.get("file"), dict)):
+                draft_file_id = draft_payload["file"].get("fileId")
+                if isinstance(draft_file_id, str):
+                    uploaded_file = connection.execute(
+                        """SELECT sha256 FROM student_uploaded_files
+                           WHERE id=? AND node_instance_id=? AND student_account_id=? AND submission_id IS NULL""",
+                        (draft_file_id, row["id"], instance["student_account_id"]),
+                    ).fetchone()
+                    memory_fill_file_hash = uploaded_file["sha256"] if uploaded_file else None
             from app.repositories.memory_consistency import audit_view
             consistency_audit = (
                 audit_view(connection, row["submission_id"], status)
@@ -324,7 +403,22 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                     "auditHistory": _audit_history(connection, row, config_node) if config_node.get("kind") in {"file", "confirmation"} else [],
                     "reviewTimeline": review_timeline(connection, row["id"], _audit_history(connection, row, config_node)) if config_node.get("kind") in {"file", "confirmation"} else [],
                     "attemptsRemaining": attempts_remaining,
-                    "draft": _json_object(row["draft_payload"]),
+                    "draft": draft_payload,
+                    "draftRevision": int(row["draft_revision"] or 0),
+                    "draftMemoryFill": (
+                        _draft_memory_fill_view(
+                            memory_fill_source, draft_payload,
+                        )
+                        if student_id is not None and config_node.get("kind") == "form" and not preview
+                        and instance["flow_kind"] == instance["account_kind"] == "normal" else []
+                    ),
+                    "draftMemoryFileSources": (
+                        _draft_memory_file_sources_view(
+                            memory_fill_source, draft_payload, file_sha256=memory_fill_file_hash,
+                        )
+                        if student_id is not None and config_node.get("kind") == "file" and not preview
+                        and instance["flow_kind"] == instance["account_kind"] == "normal" else []
+                    ),
                     "submission": effective_submission(connection, _json_object(row["submission_payload"]), row["submission_id"]),
                     "effectiveDeadline": deadline,
                     "effectiveStartAt": None if preview or config_node.get("kind") in {"branch", "or_gate"} else config_node.get("startAt"),
@@ -478,7 +572,8 @@ def list_student_flows(student_id: int) -> list[dict[str, object]]:
 
 @capture_task_operation
 def save_node_draft(
-    node_instance_id: str, student_id: int, payload: dict[str, Any]
+    node_instance_id: str, student_id: int, payload: dict[str, Any], *,
+    expected_draft_revision: int | None = None,
 ) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:
@@ -531,14 +626,29 @@ def save_node_draft(
             draft_payload = normalize_form_answers(node, payload, strict=False)
         else:
             draft_payload = payload
+        old_draft = connection.execute(
+            "SELECT payload, memory_fill_json, revision FROM node_drafts WHERE node_instance_id = ?",
+            (node_instance_id,),
+        ).fetchone()
+        _check_draft_revision(old_draft, expected_draft_revision)
+        lineage = old_draft
+        if lineage is None and approved_resubmission:
+            lineage = connection.execute(
+                "SELECT payload_snapshot AS payload, memory_fill_json FROM node_submissions "
+                "WHERE node_instance_id = ? AND attempt_no = ?",
+                (node_instance_id, row["attempt_no"]),
+            ).fetchone()
+        memory_fill = _matching_memory_fill(lineage["memory_fill_json"], draft_payload) if lineage else {}
+        draft_revision = int(old_draft["revision"] if old_draft else 0) + 1
         connection.execute(
             """
-            INSERT INTO node_drafts (node_instance_id, payload, updated_at)
-            VALUES (?, ?, ?)
+            INSERT INTO node_drafts (node_instance_id, payload, memory_fill_json, revision, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(node_instance_id) DO UPDATE
-            SET payload = excluded.payload, updated_at = excluded.updated_at
+            SET payload = excluded.payload, memory_fill_json = excluded.memory_fill_json,
+                revision = excluded.revision, updated_at = excluded.updated_at
             """,
-            (node_instance_id, canonical_json(draft_payload), now),
+            (node_instance_id, canonical_json(draft_payload), canonical_json(memory_fill), draft_revision, now),
         )
         if not approved_resubmission:
             connection.execute(
@@ -554,6 +664,8 @@ def submit_node(
     student_id: int,
     payload: dict[str, Any],
     idempotency_key: str,
+    *,
+    expected_draft_revision: int | None = None,
 ) -> dict[str, object]:
     now = utc_now_iso()
     auto_approved_submission = None
@@ -582,6 +694,11 @@ def submit_node(
             (node_instance_id, idempotency_key),
         ).fetchone()
         if duplicate is None:
+            draft = connection.execute(
+                "SELECT payload, memory_fill_json, revision FROM node_drafts WHERE node_instance_id = ?",
+                (node_instance_id,),
+            ).fetchone()
+            _check_draft_revision(draft, expected_draft_revision)
             deadline = effective_deadline(
                 connection,
                 row["flow_instance_id"],
@@ -618,7 +735,9 @@ def submit_node(
                 )
             ):
                 raise RuntimeConflictError("当前节点不可提交")
-            script_id = node.get("auditScriptId")
+            consistency = compile_consistency(node) if not preview else None
+            file_review_steps = node.get("fileReviewSteps") if not consistency else None
+            script_id = node.get("auditScriptId") if not consistency else None
             has_audit_script = (
                 node.get("kind") != "answer_sheet"
                 and isinstance(script_id, str)
@@ -713,19 +832,19 @@ def submit_node(
                     "branchId": branch_id,
                     "branchLabel": next(option["label"] for option in node["branches"] if option["id"] == branch_id),
                 }
+            lineage = draft
+            if lineage is None and approved_resubmission:
+                lineage = connection.execute(
+                    "SELECT memory_fill_json FROM node_submissions WHERE node_instance_id = ? AND attempt_no = ?",
+                    (node_instance_id, row["attempt_no"]),
+                ).fetchone()
+            memory_fill = _matching_memory_fill(lineage["memory_fill_json"], submission_payload) if lineage else {}
+            if uploaded_file is not None:
+                file_lineage = memory_fill.pop("file", None)
+                if file_lineage is not None and file_lineage.get("fileSha256") == uploaded_file["sha256"]:
+                    memory_fill["file"] = file_lineage
             attempt_no = int(row["attempt_no"]) + 1
-            consistency = compile_consistency(node) if not preview else None
-            if node.get("kind") == "answer_sheet":
-                submission_status = "approved"
-            elif approved_resubmission:
-                submission_status = "approved"
-            elif has_audit_script or node.get("fileReviewSteps"):
-                submission_status = "reviewing"
-            elif node.get("kind") == "file" and "fileReviewSteps" in node:
-                submission_status = "approved"
-            else:
-                submission_status = "approved" if node.get("autoApprove", True) else "reviewing"
-            if consistency and consistency["mode"] == "enforce":
+            if consistency:
                 submission_status = "reviewing"
                 if approved_resubmission:
                     from app.domain.workflow_revision import reachable_successors
@@ -733,13 +852,23 @@ def submit_node(
 
                     successors = reachable_successors(config, {row["node_key"]}) - {row["node_key"]}
                     invalidate_nodes(connection, row["flow_instance_id"], config, successors, now)
+            elif node.get("kind") == "answer_sheet":
+                submission_status = "approved"
+            elif approved_resubmission:
+                submission_status = "approved"
+            elif has_audit_script or file_review_steps:
+                submission_status = "reviewing"
+            elif node.get("kind") == "file" and "fileReviewSteps" in node:
+                submission_status = "approved"
+            else:
+                submission_status = "approved" if node.get("autoApprove", True) else "reviewing"
             submission_id = str(uuid.uuid4())
             connection.execute(
                 """
                 INSERT INTO node_submissions
                     (id, node_instance_id, attempt_no, idempotency_key,
-                     payload_snapshot, status, submitted_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                     payload_snapshot, memory_fill_json, status, submitted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     submission_id,
@@ -747,6 +876,7 @@ def submit_node(
                     attempt_no,
                     idempotency_key,
                     canonical_json(submission_payload),
+                    canonical_json(memory_fill),
                     submission_status,
                     now,
                 ),
@@ -763,9 +893,9 @@ def submit_node(
                     )
                 except FileContextError as exc:
                     raise RuntimeConflictError(str(exc)) from exc
-            if node.get("kind") in {"file", "confirmation"} and node.get("fileReviewSteps"):
+            if node.get("kind") in {"file", "confirmation"} and file_review_steps:
                 connection.execute("INSERT INTO audit_runs (submission_id, steps_json, status) VALUES (?, ?, 'active')",
-                                   (submission_id, canonical_json(node["fileReviewSteps"])))
+                                   (submission_id, canonical_json(file_review_steps)))
                 if structured_steps(node):
                     from app.repositories.file_review_tasks import enqueue_steps
                     enqueue_steps(connection, submission_id, node, now)
@@ -788,8 +918,7 @@ def submit_node(
             if consistency:
                 from app.repositories.memory_consistency import enqueue
                 enqueue(connection, submission_id=submission_id, node_instance_id=node_instance_id,
-                        flow_id=str(row["flow_id"]), node_key=str(row["node_key"]), now=now, policy=consistency,
-                        has_review=bool(audit_binding or node.get("fileReviewSteps")))
+                        flow_id=str(row["flow_id"]), node_key=str(row["node_key"]), now=now, policy=consistency)
             connection.execute(
                 "DELETE FROM node_drafts WHERE node_instance_id = ?",
                 (node_instance_id,),
@@ -1077,6 +1206,7 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
         node_titles = {
             str(node["id"]): str(node.get("title") or node["id"])
             for node in config["nodes"]
+            if not private_submission(node)
         }
         node_rows = connection.execute(
             """
@@ -1101,6 +1231,8 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
     nodes_by_instance: dict[str, list[dict[str, object]]] = {}
     control_keys = {node["id"] for node in json.loads(version["config_snapshot"])["nodes"] if node.get("kind") in {"branch", "or_gate"}}
     for row in node_rows:
+        if row["node_key"] not in node_titles:
+            continue
         nodes_by_instance.setdefault(str(row["flow_instance_id"]), []).append(
             {
                 "nodeInstanceId": row["node_instance_id"],
@@ -1122,9 +1254,9 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
                 "studentNo": row["student_no"],
                 "name": row["name"],
                 "status": row["status"],
-                "approvedCount": row["approved_count"],
-                "totalCount": row["total_count"],
-                "expiredCount": row["expired_count"],
+                "approvedCount": sum(node["status"] == "approved" for node in nodes_by_instance.get(str(row["id"]), [])),
+                "totalCount": sum(node["status"] != "skipped" for node in nodes_by_instance.get(str(row["id"]), [])),
+                "expiredCount": sum(node["status"] == "expired" for node in nodes_by_instance.get(str(row["id"]), [])),
                 "lastActiveAt": row["last_active_at"],
                 "nodes": nodes_by_instance.get(str(row["id"]), []),
             }
@@ -1162,6 +1294,8 @@ def get_teacher_submission_detail(
             raise KeyError(node_instance_id)
         config = version_config(connection, row["flow_version_id"])
         node = node_by_key(config, row["node_key"])
+        if private_submission(node):
+            raise KeyError(node_instance_id)
         result = _json_object(row["result_json"])
         answer_sheet_grade = calculate_answer_sheet_grade(
             node,
@@ -1199,13 +1333,10 @@ def get_teacher_submission_detail(
         ).fetchall() if row["submission_id"] else []
         scans = effective_files(connection, scans)
         submission = effective_submission(connection, _json_object(row["submission_payload"]), row["submission_id"])
-        from app.repositories.memory_consistency import teacher_view
-        consistency = teacher_view(connection, row["submission_id"]) if row["submission_id"] else None
     return {
         "nodeInstanceId": row["id"],
         "submissionId": row["submission_id"],
         "submission": submission,
-        "consistencyReview": consistency,
         "attemptNo": int(row["attempt_no"]),
         "nodeTitle": node.get("title") or row["node_key"],
         "student": {"studentNo": row["student_no"], "name": row["student_name"]},
@@ -1229,7 +1360,6 @@ def get_teacher_submission_detail(
         "canManualApprove": bool(
             row["submission_id"]
             and row["audit_job_status"]
-            and (not consistency or consistency["mode"] == "observe" or consistency["outcome"] == "step_passed")
             and "fileReviewSteps" not in node
             and scans
             and row["status"] in {"reviewing", "rejected", "audit_error"}

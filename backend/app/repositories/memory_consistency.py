@@ -7,7 +7,7 @@ from contextlib import closing
 from app.core.database import get_connection
 from app.core.extension_state import command, subject_key
 from app.domain.form_fields import normalize_form_fields
-from app.domain.memory_consistency import OBSERVE_STEP, SCRIPT_ID, SEMANTIC_VERSION
+from app.domain.memory_consistency import CONSISTENCY_STEP, SCRIPT_ID, SEMANTIC_VERSION
 from app.domain.sequence_contract import digest, encode
 from app.domain.workflow_runtime import node_by_key
 from app.repositories.branch_state import resolve_routes
@@ -25,19 +25,19 @@ MAX_FIELDS = 100
 MAX_REQUEST_BYTES = 65_536
 
 
-def enqueue(connection, *, submission_id, node_instance_id, flow_id, node_key, now, policy, has_review):
+def enqueue(connection, *, submission_id, node_instance_id, flow_id, node_key, now, policy):
     from app.repositories.audit_jobs import create_audit_job
 
     create_audit_job(connection, submission_id=submission_id, node_instance_id=node_instance_id,
                      flow_id=flow_id, node_key=node_key, script_id=SCRIPT_ID, script_generation=1,
                      script_content_hash=digest(SCRIPT_ID), policy_generation=1, policy_hash=digest(policy),
-                     script_params={}, script_settings={}, now=now, step_index=OBSERVE_STEP,
-                     snapshot={"policy": policy, "hasReview": has_review})
+                     script_params={}, script_settings={}, now=now, step_index=CONSISTENCY_STEP,
+                     snapshot={"policy": policy})
 
 
 def _context(connection, job_id):
     return connection.execute(
-        """SELECT j.*, s.payload_snapshot, s.attempt_no,
+        """SELECT j.*, s.payload_snapshot, s.memory_fill_json, s.attempt_no,
                   s.status AS submission_status, n.attempt_no AS current_attempt, n.attempt_reset_no,
                   n.status AS node_status, i.id AS instance_id, i.student_account_id, i.flow_version_id,
                   i.status AS instance_status, v.status AS version_status, f.owner_id, f.kind,
@@ -89,6 +89,8 @@ def snapshot(connection, job_id):
             "variables": [{"ref": item["ref"], "expression": item["expression"]} for item in variables],
             "cells": policy["cells"],
         }
+    if policy.get("mode") in {"observe", "enforce"}:
+        policy = {**policy, "mode": "enforce"}
     node = node_by_key(version_config(connection, row["flow_version_id"]), row["node_key"])
     try:
         subject = subject_key("student", row["student_account_id"], connection)
@@ -299,7 +301,7 @@ def complete(connection, job_id, attempt, target_fingerprint, memory_fingerprint
 
 def apply_outcome(connection, data, job_id, outcome, now):
     row = data["row"]
-    if outcome == "step_passed" and data["state"]["hasReview"]:
+    if outcome == "step_passed" and data["state"].get("hasReview"):
         return None
     status = "approved" if outcome == "step_passed" else "rejected"
     if status == "rejected":
@@ -310,6 +312,12 @@ def apply_outcome(connection, data, job_id, outcome, now):
                finished_at=?, updated_at=? WHERE submission_id=? AND id!=? AND status IN ('pending', 'running')""",
             (now, now, row["submission_id"], job_id),
         )
+        if data["node"]["kind"] == "form":
+            connection.execute(
+                """INSERT INTO node_drafts (node_instance_id, payload, memory_fill_json, revision, updated_at)
+                   VALUES (?, ?, ?, 1, ?) ON CONFLICT(node_instance_id) DO NOTHING""",
+                (row["node_instance_id"], row["payload_snapshot"], row["memory_fill_json"], now),
+            )
     connection.execute("UPDATE node_submissions SET status=? WHERE id=?", (status, row["submission_id"]))
     connection.execute("UPDATE node_instances SET status=?, approved_at=? WHERE id=?",
                        (status, now if status == "approved" else None, row["node_instance_id"]))
@@ -382,17 +390,3 @@ def audit_view(connection, submission_id, status):
     return {"status": status, "reason": reason, "attemptCount": job["attempt_count"], "details": None,
             "consistencyOutcome": outcome,
             "canRetry": status == "audit_error" and job["status"] == "failed"}
-
-
-def teacher_view(connection, submission_id):
-    job = connection.execute(
-        "SELECT status, result_json, snapshot_json FROM audit_jobs WHERE submission_id=? AND script_id=?",
-        (submission_id, SCRIPT_ID),
-    ).fetchone()
-    if job is None:
-        return None
-    receipt = json.loads(job["result_json"] or "{}").get("consistency", {})
-    outcome = receipt.get("outcome")
-    if outcome == "needs_review":
-        outcome = "inconclusive"
-    return {"outcome": outcome, "status": job["status"], "mode": json.loads(job["snapshot_json"])["policy"]["mode"]}

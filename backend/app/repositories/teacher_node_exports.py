@@ -10,6 +10,7 @@ from app.domain.workflow_runtime import incoming_nodes, node_by_key
 from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.review_step_exports import ReviewStepExport, get_review_step_exports
+from app.domain.memory_consistency import private_submission
 
 CURRENT_SUBMISSION_STATUSES = ("reviewing", "approved", "rejected", "audit_error")
 
@@ -79,6 +80,7 @@ def get_version_submission_export(
         if version is None:
             raise KeyError(version_id)
         config = version_config(connection, version_id)
+        visible_nodes = [node for node in config["nodes"] if not private_submission(node)]
     # Register snapshot order first, then dependencies, for stable sibling ordering.
     predecessors = incoming_nodes(config)
     sorter = TopologicalSorter()
@@ -86,7 +88,7 @@ def get_version_submission_export(
         sorter.add(node_key)
     for node_key, parents in predecessors.items():
         sorter.add(node_key, *parents)
-    node_keys = sorter.static_order()
+    node_keys = [key for key in sorter.static_order() if any(node["id"] == key for node in visible_nodes)]
     return TeacherVersionExportSelection(
         flow_name=str(version["name"]),
         nodes=tuple(
@@ -128,6 +130,8 @@ def get_node_submission_export(
             node = node_by_key(config, node_key)
         except KeyError as exc:
             raise TeacherNodeExportError("所选节点不属于当前发布版本") from exc
+        if private_submission(node):
+            raise KeyError(node_key)
 
         template = get_node_template(connection, version["flow_id"], node)
         roster_filter = ""

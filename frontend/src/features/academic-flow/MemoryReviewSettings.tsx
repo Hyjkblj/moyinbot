@@ -15,24 +15,22 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
   const isFile = kind === "file";
   const supportedKind = kind === "form" || isFile;
   const canEnable = kind === "form" || (isFile && Boolean(templateName?.toLowerCase().endsWith(".xlsx")));
-  const mode = supportedKind ? review?.mode : undefined;
-  const available = canEnable || Boolean(mode);
+  const enabled = supportedKind && Boolean(review);
+  const available = canEnable || enabled;
 
   let description: string | undefined;
   if (!supportedKind) {
     description = "目前支持表单字段和固定 XLSX 单元格。";
   } else if (published) {
     description = "已发布，审核设置只读。";
-  } else if (!canEnable && mode) {
+  } else if (!canEnable && enabled) {
     description = "请上传固定 XLSX 模板，或关闭现有审核规则。";
   } else if (!canEnable) {
     description = templateName
       ? "移除当前模板后，将文件类型设为 XLSX，再上传固定模板。"
       : "将文件类型设为 XLSX，再上传固定模板。";
-  } else if (mode === "observe") {
-    description = "正式提交时记录核对结果，流程按原规则推进。";
-  } else if (mode === "enforce") {
-    description = "学生正式提交时自动核对，明确不一致时退回修改。";
+  } else if (enabled) {
+    description = "学生提交后自动核对。不一致时退回学生修改，核对记录仅用于处理本次提交。";
   }
 
   return (
@@ -42,18 +40,15 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
         <select
           aria-describedby={description ? descriptionId : undefined}
           disabled={disabled || published || !available}
-          value={available ? mode ?? "" : "unavailable"}
+          value={!available ? "unavailable" : enabled ? "enforce" : ""}
           onChange={(event) => {
-            const mode = event.currentTarget.value;
-            if (mode === "") onChange(undefined);
-            else if (canEnable && (mode === "observe" || mode === "enforce")) {
-              onChange({ ruleText: "", ...review, mode });
-            }
+            if (event.currentTarget.value === "") onChange(undefined);
+            else if (canEnable && event.currentTarget.value === "enforce")
+              onChange({ ruleText: "", ...review, mode: "enforce" });
           }}
         >
           {!available ? <option value="unavailable">不可用</option> : null}
           <option value="">关闭</option>
-          <option disabled={!canEnable} value="observe">观察</option>
           <option disabled={!canEnable} value="enforce">启用审核</option>
         </select>
       </label>

@@ -15,17 +15,12 @@ from app.api.routes import student_flows
 from app.core import extension_state
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
-from app.domain.memory_consistency import compile_consistency
+from app.domain.memory_consistency import compile_consistency, private_submission
 from app.repositories import memory_consistency, memory_flow_sessions
 from app.repositories.audit_jobs import claim_next_audit_job, recover_audit_jobs, retry_audit_job
 from app.repositories.flow_instances import get_instance, get_teacher_submission_detail, submit_node
 from app.repositories.flow_templates import record_template_download, remove_template_asset, save_template_asset
-from app.repositories.manual_reviews import (
-    ManualReviewConflict,
-    approve_manual_review,
-    get_manual_review,
-    reject_manual_source,
-)
+from app.repositories.manual_reviews import get_manual_review
 from app.repositories.memory_agent_queries import digest
 from app.repositories.memory_consistency import evaluate
 from app.repositories.student_companion import set_memory_status, update_memory
@@ -39,6 +34,18 @@ def test_generic_rule_compiles_each_occurrence():
         "mode": "enforce", "ruleText": "核对 {{本学期课号}} 和 {{实习日期}}",
     }})
     assert [item["expression"] for item in policy["variables"]] == ["本学期课号", "实习日期"]
+
+
+@pytest.mark.parametrize("mode", ["observe", "enforce", None])
+def test_memory_audit_has_one_enforced_mode(mode):
+    rule = {"ruleText": "核对 {{专业}}"}
+    if mode is not None:
+        rule["mode"] = mode
+    node = {"kind": "form", "consistencyReview": rule}
+
+    assert compile_consistency(node)["mode"] == "enforce"
+    assert private_submission(node)
+    assert not private_submission({"kind": "form"})
 
 
 @pytest.mark.parametrize("rule", ["核对 {{ }}", "核对 {{日期", "核对 {{math()}}"])
@@ -259,10 +266,9 @@ def test_worker_compares_per_student_and_returns_only_the_conflicting_submission
         assert _status(student)["status"] == "reviewing"
         job = _claim(student)
         asyncio.run(memory_consistency_runner.run(job, lambda: False))
-        detail = get_teacher_submission_detail(f"target-{student}", 1)
+        with pytest.raises(KeyError):
+            get_teacher_submission_detail(f"target-{student}", 1)
         outcome = "step_passed" if student == 1 else "conflict"
-        assert detail["consistencyReview"] == {"outcome": outcome, "status": "succeeded", "mode": "enforce"}
-        assert not detail["canManualApprove"]
         with closing(get_connection()) as db:
             receipt = db.execute("SELECT result_json FROM audit_jobs WHERE id=?", (job.id,)).fetchone()["result_json"]
             assert json.loads(receipt)["consistency"]["outcome"] == outcome
@@ -412,7 +418,7 @@ def test_republish_keeps_approved_memory_and_extends_the_same_session(audit_flow
 @pytest.mark.parametrize(("mode", "judgment"), [
     ("enforce", "conflict"), ("enforce", "consistent"), ("observe", "conflict"),
 ])
-def test_workbook_consistency_respects_the_ordinary_manual_step(audit_flows, monkeypatch, mode, judgment):
+def test_workbook_consistency_hides_submission_and_runs_only_the_unified_check(audit_flows, monkeypatch, mode, judgment):
     provision_teacher(employee_no="14001", name="测试教师")
     workbook = Workbook()
     workbook.active["B2"] = "本次填写值"
@@ -451,9 +457,11 @@ def test_workbook_consistency_respects_the_ordinary_manual_step(audit_flows, mon
     monkeypatch.setattr(object_storage, "get_object_storage", lambda: storage)
     upload = student_flows.upload_node_file("target-1", UploadFile(BytesIO(data), filename="登记-学生.xlsx"), {"id": 1})
     submit_node("target-1", 1, {"file": {"fileId": upload["fileId"]}}, "xlsx-submission")
-    first_view = get_manual_review("target-1", 1)
-    assert first_view["canReview"] == (mode == "observe")
-    assert not first_view["canAmend"]
+    assert _status(1)["status"] == "reviewing"
+    with pytest.raises(ValueError, match="不是人工审核节点"):
+        get_manual_review("target-1", 1)
+    with closing(get_connection()) as db:
+        assert db.execute("SELECT COUNT(*) FROM audit_runs").fetchone()[0] == 0
 
     async def model(task, config, cancelled):
         assert task["fields"] == [{"ref": "f1", "label": "本次课题", "value": "本次填写值"}]
@@ -462,36 +470,7 @@ def test_workbook_consistency_respects_the_ordinary_manual_step(audit_flows, mon
 
     monkeypatch.setattr(memory_consistency_runner, "_compare", model)
     job = _claim(1)
-    if mode == "observe":
-        assert approve_manual_review("target-1", 1, first_view["evidenceHash"], "材料通过", 0, None, None)
-        assert _status(1)["status"] == "approved"
     asyncio.run(memory_consistency_runner.run(job, lambda: False))
-    view = get_manual_review("target-1", 1)
-    receipt = get_teacher_submission_detail("target-1", 1)["consistencyReview"]
-    assert receipt == {"outcome": "conflict" if judgment == "conflict" else "step_passed",
-                       "status": "succeeded", "mode": mode}
-    assert not view["priorAiResults"]
-    if mode == "observe":
-        assert _status(1)["status"] == "approved"
-        assert view["canAmend"]
-    elif judgment == "consistent":
-        assert _status(1)["status"] == "reviewing"
-        assert view["canReview"]
-        assert approve_manual_review("target-1", 1, view["evidenceHash"], "材料通过", 0, None, None)
-        assert _status(1)["status"] == "approved"
-        with closing(get_connection()) as db, db:
-            db.execute("""UPDATE audit_jobs SET status='pending',
-                          snapshot_json=json_set(snapshot_json, '$.recheckingAmendment', 1), result_json=NULL
-                          WHERE id=?""", (job.id,))
-        pending = get_manual_review("target-1", 1)
-        with pytest.raises(ManualReviewConflict):
-            reject_manual_source("target-1", 1, pending["evidenceHash"], pending["feedbackDraft"]["revision"],
-                                 None, "材料需要修改")
-        assert _status(1)["status"] == "approved"
-        assert len(get_manual_review("target-1", 1)["history"]) == 1
-    else:
-        assert _status(1)["status"] == "rejected"
-        assert not view["canReview"]
-        assert not view["canAmend"]
-        with pytest.raises(ManualReviewConflict):
-            reject_manual_source("target-1", 1, view["evidenceHash"], 0, None, "改写一致性结论")
+    with pytest.raises(KeyError):
+        get_teacher_submission_detail("target-1", 1)
+    assert _status(1)["status"] == ("rejected" if judgment == "conflict" else "approved")

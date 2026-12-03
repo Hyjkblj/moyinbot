@@ -13,7 +13,7 @@ import { FileFormatIcon } from "./FileFormatIcon";
 
 import type { AcademicFlowNode } from "../../types";
 import { ApiError, FLOW_PREVIEW_TOKEN_KEY, workflowApi } from "./api";
-import { normalizeFormFields, validateFormAnswers } from "./formFields";
+import { formatFormAnswer, normalizeFormFields, validateFormAnswers } from "./formFields";
 import { useWorkAssistant } from "./WorkAssistantContext";
 import { answerSheetMaxScore, validateAnswerSheetSubmission } from "./answerSheet";
 import { AnswerSheetGradeResult, countUnansweredQuestions, RuntimeAnswerSheet } from "./RuntimeAnswerSheet";
@@ -24,6 +24,8 @@ import {
   ScanUploadWorkspace,
 } from "./ScanUploadWorkspace";
 import type {
+  MemoryFillPreviewResponse,
+  MemoryFillPreviewPayload,
   RuntimeFlowInstance,
   RuntimeNodeInstance,
   RuntimeScanFile,
@@ -71,6 +73,11 @@ export function StudentRuntimePage({
   const [fieldErrorsByNode, setFieldErrorsByNode] = useState<
     Record<string, Record<string, string>>
   >({});
+  const formDraftRevisions = useRef(new Map<string, number>());
+  const formDraftChanges = useRef(new Map<string, Record<string, unknown>>());
+  const pendingPrefills = useRef(new Map<string, AbortController>());
+  const locallyUploadedFiles = useRef(new Set<string>());
+  const nodeOpenRequest = useRef(0);
 
   useEffect(() => {
     if (initialInstance?.id === instanceId) return;
@@ -118,16 +125,19 @@ export function StudentRuntimePage({
     if (!isAwaitingReview) return;
     let cancelled = false;
     const poll = () => {
+      const openVersion = nodeOpenRequest.current;
       workflowApi
         .getInstance(instanceId)
         .then((value) => {
-          if (!cancelled) {
+          if (!cancelled && openVersion === nodeOpenRequest.current) {
             setInstance(value);
             setNotice("");
           }
         })
         .catch(() => {
-          if (!cancelled) setNotice("审核状态暂时无法刷新，系统将自动重试");
+          if (!cancelled && openVersion === nodeOpenRequest.current) {
+            setNotice("审核状态暂时无法刷新，系统将自动重试");
+          }
         });
     };
     const timer = window.setInterval(poll, 2_000);
@@ -146,7 +156,12 @@ export function StudentRuntimePage({
     if (!nextStart) return;
     const delay = Math.min(nextStart - Date.now() + 250, 2_147_000_000);
     const timer = window.setTimeout(() => {
-      workflowApi.getInstance(instanceId).then(setInstance).catch((reason: Error) => setNotice(reason.message));
+      const openVersion = nodeOpenRequest.current;
+      workflowApi.getInstance(instanceId).then((value) => {
+        if (openVersion === nodeOpenRequest.current) setInstance(value);
+      }).catch((reason: Error) => {
+        if (openVersion === nodeOpenRequest.current) setNotice(reason.message);
+      });
     }, delay);
     return () => window.clearTimeout(timer);
   }, [instance, instanceId]);
@@ -158,6 +173,57 @@ export function StudentRuntimePage({
   const activeNode = instance?.config.nodes.find((node) => node.id === activeNodeKey) ?? null;
   const activeRuntime = activeNodeKey ? runtimeByKey.get(activeNodeKey) ?? null : null;
 
+  const mergePrefilledRuntime = (next: RuntimeFlowInstance, runtimeId: string) => {
+    const incoming = next.nodeInstances.find((node) => node.id === runtimeId);
+    if (!incoming) return;
+    const changes = formDraftChanges.current.get(runtimeId);
+    if (changes) {
+      setDrafts((current) => ({
+        ...current,
+        [runtimeId]: { ...incoming.draft, ...changes },
+      }));
+      formDraftRevisions.current.set(runtimeId, incoming.draftRevision ?? 0);
+    }
+    setInstance((current) => {
+      if (!current || current.id !== next.id) return current;
+      const existing = current.nodeInstances.find((node) => node.id === runtimeId);
+      if (existing && (existing.draftRevision ?? 0) > (incoming.draftRevision ?? 0)) return current;
+      return {
+        ...current,
+        nodeInstances: current.nodeInstances.map((node) => node.id === runtimeId ? incoming : node),
+      };
+    });
+  };
+
+  const openNode = (nodeKey: string) => {
+    const requestId = ++nodeOpenRequest.current;
+    const node = instance?.config.nodes.find((item) => item.id === nodeKey);
+    const runtime = runtimeByKey.get(nodeKey);
+    const needsPrefill = !preview && runtime && writableStatuses.has(runtime.status)
+      && !formDraftRevisions.current.has(runtime.id) && node?.kind === "form"
+      && normalizeFormFields(node.infoFields ?? []).some((field) =>
+        (field.type === "text" || field.type === "textarea")
+        && !Object.prototype.hasOwnProperty.call(runtime.draft, field.answerKey));
+    setActiveNodeKey(nodeKey);
+    const previousPrefill = runtime ? pendingPrefills.current.get(runtime.id) : undefined;
+    previousPrefill?.abort();
+    if (runtime) pendingPrefills.current.delete(runtime.id);
+    const controller = needsPrefill && runtime ? new AbortController() : undefined;
+    if (controller && runtime) pendingPrefills.current.set(runtime.id, controller);
+    const refresh = needsPrefill && runtime
+      ? workflowApi.prefillForm(runtime.id, controller?.signal)
+      : workflowApi.getInstance(instanceId);
+    void refresh.then((next) => {
+      if (requestId !== nodeOpenRequest.current) return;
+      if (needsPrefill && runtime) mergePrefilledRuntime(next, runtime.id);
+      else setInstance(next);
+    }).catch((reason: Error) => {
+      if (!controller?.signal.aborted && requestId === nodeOpenRequest.current) setNotice(reason.message);
+    }).finally(() => {
+      if (runtime && pendingPrefills.current.get(runtime.id) === controller) pendingPrefills.current.delete(runtime.id);
+    });
+  };
+
   const beginFormAmendment = (runtime: RuntimeNodeInstance) => {
     const initialDraft = Object.keys(runtime.draft).length > 0
       ? runtime.draft
@@ -166,6 +232,7 @@ export function StudentRuntimePage({
       ...current,
       [runtime.id]: structuredClone(initialDraft),
     }));
+    formDraftChanges.current.delete(runtime.id);
     setAmendingNodeId(runtime.id);
   };
 
@@ -174,11 +241,12 @@ export function StudentRuntimePage({
     field: string,
     value: unknown,
     fieldId?: string,
+    initialDraft?: Record<string, unknown>,
   ) => {
-    sequenceCapture.change(runtimeId, field, drafts[runtimeId]?.[field], value, fieldId);
+    sequenceCapture.change(runtimeId, field, (initialDraft ?? drafts[runtimeId])?.[field], value, fieldId);
     setDrafts((current) => ({
       ...current,
-      [runtimeId]: { ...(current[runtimeId] ?? {}), [field]: value },
+      [runtimeId]: { ...(initialDraft ?? current[runtimeId] ?? {}), [field]: value },
     }));
     if (fieldId) {
       setFieldErrorsByNode((current) => {
@@ -190,13 +258,41 @@ export function StudentRuntimePage({
     }
   };
 
+  const refreshRuntimeDraft = async (runtimeId: string) => {
+    const next = await workflowApi.getInstance(instanceId);
+    setInstance(next);
+    const updated = next.nodeInstances.find((node) => node.id === runtimeId);
+    if (updated) {
+      setDrafts((current) => ({
+        ...current,
+        [runtimeId]: updated.draft,
+      }));
+      formDraftRevisions.current.delete(runtimeId);
+      formDraftChanges.current.delete(runtimeId);
+      locallyUploadedFiles.current.delete(runtimeId);
+      setFieldErrorsByNode((current) => ({ ...current, [runtimeId]: {} }));
+    }
+  };
+
   const save = async (runtime: RuntimeNodeInstance) => {
     sequenceCapture.flush();
     setBusyNodeId(runtime.id);
     setNotice("");
     setActionWarning("");
     try {
-      setInstance(await workflowApi.saveNodeDraft(runtime.id, drafts[runtime.id] ?? {}));
+      const next = await workflowApi.saveNodeDraft(
+        runtime.id, activeDraft(runtime), formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision,
+      );
+      setInstance(next);
+      const saved = next.nodeInstances.find((node) => node.id === runtime.id);
+      if (saved && getDraftFile(saved.draft.file)?.fileId === getDraftFile(drafts[runtime.id]?.file)?.fileId) {
+        locallyUploadedFiles.current.delete(runtime.id);
+      }
+      if (saved && next.config.nodes.find((node) => node.id === runtime.nodeKey)?.kind === "form") {
+        formDraftRevisions.current.delete(runtime.id);
+        formDraftChanges.current.delete(runtime.id);
+        setDrafts((current) => ({ ...current, [runtime.id]: saved.draft }));
+      }
     } catch (reason) {
       setActionWarning(reason instanceof Error ? reason.message : "暂存失败");
     } finally {
@@ -209,6 +305,7 @@ export function StudentRuntimePage({
     setNotice("");
     try {
       const uploaded = await workflowApi.uploadFile(runtime.id, file);
+      locallyUploadedFiles.current.add(runtime.id);
       setDrafts((current) => ({
         ...current,
         [runtime.id]: {
@@ -238,10 +335,14 @@ export function StudentRuntimePage({
     try {
       const next = await workflowApi.submitNode(
         runtime.id,
-        drafts[runtime.id] ?? {},
+        activeDraft(runtime),
         `${runtime.id}-${Date.now()}`,
+        formDraftRevisions.current.get(runtime.id) ?? runtime.draftRevision,
       );
       setInstance(next);
+      formDraftRevisions.current.delete(runtime.id);
+      formDraftChanges.current.delete(runtime.id);
+      locallyUploadedFiles.current.delete(runtime.id);
       setFieldErrorsByNode((current) => ({ ...current, [runtime.id]: {} }));
       const submittedNode = next.nodeInstances.find((node) => node.id === runtime.id);
       const submittedConfigNode = next.config.nodes.find((node) => node.id === runtime.nodeKey);
@@ -268,6 +369,14 @@ export function StudentRuntimePage({
     } finally {
       setBusyNodeId(null);
     }
+  };
+
+  const activeDraft = (runtime: RuntimeNodeInstance) => {
+    if (activeNode?.kind === "form" && !formDraftRevisions.current.has(runtime.id) && amendingNodeId !== runtime.id) {
+      return runtime.draft;
+    }
+    if (activeNode?.kind === "file" && !locallyUploadedFiles.current.has(runtime.id)) return runtime.draft;
+    return drafts[runtime.id] ?? runtime.draft;
   };
 
   const retryAudit = async (runtime: RuntimeNodeInstance) => {
@@ -367,10 +476,7 @@ export function StudentRuntimePage({
       <StudentFlowTopology
         edges={instance.config.edges}
         nodes={instance.config.nodes}
-        onOpenNode={(nodeKey) => {
-          void workflowApi.getInstance(instanceId).then((value) => { setInstance(value); setActiveNodeKey(nodeKey); })
-            .catch((reason: Error) => setNotice(reason.message));
-        }}
+        onOpenNode={(nodeKey) => void openNode(nodeKey)}
         preview={preview}
         runtimeNodes={instance.nodeInstances}
       />
@@ -378,7 +484,8 @@ export function StudentRuntimePage({
         <RuntimeNodeDialog
           amendingApprovedForm={amendingNodeId === activeRuntime.id}
           busy={busyNodeId === activeRuntime.id}
-          draft={drafts[activeRuntime.id] ?? {}}
+          draft={activeDraft(activeRuntime)}
+          hasUnsavedFormEdits={formDraftRevisions.current.has(activeRuntime.id)}
           fieldErrors={fieldErrorsByNode[activeRuntime.id] ?? {}}
           key={activeRuntime.id}
           instanceId={instance.id}
@@ -388,23 +495,35 @@ export function StudentRuntimePage({
           node={activeNode}
           onBeginFormAmendment={() => beginFormAmendment(activeRuntime)}
           onClose={() => {
+            nodeOpenRequest.current += 1;
             setActiveNodeKey(null);
             setAmendingNodeId(null);
           }}
           onDownloadFile={(fileId) => void downloadFile(activeRuntime, fileId)}
           onDownloadTemplate={() => void downloadTemplate(activeRuntime)}
+          onMemoryFillApplied={() => refreshRuntimeDraft(activeRuntime.id)}
           onSave={() => void save(activeRuntime)}
           onRetryAudit={() => void retryAudit(activeRuntime)}
           onRefreshGrade={async () => { setInstance(await workflowApi.getInstance(instanceId)); }}
           onValidationFailed={(errors) => sequenceCapture.validation(activeRuntime.id, errors)}
           onSubmit={() => void submit(activeRuntime)}
           onUploadFile={(file) => uploadFile(activeRuntime, file)}
-          onUpdate={(field, value, fieldId) => updateDraft(
-            activeRuntime.id,
-            field,
-            value,
-            fieldId,
-          )}
+          onUpdate={(field, value, fieldId) => {
+            const initialDraft = activeDraft(activeRuntime);
+            if (activeNode.kind === "form") {
+              pendingPrefills.current.get(activeRuntime.id)?.abort();
+              pendingPrefills.current.delete(activeRuntime.id);
+            }
+            if (activeNode.kind === "form" && !formDraftRevisions.current.has(activeRuntime.id)) {
+              formDraftRevisions.current.set(activeRuntime.id, activeRuntime.draftRevision ?? 0);
+            }
+            if (activeNode.kind === "form") {
+              const changes = formDraftChanges.current.get(activeRuntime.id) ?? {};
+              changes[field] = value;
+              formDraftChanges.current.set(activeRuntime.id, changes);
+            }
+            updateDraft(activeRuntime.id, field, value, fieldId, activeNode.kind === "form" ? initialDraft : undefined);
+          }}
           onPreviewReview={preview && hasSequentialManualReview(activeNode) ? () => setPreviewReviewNode(activeNode.id) : undefined}
           runtime={activeRuntime}
         />
@@ -432,6 +551,7 @@ function RuntimeNodeDialog({
   amendingApprovedForm,
   busy,
   draft,
+  hasUnsavedFormEdits,
   fieldErrors,
   instanceId,
   flowName,
@@ -443,6 +563,7 @@ function RuntimeNodeDialog({
   onClose,
   onDownloadFile,
   onDownloadTemplate,
+  onMemoryFillApplied,
   onSave,
   onRetryAudit,
   onRefreshGrade,
@@ -455,6 +576,7 @@ function RuntimeNodeDialog({
   amendingApprovedForm: boolean;
   busy: boolean;
   draft: Record<string, unknown>;
+  hasUnsavedFormEdits: boolean;
   fieldErrors: Record<string, string>;
   instanceId: string;
   flowName: string;
@@ -466,6 +588,7 @@ function RuntimeNodeDialog({
   onClose: () => void;
   onDownloadFile: (fileId: string) => void;
   onDownloadTemplate: () => void;
+  onMemoryFillApplied: () => Promise<void>;
   onSave: () => void;
   onRetryAudit: () => void;
   onRefreshGrade: () => Promise<void>;
@@ -503,11 +626,11 @@ function RuntimeNodeDialog({
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (document.querySelector('dialog[open], [role="alertdialog"]')) return;
       event.preventDefault();
-      onClose();
+      closeNode();
     };
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [onClose]);
+  });
 
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
@@ -543,6 +666,17 @@ function RuntimeNodeDialog({
   const [scanState, setScanState] = useState<{ scans: RuntimeScanFile[]; uploading: boolean }>({ scans: [], uploading: false });
   const updateScanState = useCallback((value: { scans: RuntimeScanFile[]; uploading: boolean }) => setScanState(value), []);
   const [replacingAuditMaterial, setReplacingAuditMaterial] = useState(false);
+  const [memoryFillStatus, setMemoryFillStatus] = useState<MemoryFillPreviewResponse["status"] | null>(null);
+  const [memoryFillPreview, setMemoryFillPreview] = useState<MemoryFillPreviewPayload | null>(null);
+  const [memoryFillSelectedItemRefs, setMemoryFillSelectedItemRefs] = useState<Set<string>>(() => new Set());
+  const [memoryFillBusy, setMemoryFillBusy] = useState(false);
+  const [applyingMemoryFill, setApplyingMemoryFill] = useState(false);
+  const [applicationUncertain, setApplicationUncertain] = useState(false);
+  const [memoryFillError, setMemoryFillError] = useState("");
+  const [editedMemoryFieldIds, setEditedMemoryFieldIds] = useState<Set<string>>(() => new Set());
+  const memoryFillOperationRef = useRef<string | null>(null);
+  const memoryFillPollTimerRef = useRef<number | null>(null);
+  const pendingApplicationRef = useRef(false);
   const approvedForm = runtime.status === "approved" && node.kind === "form";
   const awaitingReview = runtime.status === "reviewing" || runtime.status === "submitted";
   const deadlinePassed = Boolean(
@@ -632,7 +766,7 @@ function RuntimeNodeDialog({
   const templateRequired = Boolean(runtime.template);
   const referenceFiles = nodeReferences(node);
   const uploadUnlocked = !templateRequired || runtime.templateDownloaded;
-  const fileBusy = busy || isUploadingFile || !uploadUnlocked;
+  const fileBusy = busy || applyingMemoryFill || applicationUncertain || isUploadingFile || !uploadUnlocked;
   const scanRequired = node.kind === "confirmation" && (
     Boolean(runtime.template) || node.scanAuditEnabled === true || Boolean(node.fileReviewSteps?.length)
   );
@@ -655,7 +789,7 @@ function RuntimeNodeDialog({
   const answeredCount = node.kind === "answer_sheet"
     ? answerSheetQuestionCount - countUnansweredQuestions(node.answerSheet?.questions ?? [], displayedPayload)
     : 0;
-  const submitDisabled = busy
+  const submitDisabled = busy || applyingMemoryFill || applicationUncertain
     || (node.kind === "branch" && !node.branches?.some((option) => option.id === draft.branchId))
     || (node.kind === "file" && (!uploadUnlocked || !fileReady || isUploadingFile))
     || Boolean(scanBlocker);
@@ -664,6 +798,35 @@ function RuntimeNodeDialog({
     : node.kind === "answer_sheet" && node.answerSheet
       ? validateAnswerSheetSubmission(node.answerSheet, draft, true)
       : {};
+  const configuredFieldIds = new Set(node.memoryFill?.fields
+    ?.filter((field) => !field.sourceForm)
+    .map((field) => field.fieldId));
+  // The published acceptance flow may still carry the manual preview instruction.
+  const requirement = node.kind === "form" && node.memoryFill?.fields?.some((field) => field.sourceForm)
+    && node.requirement?.trim() === "先留空前三项，使用记忆填写获取建议。论文主要内容按实际情况填写。"
+    ? "论文主要内容按实际情况填写。"
+    : node.requirement;
+  const normalizedFormFields = normalizeFormFields(node.infoFields ?? []);
+  const memoryFillFieldIds = normalizedFormFields
+    .filter((field) => configuredFieldIds.has(field.id) && isEmptyFormValue(draft[field.answerKey]))
+    .map((field) => field.id);
+  const workbookMemoryFill = node.kind === "file" && Boolean(node.memoryFill?.cells?.length)
+    && Boolean(runtime.template && runtime.templateDownloaded);
+  const memoryFillEnabled = !preview && writableStatuses.has(runtime.status) && !deadlinePassed
+    && (workbookMemoryFill || (node.kind === "form" && configuredFieldIds.size > 0));
+  const canStartMemoryFill = memoryFillEnabled && !busy && !isUploadingFile && !hasUnsavedFormEdits
+    && (workbookMemoryFill ? !fileReady && !getDraftFile(runtime.draft.file)?.fileId : memoryFillFieldIds.length > 0);
+  const displayedMemoryFill = preview ? [] : (runtime.draftMemoryFill ?? []).filter((item) => {
+    const field = normalizedFormFields.find(({ id }) => id === item.fieldId);
+    return field && !editedMemoryFieldIds.has(item.fieldId)
+      && formatFormAnswer(field, draft[field.answerKey]) === formatFormAnswer(field, runtime.draft[field.answerKey]);
+  });
+  const runtimeDraftFileId = getDraftFile(runtime.draft.file)?.fileId;
+  const displayedMemoryFileSources = !preview && node.kind === "file"
+    && typeof runtimeDraftFileId === "string"
+    && pendingFile?.fileId === runtimeDraftFileId
+    ? runtime.draftMemoryFileSources ?? []
+    : [];
   const visibleFieldErrors = Object.fromEntries(
     Object.entries({ ...clientFieldErrors, ...fieldErrors }).filter(([fieldId]) =>
       submitAttempted || touchedFieldIds.has(fieldId) || Boolean(fieldErrors[fieldId]),
@@ -684,7 +847,41 @@ function RuntimeNodeDialog({
     setSubmitAttempted(false);
     setTouchedFieldIds(new Set());
     setReplacingAuditMaterial(false);
+    setEditedMemoryFieldIds(new Set());
   }, [runtime.attemptNo]);
+
+  const stopMemoryFillPolling = () => {
+    if (memoryFillPollTimerRef.current !== null) {
+      window.clearTimeout(memoryFillPollTimerRef.current);
+      memoryFillPollTimerRef.current = null;
+    }
+  };
+  const resetMemoryFill = () => {
+    stopMemoryFillPolling();
+    setMemoryFillStatus(null);
+    setMemoryFillPreview(null);
+    setMemoryFillSelectedItemRefs(new Set());
+    setMemoryFillBusy(false);
+    setMemoryFillError("");
+  };
+
+  useEffect(() => {
+    const operationId = memoryFillOperationRef.current;
+    if (!operationId || pendingApplicationRef.current) return;
+    memoryFillOperationRef.current = null;
+    resetMemoryFill();
+    setMemoryFillError("填写草稿已变化，请重新获取建议。");
+    void workflowApi.cancelMemoryFillPreview(runtime.id, operationId).catch(() => undefined);
+  }, [runtime.id, runtime.attemptNo, runtime.draftRevision, memoryFillEnabled, hasUnsavedFormEdits, fileReady]);
+
+  useEffect(() => () => {
+    stopMemoryFillPolling();
+    const operationId = memoryFillOperationRef.current;
+    memoryFillOperationRef.current = null;
+    if (operationId && !pendingApplicationRef.current) {
+      void workflowApi.cancelMemoryFillPreview(runtime.id, operationId).catch(() => undefined);
+    }
+  }, [runtime.id]);
 
   useEffect(() => {
     if (!runtime.templateDownloaded) return;
@@ -761,6 +958,178 @@ function RuntimeNodeDialog({
     });
   };
 
+  const pollMemoryFillPreview = async (operationId: string) => {
+    try {
+      const response = await workflowApi.getMemoryFillPreview(runtime.id, operationId);
+      if (memoryFillOperationRef.current !== operationId) return;
+      const normalized = normalizeMemoryFillPreview(response);
+      if (response.operationId !== operationId) throw new Error("填写预览与当前请求不匹配。");
+      const preview = normalized.preview;
+      if (normalized.status === "ready" && (!preview || preview.draftRevision !== runtime.draftRevision)) {
+        setMemoryFillStatus("expired");
+        setMemoryFillBusy(false);
+        return;
+      }
+      setMemoryFillStatus(normalized.status);
+      setMemoryFillPreview(preview);
+      if (preview) setMemoryFillSelectedItemRefs(new Set(preview.items.map((item) => item.itemRef)));
+      if (isMemoryFillTerminalStatus(normalized.status)) {
+        setMemoryFillBusy(false);
+        return;
+      }
+      memoryFillPollTimerRef.current = window.setTimeout(() => {
+        void pollMemoryFillPreview(operationId);
+      }, 1_000);
+    } catch (reason) {
+      if (memoryFillOperationRef.current !== operationId) return;
+      setMemoryFillStatus(reason instanceof ApiError && reason.status === 409 ? "expired" : "failed");
+      setMemoryFillError(reason instanceof Error ? reason.message : "记忆填写预览暂不可用");
+      setMemoryFillBusy(false);
+    }
+  };
+
+  const startMemoryFill = async () => {
+    if (!canStartMemoryFill || memoryFillBusy || applyingMemoryFill || applicationUncertain) return;
+    const previousOperationId = memoryFillOperationRef.current;
+    resetMemoryFill();
+    const operationId = createMemoryFillOperationId();
+    memoryFillOperationRef.current = operationId;
+    setMemoryFillStatus("queued");
+    setMemoryFillPreview(null);
+    setMemoryFillSelectedItemRefs(new Set());
+    setMemoryFillError("");
+    setMemoryFillBusy(true);
+    try {
+      if (previousOperationId) {
+        await workflowApi.cancelMemoryFillPreview(runtime.id, previousOperationId).catch(() => undefined);
+      }
+      if (memoryFillOperationRef.current !== operationId) return;
+      await workflowApi.createMemoryFillPreview(
+        runtime.id, operationId, workbookMemoryFill ? [] : memoryFillFieldIds,
+        workbookMemoryFill ? "workbook" : "form",
+      );
+      if (memoryFillOperationRef.current !== operationId) {
+        await workflowApi.cancelMemoryFillPreview(runtime.id, operationId).catch(() => undefined);
+        return;
+      }
+      await pollMemoryFillPreview(operationId);
+    } catch (reason) {
+      if (memoryFillOperationRef.current !== operationId) return;
+      setMemoryFillStatus("failed");
+      setMemoryFillError(reason instanceof Error ? reason.message : "记忆填写预览暂不可用");
+      setMemoryFillBusy(false);
+    }
+  };
+
+  const cancelMemoryFill = async () => {
+    const operationId = memoryFillOperationRef.current;
+    if (!operationId || applyingMemoryFill || applicationUncertain) return;
+    memoryFillOperationRef.current = null;
+    resetMemoryFill();
+    try {
+      await workflowApi.cancelMemoryFillPreview(runtime.id, operationId);
+    } catch (reason) {
+      if (!memoryFillOperationRef.current && !(reason instanceof ApiError && reason.status === 404)) {
+        setMemoryFillError(reason instanceof Error ? reason.message : "取消记忆填写失败");
+      }
+    }
+  };
+
+  const closeNode = () => {
+    if (!applyingMemoryFill) onClose();
+  };
+
+  const applyMemoryFill = async () => {
+    const operationId = memoryFillOperationRef.current;
+    if (!operationId || !memoryFillPreview || memoryFillSelectedItemRefs.size === 0 || applyingMemoryFill
+      || (!applicationUncertain && (!canStartMemoryFill || memoryFillPreview.draftRevision !== runtime.draftRevision))) return;
+    pendingApplicationRef.current = true;
+    setApplyingMemoryFill(true);
+    setMemoryFillError("");
+    const body = {
+      operationId,
+      fillPlanRef: memoryFillPreview.fillPlanRef,
+      itemRefs: [...memoryFillSelectedItemRefs],
+      expectedDraftRevision: memoryFillPreview.draftRevision,
+    };
+    const signal = AbortSignal.timeout(65_000);
+    const readStatus = async () => {
+      const application = await workflowApi.getMemoryFillApplication(runtime.id, operationId, signal);
+      if (application.operationId !== operationId) throw new Error("采用回执与当前请求不匹配。");
+      return application.status;
+    };
+    let keepOperation = true;
+    const submitApplication = async () => {
+      try {
+        const result = await workflowApi.applyMemoryFill(runtime.id, body, signal);
+        if (result.operationId !== operationId) throw new Error("采用回执与当前请求不匹配。");
+        return result.status;
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status < 500 && reason.status !== 429) {
+          keepOperation = false;
+        }
+        throw reason;
+      }
+    };
+    try {
+      let status: Awaited<ReturnType<typeof readStatus>>;
+      if (applicationUncertain) {
+        status = await readStatus();
+        if (status === "ready") {
+          if (!canStartMemoryFill || runtime.draftRevision !== body.expectedDraftRevision) {
+            keepOperation = false;
+            throw new ApiError(409, "草稿已变化，请重新获取建议。");
+          }
+          status = await submitApplication();
+        }
+      } else {
+        try {
+          status = await submitApplication();
+        } catch (reason) {
+          if (!keepOperation || signal.aborted) throw reason;
+          status = await readStatus();
+        }
+      }
+
+      while (status === "processing" && memoryFillOperationRef.current === operationId) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 2_000));
+        if (memoryFillOperationRef.current !== operationId) return;
+        status = await readStatus();
+      }
+      if (memoryFillOperationRef.current !== operationId) return;
+      if (status !== "applied") {
+        if (status === "ready" || status === "queued" || status === "running") {
+          throw new Error("暂未确认采用结果，请再次查询。");
+        }
+        keepOperation = false;
+        const message = status === "failed" ? "采用记忆填写失败，请重新获取建议。"
+          : status === "cancelled" ? "填写操作已取消，请重新获取建议。"
+          : "填写预览已结束，请重新获取建议。";
+        throw new Error(message);
+      }
+      await onMemoryFillApplied();
+      memoryFillOperationRef.current = null;
+      setApplicationUncertain(false);
+      setEditedMemoryFieldIds(new Set());
+      setMemoryFillStatus("applied");
+      setMemoryFillPreview(null);
+      setMemoryFillSelectedItemRefs(new Set());
+    } catch (reason) {
+      if (memoryFillOperationRef.current !== operationId) return;
+      setApplicationUncertain(keepOperation);
+      if (!keepOperation) {
+        memoryFillOperationRef.current = null;
+        resetMemoryFill();
+      }
+      setMemoryFillError(keepOperation
+        ? "暂未确认采用结果，请再次查询。"
+        : reason instanceof Error ? reason.message : "采用记忆填写失败，请重试。");
+    } finally {
+      pendingApplicationRef.current = memoryFillOperationRef.current === operationId;
+      setApplyingMemoryFill(false);
+    }
+  };
+
   const handleSubmit = () => {
     if (submitDisabled || !effectivelyWritable) return;
     if ((node.kind === "form" || node.kind === "answer_sheet") && Object.keys(clientFieldErrors).length > 0) {
@@ -802,7 +1171,7 @@ function RuntimeNodeDialog({
     {referenceFiles.length ? <small className="runtime-material-note">填写参考为可选资料，不影响材料提交。</small> : null}
   </>;
   return (
-    <div className="runtime-node-dialog-backdrop" onMouseDown={onClose}>
+    <div className="runtime-node-dialog-backdrop" onMouseDown={closeNode}>
       <div className={`runtime-workspace${!preview && assistantOpen ? " is-assistant-open" : ""}`} role="dialog" aria-modal="true" aria-label={node.title}
         ref={workspaceRef} onMouseDown={(event) => event.stopPropagation()}>
       <section
@@ -813,9 +1182,9 @@ function RuntimeNodeDialog({
           <div>
             {completedBranch ? null : <span>{statusLabels[runtime.status]}</span>}
             <h2>{node.title}</h2>
-            {node.kind !== "announcement" && node.requirement?.trim() ? <div className="runtime-node-description">
+            {node.kind !== "announcement" && requirement?.trim() ? <div className="runtime-node-description">
               <span className="runtime-description-icon" aria-hidden="true">!</span>
-              <p>{node.requirement}</p>
+              <p>{requirement}</p>
             </div> : null}
             {completedBranch ? <p className="runtime-branch-requirement">分支选择已完成，可返回流程查看对应任务。</p> : null}
             {node.kind === "answer_sheet" ? (
@@ -835,7 +1204,7 @@ function RuntimeNodeDialog({
               </div>
             ) : null}
           </div>
-          <button aria-label="关闭填写窗口" onClick={onClose} type="button">×</button>
+          <button aria-label="关闭填写窗口" disabled={applyingMemoryFill} onClick={closeNode} type="button">×</button>
         </header>
         {runtime.effectiveDeadline ? (
           <p className="runtime-deadline">
@@ -857,6 +1226,24 @@ function RuntimeNodeDialog({
         {["file", "confirmation"].includes(node.kind) && runtime.status === "approved" ? <CompletedReviewFeedback runtime={runtime} /> : null}
         {["file", "confirmation"].includes(node.kind) && !runtime.reviewTimeline?.length ? <ManualFeedbackList feedback={(runtime.feedback ?? []).filter((item) => !item.historical)} student /> : null}
         </div>
+        {displayedMemoryFileSources.length ? (
+          <section aria-label="Excel 记忆填写来源" className="runtime-memory-file-sources">
+            <h3>Excel 记忆填写来源</h3>
+            <ul>
+              {displayedMemoryFileSources.map((source) => (
+                <li key={source.fieldId}>
+                  <div className="runtime-memory-file-source-heading">
+                    <strong>{source.fieldLabel}</strong>
+                    <span>{source.sheetName}!{source.cellAddress}</span>
+                  </div>
+                  <small className="runtime-memory-fill-source">
+                    {source.status === "proposed" ? "待核实 · " : ""}{source.sourceDescription}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {node.kind === "confirmation" && !scanRequired && writable ? referenceFiles.map((asset) => <NodeReferenceCard key={asset.assetId} asset={asset} nodeInstanceId={runtime.id} label="参考示例" />) : null}
         {node.kind === "announcement" && node.requirement?.trim() ? (
           <section aria-label="公告正文" className="runtime-announcement-body runtime-node-description">
@@ -917,13 +1304,20 @@ function RuntimeNodeDialog({
             <small>{runtime.requiresResubmission ? "原选择已撤销，可重新选择分支。" : "提交后不可更改选择。"}</small>
           </fieldset> : null}
           {node.kind === "form" ? (
-            <RuntimeFormFields
-              errors={visibleFieldErrors}
-              fields={node.infoFields}
-              onBlur={(fieldId) => setTouchedFieldIds((current) => new Set(current).add(fieldId))}
-              onUpdate={(answerKey, value, fieldId) => onUpdate(answerKey, value, fieldId)}
-              payload={draft}
-            />
+            <>
+              <RuntimeFormFields
+                disabled={busy || applyingMemoryFill || applicationUncertain}
+                errors={visibleFieldErrors}
+                fields={node.infoFields}
+                memoryFill={displayedMemoryFill}
+                onBlur={(fieldId) => setTouchedFieldIds((current) => new Set(current).add(fieldId))}
+                onUpdate={(answerKey, value, fieldId) => {
+                  if (fieldId) setEditedMemoryFieldIds((current) => new Set(current).add(fieldId));
+                  onUpdate(answerKey, value, fieldId);
+                }}
+                payload={draft}
+              />
+            </>
           ) : null}
           {node.kind === "answer_sheet" ? (
             <RuntimeAnswerSheet
@@ -989,15 +1383,20 @@ function RuntimeNodeDialog({
                         ? "文件已上传，可提交"
                         : "点击选择或拖拽文件到此处"}
                 </strong>
-                <small>
-                  {isUploadingFile
-                    ? `${uploadingFileName}，请勿关闭窗口`
-                    : needsFileReplacement
-                      ? `${getDraftFileName(runtime.submission.file)} · ${formatFileSize(submittedFile?.size)}`
-                      : fileReady
-                        ? `${getDraftFileName(draft.file)} · ${formatFileSize(pendingFile?.size)}`
-                        : "选择后将自动上传"}
-                </small>
+                <span className="runtime-file-workspace-filename">
+                  <small>
+                    {isUploadingFile
+                      ? `${uploadingFileName}，请勿关闭窗口`
+                      : needsFileReplacement
+                        ? `${getDraftFileName(runtime.submission.file)} · ${formatFileSize(submittedFile?.size)}`
+                        : fileReady
+                          ? `${getDraftFileName(draft.file)} · ${formatFileSize(pendingFile?.size)}`
+                          : "选择后将自动上传"}
+                  </small>
+                  {!isUploadingFile && displayedMemoryFileSources.length > 0 ? (
+                    <span className="runtime-memory-fill-tag">记忆填写</span>
+                  ) : null}
+                </span>
               </span>
               </label>
               <div className="runtime-file-inline-actions">
@@ -1038,6 +1437,95 @@ function RuntimeNodeDialog({
                 templateLocked={Boolean(runtime.template && !runtime.templateDownloaded)}
               />
             </div>
+          ) : null}
+          {memoryFillEnabled ? (
+            <section className="runtime-memory-fill-panel" aria-label="使用记忆填写">
+              <div className="runtime-memory-fill-entry">
+                <div>
+                  <strong>使用记忆填写</strong>
+                  {hasUnsavedFormEdits ? <small>请先暂存当前修改。</small> : null}
+                  {workbookMemoryFill && (fileReady || getDraftFile(runtime.draft.file)?.fileId) ? <small>当前已有待提交附件。</small> : null}
+                </div>
+                <button
+                  disabled={!canStartMemoryFill || memoryFillBusy || applyingMemoryFill || applicationUncertain}
+                  onClick={() => void startMemoryFill()}
+                  type="button"
+                >
+                  {memoryFillBusy && !memoryFillPreview ? "正在生成" : "获取建议"}
+                </button>
+              </div>
+              {memoryFillStatus === "queued" || memoryFillStatus === "running" ? (
+                <div className="runtime-memory-fill-progress">
+                  <p className="runtime-memory-fill-status" role="status">正在生成填写建议，请稍候。</p>
+                  <button onClick={() => void cancelMemoryFill()} type="button">取消</button>
+                </div>
+              ) : null}
+              {memoryFillStatus === "empty" ? (
+                <p className="runtime-memory-fill-status">当前没有可采用的记忆填写建议。</p>
+              ) : null}
+              {memoryFillStatus === "expired" ? (
+                <p className="runtime-memory-fill-status" role="status">填写预览已过期，请重新获取建议。</p>
+              ) : null}
+              {memoryFillStatus === "applied" ? (
+                <p className="runtime-memory-fill-status" role="status">{workbookMemoryFill ? "Excel 副本已保存到待提交附件。" : "选中字段已保存到草稿。"}</p>
+              ) : null}
+              {workbookMemoryFill && applyingMemoryFill ? (
+                <p className="runtime-memory-fill-status" role="status">正在等待 Excel 副本生成结果。</p>
+              ) : null}
+              {memoryFillStatus === "failed" || memoryFillError ? (
+                <p className="runtime-memory-fill-status is-error" role="alert">{memoryFillError || "记忆填写预览暂不可用，请稍后重试。"}</p>
+              ) : null}
+              {memoryFillPreview ? (
+                <div className="runtime-memory-fill-preview">
+                  <div className="runtime-memory-fill-preview-heading">
+                    <strong>填写建议</strong>
+                    <button disabled={applyingMemoryFill || applicationUncertain} onClick={() => void cancelMemoryFill()} type="button">取消</button>
+                  </div>
+                  <ul>
+                    {memoryFillPreview.items.map((item) => {
+                      const field = normalizedFormFields.find(({ id }) => id === item.fieldId);
+                      const value = !workbookMemoryFill && field ? formatFormAnswer(field, item.value)
+                        : typeof item.value === "boolean" ? (item.value ? "TRUE" : "FALSE")
+                        : String(item.value);
+                      return (
+                        <li key={item.itemRef}>
+                          <label>
+                            <input
+                              checked={memoryFillSelectedItemRefs.has(item.itemRef)}
+                              disabled={applyingMemoryFill || applicationUncertain}
+                              onChange={(event) => {
+                                const { checked } = event.currentTarget;
+                                setMemoryFillSelectedItemRefs((current) => {
+                                  const next = new Set(current);
+                                  if (checked) next.add(item.itemRef);
+                                  else next.delete(item.itemRef);
+                                  return next;
+                                });
+                              }}
+                              type="checkbox"
+                            />
+                            <span>
+                              <strong>{item.fieldLabel}{item.sheetName && item.cellAddress ? ` · ${item.sheetName}!${item.cellAddress}` : ""}</strong>
+                              <span>{value}</span>
+                              <small>{item.memoryStatus === "proposed" ? "待核实" : "active"} · {item.sourceDescription}</small>
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <button
+                    className="primary-action"
+                    disabled={applyingMemoryFill || memoryFillSelectedItemRefs.size === 0
+                      || (!applicationUncertain && (!canStartMemoryFill || runtime.draftRevision !== memoryFillPreview.draftRevision))}
+                    onClick={() => void applyMemoryFill()}
+                    type="button"
+                  >
+                    {applyingMemoryFill ? "正在处理" : applicationUncertain ? "查询采用结果" : workbookMemoryFill ? "生成 Excel 副本" : "采用选中字段"}
+                  </button>
+                </div>
+              ) : null}
+            </section>
           ) : null}
           <div className="runtime-node-actions">
             <button disabled={fileBusy} onClick={onSave}>
@@ -1139,6 +1627,46 @@ function RuntimeNodeDialog({
       ) : null}
     </div>
   );
+}
+
+function normalizeMemoryFillPreview(response: MemoryFillPreviewResponse): {
+  status: MemoryFillPreviewResponse["status"];
+  preview: MemoryFillPreviewPayload | null;
+} {
+  if (response.preview) {
+    return { status: response.status, preview: response.preview };
+  }
+  if (response.fillPlanRef && response.items) {
+    return {
+      status: response.status,
+      preview: {
+        fillPlanRef: response.fillPlanRef,
+        draftRevision: response.draftRevision ?? 0,
+        items: response.items,
+      },
+    };
+  }
+  return { status: response.status, preview: null };
+}
+
+function isMemoryFillTerminalStatus(status: MemoryFillPreviewResponse["status"]): boolean {
+  return status !== "queued" && status !== "running";
+}
+
+function isEmptyFormValue(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value === "string") return !value.trim();
+  if (typeof value !== "object") return false;
+  if ("selectedOptionId" in value) return !value.selectedOptionId;
+  return "selectedOptionIds" in value && Array.isArray(value.selectedOptionIds)
+    && value.selectedOptionIds.length === 0;
+}
+
+function createMemoryFillOperationId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `memory-fill-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function SubmitConfirmationMessage({

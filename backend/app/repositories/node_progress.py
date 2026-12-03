@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from app.core.database import get_connection
 from app.domain.workflow_revision import reachable_successors
 from app.domain.workflow_runtime import node_by_key, parse_datetime, pending_node_status
+from app.domain.memory_consistency import private_submission
 from app.repositories.branch_state import node_is_ready
 from app.repositories.flow_instances import _set_student_deadline, get_version_progress
 from app.repositories.flow_runtime_state import effective_deadline, version_config
@@ -25,7 +26,9 @@ def _context(connection, instance_id, node_key, teacher_id):
     if row is None:
         raise KeyError(instance_id)
     config = version_config(connection, row['flow_version_id'])
-    node_by_key(config, node_key)
+    node = node_by_key(config, node_key)
+    if private_submission(node):
+        raise KeyError(node_key)
     return row, config
 
 
@@ -65,6 +68,8 @@ def get_node_progress(version_id, node_key, teacher_id):
     with get_connection() as connection:
         config = version_config(connection, version_id)
         node = node_by_key(config, node_key)
+        if private_submission(node):
+            raise KeyError(node_key)
         students = []
         for student in progress['students']:
             item = next((n for n in student['nodes'] if n['nodeKey'] == node_key), None)

@@ -5,6 +5,7 @@ from app.core.database import get_connection
 from app.repositories.flow_runtime_state import version_config
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_runtime import node_by_key
+from app.domain.memory_consistency import private_submission
 
 
 CURRENT_MATERIAL_STATUSES = ("reviewing", "approved", "rejected", "audit_error")
@@ -88,6 +89,7 @@ def _material_nodes(config: dict[str, object]) -> list[dict[str, object]]:
         for node in nodes
         if isinstance(node, dict)
         and (node.get("kind") == "file" or confirmation_requires_scans(node))
+        and not private_submission(node)
     ]
 
 
@@ -259,7 +261,7 @@ def get_teacher_material_library_file(
         node = node_by_key(config, str(row["node_key"]))
     except KeyError as exc:
         raise KeyError(file_id) from exc
-    if not (node.get("kind") == "file" or confirmation_requires_scans(node)):
+    if private_submission(node) or not (node.get("kind") == "file" or confirmation_requires_scans(node)):
         raise KeyError(file_id)
     return TeacherMaterialLibraryDownload(
         file_id=str(row["file_id"]),
@@ -381,7 +383,7 @@ def get_node_instance_materials(
             raise KeyError(node_instance_id)
         config = version_config(connection, context["version_id"])
         node = node_by_key(config, str(context["node_key"]))
-        if not (node.get("kind") == "file" or confirmation_requires_scans(node)):
+        if private_submission(node) or not (node.get("kind") == "file" or confirmation_requires_scans(node)):
             raise TeacherMaterialSelectionError("当前节点不产生上传材料")
         rows = connection.execute(
             """

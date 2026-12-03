@@ -12,6 +12,7 @@ from app.services.material_archive import build_version_submission_archive, clea
 from app.services.security import utc_now_iso
 
 logger = logging.getLogger(__name__)
+SAFE_PRIVATE_EXPORT_MARKER = ".moyin-private-submissions-filtered-v1"
 
 
 def export_job_directory(job_id: str) -> Path:
@@ -48,6 +49,7 @@ def package_next_export():
     try:
         selection = get_version_submission_export(job["version_id"], job["teacher_id"])
         archive = build_version_submission_archive(selection, directory=directory)
+        (directory / SAFE_PRIVATE_EXPORT_MARKER).write_text("filtered", encoding="ascii")
         expires = (datetime.now(UTC) + timedelta(days=7)).isoformat()
         with get_connection() as db:
             updated = db.execute("""UPDATE material_export_jobs SET status = 'completed', filename = ?,

@@ -3,10 +3,14 @@
 import re
 
 SCRIPT_ID = "memory-consistency"
-OBSERVE_STEP = 2_147_483_647
+CONSISTENCY_STEP = 2_147_483_647
 SEMANTIC_VERSION = 2
 _VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
 _LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
+
+
+def private_submission(node: dict) -> bool:
+    return node.get("kind") in {"form", "file"} and node.get("consistencyReview") is not None
 
 
 def compile_consistency(node: dict) -> dict | None:
@@ -14,7 +18,7 @@ def compile_consistency(node: dict) -> dict | None:
     if rule is None:
         return None
     if (not isinstance(rule, dict) or set(rule) - {"mode", "ruleText", "modelCardId", "cells"}
-            or rule.get("mode") not in ("observe", "enforce")
+            or rule.get("mode", "enforce") not in ("observe", "enforce")
             or node.get("kind") not in {"form", "file"}):
         raise ValueError("记忆一致性审核配置无效")
     text = rule.get("ruleText")
@@ -56,5 +60,5 @@ def compile_consistency(node: dict) -> dict | None:
             raise ValueError("Excel 单元格已重复登记")
     elif cells:
         raise ValueError("表单规则使用已发布的表单字段")
-    return {"schemaVersion": SEMANTIC_VERSION, "mode": rule["mode"], "ruleText": text.strip(),
+    return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce", "ruleText": text.strip(),
             "variables": variables, "cells": cells}

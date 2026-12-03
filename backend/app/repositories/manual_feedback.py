@@ -136,13 +136,23 @@ def save_feedback(node_instance_id, teacher_id, evidence_hash, revision, remark)
 
 def feedback_download(file_id, *, teacher_id=None, student_id=None):
     with get_connection() as connection:
-        file = connection.execute('SELECT f.*, i.student_account_id, v.flow_id FROM audit_manual_feedback_files f JOIN flow_instances i ON i.id = f.flow_instance_id JOIN flow_versions v ON v.id = i.flow_version_id WHERE f.id = ?', (file_id,)).fetchone()
+        file = connection.execute('''SELECT f.*, i.student_account_id, i.flow_version_id,
+            v.flow_id, n.node_key FROM audit_manual_feedback_files f
+            JOIN flow_instances i ON i.id = f.flow_instance_id
+            JOIN flow_versions v ON v.id = i.flow_version_id
+            JOIN node_instances n ON n.id = f.node_instance_id WHERE f.id = ?''', (file_id,)).fetchone()
         if file is None:
             raise KeyError(file_id)
         if teacher_id is not None:
+            from app.domain.memory_consistency import private_submission
+            from app.domain.workflow_runtime import node_by_key
+            from app.repositories.flow_runtime_state import version_config
+
             # The node may have been replaced by a published revision; authorize by the surviving instance.
             owner = connection.execute('SELECT 1 FROM flows WHERE id = ? AND owner_id = ?', (file['flow_id'], str(teacher_id))).fetchone()
             if owner is None:
+                raise KeyError(file_id)
+            if private_submission(node_by_key(version_config(connection, file['flow_version_id']), file['node_key'])):
                 raise KeyError(file_id)
             assert_student_roster_access(connection, file['flow_id'], file['student_account_id'])
         else:

@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { matchFormFields } from '../runtime/memory-agent/audit-job-runner.mts';
+
+const config = {
+  baseUrl: 'https://model.invalid',
+  apiKey: 'test-key',
+  model: 'test-model',
+  timeoutMs: 1_000,
+};
+
+function modelResponse(content: unknown, inspect?: (body: Record<string, unknown>) => void) {
+  return async (_url: string | URL | Request, init?: RequestInit) => {
+    inspect?.(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+}
+
+test('matches a semantic field and extracts the exact major from a major-plus-class source', async () => {
+  let sentValue = false;
+  const result = await matchFormFields({
+    flowTitle: '第二学年信息',
+    nodeTitle: '专业信息确认',
+    fields: [{ ref: 'f1', label: '所学专业' }],
+    memories: [
+      { ref: 'm1', label: '专业班级', value: '软件工程专业，2024级1班', flowTitle: '第一学年信息', nodeTitle: '学生信息收集' },
+    ],
+  }, config, modelResponse({
+    matches: { f1: { sources: [{ ref: 'm1', value: '软件工程专业' }] } },
+  }, (body) => {
+    const messages = body.messages as { content: string }[];
+    sentValue = messages[1].content.includes('软件工程专业，2024级1班');
+  }));
+
+  assert.equal(sentValue, true);
+  assert.deepEqual(result.matches.f1, {
+    sources: [{ ref: 'm1', value: '软件工程专业' }],
+  });
+});
+
+test('leaves ambiguous extracted source text blank', async () => {
+  const result = await matchFormFields({
+    flowTitle: '学籍确认',
+    nodeTitle: '学籍补充',
+    fields: [{ ref: 'f1', label: '专业' }],
+    memories: [
+      { ref: 'm1', label: '专业班级', value: '软件工程班，工程管理二班', flowTitle: '新生登记', nodeTitle: '新生信息' },
+    ],
+  }, config, modelResponse({
+    matches: { f1: { sources: [{ ref: 'm1', value: '工程' }] } },
+  }));
+
+  assert.deepEqual(result.matches, {});
+});
+
+test('includes every value from a selected historical field group', async () => {
+  const result = await matchFormFields({
+    flowTitle: '培养信息确认',
+    nodeTitle: '专业核对',
+    fields: [{ ref: 'f1', label: '专业' }],
+    memories: [
+      { ref: 'm1', label: '专业班级', value: '软件工程专业，2024级1班', flowTitle: '第一阶段', nodeTitle: '学生信息收集' },
+      { ref: 'm2', label: '专业班级', value: '软件工程专业，2024级2班', flowTitle: '第一阶段', nodeTitle: '学生信息收集' },
+    ],
+  }, config, modelResponse({
+    matches: { f1: { sources: [{ ref: 'm1', value: '软件工程专业' }] } },
+  }));
+
+  assert.deepEqual(result.matches, {});
+});

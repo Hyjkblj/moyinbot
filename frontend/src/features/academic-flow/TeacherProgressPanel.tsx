@@ -68,8 +68,8 @@ export function TeacherProgressPanel({
     nodes.filter((node) => node.kind === "form").map((node) => node.id),
   );
   const materialNodes = nodes.filter(
-    (node) => node.kind === "file" || (node.kind === "confirmation" && Boolean(node.templateAsset))
-      || (node.kind === "form" && Boolean(node.consistencyReview)),
+    (node) => (node.kind === "file" && !node.consistencyReview)
+      || (node.kind === "confirmation" && Boolean(node.templateAsset)),
   );
   const materialNodeKeys = new Set(materialNodes.map((node) => node.id));
   const deadlineAnswerReleaseNodeKeys = new Set(
@@ -758,18 +758,6 @@ export function TeacherProgressPanel({
             </dl>
             {submissionDetail.answerSheetGrade?.questionResults?.length ? <section className="submission-detail-reason"><strong>逐题得分</strong><p>{submissionDetail.answerSheetGrade.questionResults.map((result, index) => `第 ${index + 1} 题 ${result.awardedPoints}/${result.maxPoints} 分`).join("；")}</p></section> : null}
             {submissionDetail.reason ? <section className="submission-detail-reason"><strong>{submissionDetail.reviewSource !== "manual" && submissionDetail.mode === "score" ? "评分说明" : "审核原因"}</strong><p>{submissionDetail.reason}</p></section> : null}
-            {submissionDetail.consistencyReview ? (
-              <section className="submission-detail-reason">
-                <strong>记忆一致性审核</strong>
-                <p>{submissionDetail.consistencyReview.mode === "observe" ? "观察模式 · " : ""}{
-                  submissionDetail.consistencyReview.outcome === "step_passed" ? "核对一致"
-                    : submissionDetail.consistencyReview.outcome === "conflict" ? "核对不一致"
-                      : submissionDetail.consistencyReview.status === "cancelled" ? "已取消"
-                        : submissionDetail.consistencyReview.outcome === "inconclusive" || submissionDetail.consistencyReview.status === "failed"
-                          ? "暂无法核验" : "核对中"
-                }</p>
-              </section>
-            ) : null}
             <ul className="runtime-submitted-scan-list">{submissionDetail.scans.map((scan) => <li key={scan.fileId}><span>{scan.originalName} · {scan.pageCount} 页</span><a href={scan.url} rel="noreferrer" target="_blank">下载</a></li>)}</ul>
           </div>
           <footer className="student-extension-actions submission-detail-actions">

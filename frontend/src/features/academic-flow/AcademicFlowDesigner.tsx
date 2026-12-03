@@ -2400,12 +2400,13 @@ function FlowNodeCanvas({
             role="menu"
             style={{ left: nodeContextMenu.left, top: nodeContextMenu.top }}
           >
-            <button disabled={!publishedNodeIdSet.has(nodeContextMenu.nodeId)} role="menuitem" type="button"
+            {!nodeById.get(nodeContextMenu.nodeId)?.consistencyReview ? <button disabled={!publishedNodeIdSet.has(nodeContextMenu.nodeId)} role="menuitem" type="button"
               onClick={() => { onNodeProgress(nodeContextMenu.nodeId); setNodeContextMenu(null); }}>
               <span aria-hidden="true">☷</span><strong>进度管理</strong>
               {!publishedNodeIdSet.has(nodeContextMenu.nodeId) ? <small>发布后可管理</small> : null}
-            </button>
-            {hasSequentialManualReview(nodeById.get(nodeContextMenu.nodeId)) ? <button
+            </button> : null}
+            {!nodeById.get(nodeContextMenu.nodeId)?.consistencyReview
+              && hasSequentialManualReview(nodeById.get(nodeContextMenu.nodeId)) ? <button
               disabled={!publishedNodeIdSet.has(nodeContextMenu.nodeId)} role="menuitem" type="button"
               onClick={() => { onManualReview(nodeContextMenu.nodeId); setNodeContextMenu(null); }}>
               <span aria-hidden="true">✓</span><strong>审核</strong>
@@ -2448,7 +2449,7 @@ function FlowNodeCanvas({
                 <small>已发布节点不可删除</small>
               ) : locked ? <small>当前不可删除</small> : null}
             </button>
-            <button
+            {!nodeById.get(nodeContextMenu.nodeId)?.consistencyReview ? <button
               disabled={!publishedNodeIdSet.has(nodeContextMenu.nodeId)}
               onClick={() => {
                 if (!publishedNodeIdSet.has(nodeContextMenu.nodeId)) return;
@@ -2461,7 +2462,7 @@ function FlowNodeCanvas({
             >
               <span aria-hidden="true">↓</span><strong>下载</strong>
               {!publishedNodeIdSet.has(nodeContextMenu.nodeId) ? <small>发布后可下载</small> : null}
-            </button>
+            </button> : null}
           </div>
         ) : null}
       </div>
@@ -3268,7 +3269,9 @@ function NodeInspector({
               <NodeReferenceFiles previewContext={{ flowId, nodeKey }} assets={nodeReferences(node)} disabled={materialSettingsDisabled} replaceOnly={nodeCoreLocked && node.kind !== "file"}
                 onUpload={onUploadReference} onRemove={onDeleteReference} />
 
-              <FileReviewStepsEditor
+              {node.kind === "file" && node.consistencyReview ? (
+                <small>记忆审核启用期间，本节点其他文件审核步骤暂停。</small>
+              ) : <FileReviewStepsEditor
                 disabled={coreSettingsDisabled}
                 node={auditControlsNode}
                 onChange={(patch) => {
@@ -3295,7 +3298,7 @@ function NodeInspector({
                   ? !reviewStepPolicy || auditPolicySaving
                   : hasPublishedAuditPolicy ? !auditPolicy || auditPolicySaving : coreSettingsDisabled}
                 parameters={hasPublishedAuditPolicy ? auditPolicy?.parameters : undefined}
-              />
+              />}
             </section>
           </>
         ) : null}

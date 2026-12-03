@@ -11,6 +11,8 @@ import type {
   ManualFeedbackDraft,
   ManualReviewQueue,
   ManualReviewDetail,
+  MemoryFillApplyReceipt,
+  MemoryFillPreviewResponse,
   PublishedFlow,
   RevisionImpact,
   RuntimeFlowInstance,
@@ -450,20 +452,61 @@ export const workflowApi = {
       `/api/student/flow-instances/${encodeURIComponent(instanceId)}`,
     );
   },
-  saveNodeDraft(nodeInstanceId: string, payload: Record<string, unknown>) {
+  prefillForm(nodeInstanceId: string, signal?: AbortSignal) {
+    return request<RuntimeFlowInstance>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/prefill`,
+      { method: "POST", signal },
+    );
+  },
+  saveNodeDraft(nodeInstanceId: string, payload: Record<string, unknown>, expectedDraftRevision?: number) {
     return request<RuntimeFlowInstance>(
       `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/draft`,
-      { method: "PUT", body: JSON.stringify({ payload }) },
+      { method: "PUT", body: JSON.stringify({ payload, expectedDraftRevision }) },
     );
   },
   submitNode(
     nodeInstanceId: string,
     payload: Record<string, unknown>,
     idempotencyKey: string,
+    expectedDraftRevision?: number,
   ) {
     return request<RuntimeFlowInstance>(
       `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/submit`,
-      { method: "POST", body: JSON.stringify({ payload, idempotencyKey }) },
+      { method: "POST", body: JSON.stringify({ payload, idempotencyKey, expectedDraftRevision }) },
+    );
+  },
+  createMemoryFillPreview(nodeInstanceId: string, operationId: string, fieldIds: string[], targetKind: "form" | "workbook") {
+    return request<{ operationId: string; taskId?: string; status: MemoryFillPreviewResponse["status"] }>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews`,
+      { method: "POST", body: JSON.stringify({ operationId, fieldIds, targetKind }) },
+    );
+  },
+  getMemoryFillPreview(nodeInstanceId: string, operationId: string) {
+    return request<MemoryFillPreviewResponse>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
+    );
+  },
+  cancelMemoryFillPreview(nodeInstanceId: string, operationId: string) {
+    return request<{ operationId: string; status: MemoryFillPreviewResponse["status"] }>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
+      { method: "DELETE" },
+    );
+  },
+  applyMemoryFill(nodeInstanceId: string, payload: {
+    operationId: string;
+    fillPlanRef: string;
+    itemRefs: string[];
+    expectedDraftRevision: number;
+  }, signal?: AbortSignal) {
+    return request<MemoryFillApplyReceipt>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications`,
+      { method: "POST", body: JSON.stringify(payload), signal },
+    );
+  },
+  getMemoryFillApplication(nodeInstanceId: string, operationId: string, signal?: AbortSignal) {
+    return request<{ operationId: string; status: MemoryFillPreviewResponse["status"] | "processing"; receipt: MemoryFillApplyReceipt | null }>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications/${encodeURIComponent(operationId)}`,
+      { signal },
     );
   },
   retryAudit(nodeInstanceId: string) {

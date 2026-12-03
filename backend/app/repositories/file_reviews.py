@@ -4,6 +4,7 @@ import json
 import uuid
 
 from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
+from app.domain.memory_consistency import private_submission
 
 from app.domain.node_assets import asset_entries
 
@@ -14,7 +15,8 @@ from app.services.notification_events import enqueue_review_event
 
 
 def has_manual_review(node):
-    return node.get('kind') in {'file', 'confirmation'} and any(step_kind(step) == 'manual' for step in node.get('fileReviewSteps', []))
+    return (not private_submission(node) and node.get('kind') in {'file', 'confirmation'}
+            and any(step_kind(step) == 'manual' for step in node.get('fileReviewSteps', [])))
 
 
 def review_stage(connection, submission_id):

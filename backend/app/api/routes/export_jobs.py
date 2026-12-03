@@ -3,8 +3,11 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from app.repositories.export_jobs import create_export_job, list_export_jobs, mark_export_seen, owned_export_job
-from app.services.export_job_worker import export_job_directory
+from app.repositories.export_jobs import (
+    create_export_job, list_export_jobs, mark_export_seen, owned_export_job,
+    queue_safe_export_rebuild, version_has_private_submissions,
+)
+from app.services.export_job_worker import SAFE_PRIVATE_EXPORT_MARKER, export_job_directory
 from app.services.security import get_current_teacher
 
 router = APIRouter()
@@ -34,8 +37,17 @@ def mark_seen(job_id: str, teacher=Depends(get_current_teacher)):
 
 @router.get("/export-jobs/{job_id}/download")
 def download_job(job_id: str, teacher=Depends(get_current_teacher)):
+    teacher_id = int(teacher["id"])
     try:
-        job = owned_export_job(job_id, int(teacher["id"]))
+        job = owned_export_job(job_id, teacher_id)
+        if (job["status"] == "completed"
+                and version_has_private_submissions(job["version_id"], teacher_id)
+                and not (export_job_directory(job["id"]) / SAFE_PRIVATE_EXPORT_MARKER).is_file()):
+            queue_safe_export_rebuild(job_id, teacher_id, str(job["finished_at"]))
+            job = owned_export_job(job_id, teacher_id)
+            if (job["status"] == "completed"
+                    and not (export_job_directory(job["id"]) / SAFE_PRIVATE_EXPORT_MARKER).is_file()):
+                raise HTTPException(409, "资料包正在重新生成，请稍后下载")
     except KeyError as exc:
         raise HTTPException(404, "导出任务不存在") from exc
     if job["status"] == "expired" or (job["expires_at"] and datetime.fromisoformat(job["expires_at"]) <= datetime.now(UTC)):

@@ -70,6 +70,48 @@ export type RuntimeNodeAudit = {
   status: RuntimeNodeStatus;
 };
 
+export type MemoryFillItem = {
+  itemRef: string;
+  fieldId: string;
+  fieldLabel: string;
+  value: string | number | boolean | {
+    selectedOptionId?: string;
+    selectedOptionIds?: string[];
+    otherText?: string | null;
+  };
+  sheetName?: string;
+  cellAddress?: string;
+  memoryStatus: "active" | "proposed";
+  sourceDescription: string;
+};
+
+export type MemoryFillPreviewPayload = {
+  fillPlanRef: string;
+  draftRevision: number;
+  items: MemoryFillItem[];
+};
+
+export type MemoryFillPreviewResponse = {
+  operationId: string;
+  status: "queued" | "running" | "ready" | "empty" | "failed" | "cancelled" | "applied" | "expired";
+  preview?: MemoryFillPreviewPayload;
+  // The current service returns these fields at the top level. Keep them
+  // optional so clients can consume the nested contract as it rolls out.
+  fillPlanRef?: string;
+  draftRevision?: number;
+  items?: MemoryFillItem[];
+};
+
+export type MemoryFillApplyReceipt = {
+  operationId: string;
+  status: "applied" | "processing" | "failed" | "cancelled";
+  draftRevision?: number;
+  fieldIds?: string[];
+  fileId?: string;
+  sha256?: string;
+  artifactRef?: string;
+};
+
 export type RuntimeAuditHistoryEntry = {
   id: string;
   attemptNo: number;
@@ -98,6 +140,16 @@ export type RuntimeNodeInstance = {
   requiresResubmission?: boolean;
   progressResetReason?: string | null;
   draft: Record<string, unknown>;
+  draftRevision?: number;
+  draftMemoryFill?: { fieldId: string; status: "active" | "proposed"; sourceDescription: string }[];
+  draftMemoryFileSources?: {
+    fieldId: string;
+    fieldLabel: string;
+    sheetName: string;
+    cellAddress: string;
+    status: "active" | "proposed";
+    sourceDescription: string;
+  }[];
   effectiveDeadline: string | null;
   effectiveStartAt: string | null;
   id: string;
@@ -146,11 +198,6 @@ export type WorkflowProgressNode = {
 };
 
 export type TeacherSubmissionDetail = {
-  consistencyReview?: {
-    mode: "observe" | "enforce";
-    outcome: "inconclusive" | "conflict" | "step_passed" | null;
-    status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
-  } | null;
   answerSheetGrade: AnswerSheetGrade | null;
   attemptNo: number;
   auditJobStatus: "failed" | "pending" | "running" | "succeeded" | null;
