@@ -212,12 +212,17 @@ def _evaluate(patch, scope, subject):
         sessions = _refs(candidate["sourceSessionRefs"])
         candidate_refs = _refs(candidate["evidenceRefs"])
         evidence.update(_evidence(scope, candidate_refs, sessions))
+        # A chat-bound extraction can read chat even when the proposal only cites OA.
+        from_chat = bool(scope.get("bindingRef")) or any(
+            evidence[ref]["event"].get("sessionType") == "astrbot_chat" for ref in candidate_refs
+        )
         record = None
         target = candidate.get("expectedMemoryRef")
         if target is not None:
             _reference(target)
             record = queries.memory_record(scope, target)
             _require(record is not None, "forbidden")
+            _require(not from_chat or record.get("sourceType") != "business_event", "forbidden")
             revision = candidate.get("expectedRevision")
             _require(type(revision) is int and revision >= 1)
             _require(record["version"] == revision, "stale_reference")
@@ -280,7 +285,8 @@ def _evaluate(patch, scope, subject):
         if record is not None and record["content"] == content and all(
                 candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate):
             duplicate = target
-        item = {**copy.deepcopy(candidate), "outcome": "duplicate" if duplicate else "accepted"}
+        item = {**copy.deepcopy(candidate), "outcome": "duplicate" if duplicate else "accepted",
+                "sourceType": "chat_extraction" if from_chat else "business_event"}
         if duplicate:
             item["duplicateRef"] = duplicate
         if comparison:
@@ -410,7 +416,7 @@ def _apply(subject, prepared, patch, evidence, scope, validation_hash):
         refs = candidate["evidenceRefs"]
         record = {
             "memoryType": candidate["memoryType"], "content": content,
-            "sourceType": "chat_extraction" if any(evidence[item]["event"].get("sessionType") == "astrbot_chat" for item in refs) else "business_event",
+            "sourceType": candidate["sourceType"],
             "sourceRef": refs[0], "status": "proposed", "confidence": 0.0,
             "consentScope": "memory_extraction", "allowedUses": ["memory_extraction"],
             "validFrom": candidate.get("validFrom", at), "validUntil": candidate.get("validUntil"),

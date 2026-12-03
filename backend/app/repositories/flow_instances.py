@@ -304,7 +304,10 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                 AND COALESCE(json_extract(steps_json, '$[' || step_index || '].kind'), json_extract(steps_json, '$[' || step_index || ']')) = 'manual'""",
                 (row["submission_id"],)).fetchone() if status in {"rejected", "expired"} else None
             from app.repositories.memory_consistency import audit_view
-            consistency_audit = audit_view(connection, row["submission_id"], status) if row["submission_id"] else None
+            consistency_audit = (
+                audit_view(connection, row["submission_id"], status)
+                if student_id is not None and row["submission_id"] else None
+            )
             nodes.append(
                 {
                     "id": row["id"],
@@ -784,7 +787,7 @@ def submit_node(
                 )
             if consistency:
                 from app.repositories.memory_consistency import enqueue
-                enqueue(connection, node=node, submission_id=submission_id, node_instance_id=node_instance_id,
+                enqueue(connection, submission_id=submission_id, node_instance_id=node_instance_id,
                         flow_id=str(row["flow_id"]), node_key=str(row["node_key"]), now=now, policy=consistency,
                         has_review=bool(audit_binding or node.get("fileReviewSteps")))
             connection.execute(
@@ -1226,6 +1229,7 @@ def get_teacher_submission_detail(
         "canManualApprove": bool(
             row["submission_id"]
             and row["audit_job_status"]
+            and (not consistency or consistency["mode"] == "observe" or consistency["outcome"] == "step_passed")
             and "fileReviewSteps" not in node
             and scans
             and row["status"] in {"reviewing", "rejected", "audit_error"}

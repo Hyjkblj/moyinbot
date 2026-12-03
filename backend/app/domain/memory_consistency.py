@@ -4,6 +4,7 @@ import re
 
 SCRIPT_ID = "memory-consistency"
 OBSERVE_STEP = 2_147_483_647
+SEMANTIC_VERSION = 2
 _VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
 _LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
 
@@ -17,13 +18,10 @@ def compile_consistency(node: dict) -> dict | None:
             or node.get("kind") not in {"form", "file"}):
         raise ValueError("记忆一致性审核配置无效")
     text = rule.get("ruleText")
-    card = rule.get("modelCardId")
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
         raise ValueError("请输入 1 至 3000 字的记忆一致性审核规则")
-    if not isinstance(card, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", card):
-        raise ValueError("请选择兼容的审核模型卡")
     variables = [
-        {"ref": f"v{index}", "expression": match[1].strip(), "rule": text}
+        {"ref": f"v{index}", "expression": match[1].strip()}
         for index, match in enumerate(_VARIABLE.finditer(text), 1)
     ]
     remainder = _VARIABLE.sub("", text)
@@ -58,5 +56,5 @@ def compile_consistency(node: dict) -> dict | None:
             raise ValueError("Excel 单元格已重复登记")
     elif cells:
         raise ValueError("表单规则使用已发布的表单字段")
-    return {"schemaVersion": 1, "mode": rule["mode"], "modelCardId": card,
+    return {"schemaVersion": SEMANTIC_VERSION, "mode": rule["mode"], "ruleText": text.strip(),
             "variables": variables, "cells": cells}

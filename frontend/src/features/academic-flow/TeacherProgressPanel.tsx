@@ -761,14 +761,13 @@ export function TeacherProgressPanel({
             {submissionDetail.consistencyReview ? (
               <section className="submission-detail-reason">
                 <strong>记忆一致性审核</strong>
-                <ul>{submissionDetail.consistencyReview.items.map((item, index) => (
-                  <li key={index}>{item.fieldLabel ?? item.expression} · {
-                    item.status === "consistent" ? "一致" : item.status === "conflict" ? "与历史记录不一致"
-                      : item.status === "conflicted" ? "历史记录有多个值"
-                        : item.suggestedComparison === "conflict" ? "候选值不同，待确认对应关系"
-                          : item.suggestedComparison === "consistent" ? "候选值相同，待确认对应关系" : "待核对"
-                  }</li>
-                ))}</ul>
+                <p>{submissionDetail.consistencyReview.mode === "observe" ? "观察模式 · " : ""}{
+                  submissionDetail.consistencyReview.outcome === "step_passed" ? "核对一致"
+                    : submissionDetail.consistencyReview.outcome === "conflict" ? "核对不一致"
+                      : submissionDetail.consistencyReview.status === "cancelled" ? "已取消"
+                        : submissionDetail.consistencyReview.outcome === "inconclusive" || submissionDetail.consistencyReview.status === "failed"
+                          ? "暂无法核验" : "核对中"
+                }</p>
               </section>
             ) : null}
             <ul className="runtime-submitted-scan-list">{submissionDetail.scans.map((scan) => <li key={scan.fileId}><span>{scan.originalName} · {scan.pageCount} 页</span><a href={scan.url} rel="noreferrer" target="_blank">下载</a></li>)}</ul>
@@ -784,51 +783,6 @@ export function TeacherProgressPanel({
             </button>
             {submissionDetail.canManualApprove ? (
               <button className="primary-action" onClick={() => { setManualError(""); setManualApprovalOpen(true); }} type="button">人工审核通过</button>
-            ) : null}
-            {submissionDetail.consistencyReview?.mode === "enforce"
-              && submissionDetail.consistencyReview.outcome === "needs_review"
-              && (submissionDetail.status === "reviewing" || submissionDetail.consistencyReview.recheckingAmendment)
-              && submissionDetail.submissionId ? (
-                <button type="button" disabled={savingManualApproval} onClick={async () => {
-                  const { nodeInstanceId, submissionId, consistencyReview } = submissionDetail;
-                  if (!submissionId || !consistencyReview) return;
-                  setSavingManualApproval(true);
-                  try {
-                    await workflowApi.recheckConsistency(nodeInstanceId, submissionId, consistencyReview.scopeFingerprint);
-                    setSubmissionDetail(await workflowApi.getSubmissionDetail(nodeInstanceId));
-                    setDetailNotice("已发起重新核对");
-                  } catch (error) {
-                    setDetailNotice(error instanceof Error ? error.message : "重新核对失败");
-                  } finally {
-                    setSavingManualApproval(false);
-                  }
-                }}>重新核对</button>
-            ) : null}
-            {submissionDetail.consistencyReview?.mode === "enforce"
-              && submissionDetail.consistencyReview.outcome === "needs_review"
-              && (submissionDetail.status === "reviewing" || submissionDetail.consistencyReview.recheckingAmendment)
-              && submissionDetail.submissionId ? (
-                <div>
-                  <input aria-label="核对通过理由" placeholder="填写核对通过理由" maxLength={500}
-                    value={manualReason} onChange={(event) => setManualReason(event.target.value)} />
-                  <button type="button" disabled={savingManualApproval || !manualReason.trim()} onClick={async () => {
-                    const { nodeInstanceId, submissionId, consistencyReview } = submissionDetail;
-                    if (!submissionId || !consistencyReview) return;
-                    setSavingManualApproval(true);
-                    try {
-                      await workflowApi.recheckConsistency(nodeInstanceId, submissionId,
-                        consistencyReview.scopeFingerprint, manualReason.trim());
-                      setSubmissionDetail(await workflowApi.getSubmissionDetail(nodeInstanceId));
-                      setManualReason("");
-                      setDetailNotice("已确认一致性审核结果");
-                      await refresh();
-                    } catch (error) {
-                      setDetailNotice(error instanceof Error ? error.message : "核对失败");
-                    } finally {
-                      setSavingManualApproval(false);
-                    }
-                  }}>确认核对结果</button>
-                </div>
             ) : null}
           </footer>
         </section>

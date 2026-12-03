@@ -3083,7 +3083,7 @@ function NodeInspector({
                 onChange={(event) => {
                   const mode = event.target.value;
                   onUpdateNode(node.id, { consistencyReview: mode === "observe" || mode === "enforce"
-                    ? { ruleText: "", modelCardId: "", ...node.consistencyReview, mode } : undefined });
+                    ? { ruleText: "", ...node.consistencyReview, mode } : undefined });
                 }}>
                 <option value="">关闭</option>
                 <option value="observe">观察</option>
@@ -3102,12 +3102,6 @@ function NodeInspector({
                     });
                   }} />
               </label>
-              <NodeModelSelector value={node.consistencyReview.modelCardId || null}
-                disabled={editingLocked} onChange={(cardId) => {
-                  if (node.consistencyReview) onUpdateNode(node.id, {
-                    consistencyReview: { ...node.consistencyReview, modelCardId: cardId ?? "" },
-                  });
-                }} />
               {node.kind === "file" ? (
                 <label>
                   <span>审核单元格，每行按「工作表!单元格 字段名」填写</span>

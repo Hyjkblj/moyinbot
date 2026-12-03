@@ -118,6 +118,17 @@ def _session_path(flow: dict[str, str], subject: dict[str, str]) -> tuple[str, P
     return session_id, state_root() / "sessions" / "flow" / (session_id + ".jsonl")
 
 
+def _flow_version_ids(connection, flow: dict[str, str]) -> set[str]:
+    return {row["id"] for row in connection.execute(
+        """SELECT previous.id FROM flow_versions current
+           JOIN flows f ON f.id=current.flow_id
+           JOIN flow_versions previous ON previous.flow_id=f.id AND previous.version_no<=current.version_no
+           WHERE current.id=? AND f.id=? AND current.status='published'
+             AND f.status='published' AND f.kind='normal' AND previous.status IN ('published','disabled')""",
+        (flow["flowVersionId"], flow["flowId"]),
+    )}
+
+
 def _meta(session_id: str, subject: dict[str, str], flow: dict[str, str]) -> dict[str, Any]:
     return {
         "recordType": "session_meta",
@@ -132,7 +143,14 @@ def _meta(session_id: str, subject: dict[str, str], flow: dict[str, str]) -> dic
     }
 
 
-def _read_ledger(path: Path, expected_meta: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
+def _read_ledger(path: Path, expected_meta: dict[str, Any], *,
+                 version_ids: set[str] | None = None) -> tuple[list[dict[str, Any]], int | None]:
+    records, partial_tail = _load_ledger(path, expected_meta, version_ids=version_ids)
+    return records[1:], partial_tail
+
+
+def _load_ledger(path: Path, expected_meta: dict[str, Any], *,
+                 version_ids: set[str] | None = None) -> tuple[list[dict[str, Any]], int | None]:
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -149,28 +167,30 @@ def _read_ledger(path: Path, expected_meta: dict[str, Any]) -> tuple[list[dict[s
         if not isinstance(value, dict):
             raise ValueError("Invalid Memory Session record")
         records.append(value)
-    if not records or records[0] != expected_meta:
-        # `createdAt` is immutable but generated afresh for a candidate meta.
-        if not records or not _same_scope(records[0], expected_meta):
-            raise ValueError("Moyin flow Session scope mismatch")
+    if not records or not _same_scope(records[0], expected_meta, version_ids=version_ids):
+        raise ValueError("Moyin flow Session scope mismatch")
     idempotency_keys = set()
     for sequence, event in enumerate(records[1:], 1):
         key = event.get("idempotencyKey")
-        if not _valid_event(event, expected_meta, sequence) or key in idempotency_keys:
+        if not _valid_event(event, records[0], sequence, version_ids=version_ids) or key in idempotency_keys:
             raise ValueError("Invalid Memory Session event at sequence " + str(sequence))
         idempotency_keys.add(key)
     partial_tail = committed_bytes if committed_bytes < len(data) else None
-    return records[1:], partial_tail
+    return records, partial_tail
 
 
-def _same_scope(existing: object, expected: dict[str, Any]) -> bool:
+def _same_scope(existing: object, expected: dict[str, Any], *, version_ids: set[str] | None = None) -> bool:
     if not isinstance(existing, dict):
         return False
+    flow = existing.get("flow")
     return (existing.get("recordType") == "session_meta" and existing.get("schemaVersion") == 1
             and existing.get("sessionType") == "moyin_flow_task"
             and existing.get("sessionId") == expected["sessionId"]
             and existing.get("subject") == expected["subject"]
-            and existing.get("flow") == expected["flow"]
+            and isinstance(flow, dict) and flow.keys() == expected["flow"].keys()
+            and all(flow[key] == expected["flow"][key] for key in ("flowId", "flowInstanceId"))
+            and _is_id(flow.get("flowVersionId"))
+            and (version_ids is None or flow["flowVersionId"] in version_ids)
             and existing.get("purpose") == "student_assistant"
             and existing.get("status") == "active"
             and _canonical_time(existing.get("createdAt"))
@@ -179,8 +199,10 @@ def _same_scope(existing: object, expected: dict[str, Any]) -> bool:
             and all(_is_id(value) for value in expected["flow"].values()))
 
 
-def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int) -> bool:
+def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int, *,
+                 version_ids: set[str] | None = None) -> bool:
     source = event.get("sourceRef")
+    source_version = source.get("publishedFlowVersionId", source.get("flowVersionId")) if isinstance(source, dict) else None
     event_type = event.get("eventType")
     actor = event.get("actor")
     at_node = isinstance(event_type, str) and event_type.startswith("flow.node_")
@@ -207,6 +229,8 @@ def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int) -> 
         and _is_id(source.get("entityType"))
         and source.get("flowId") == meta["flow"]["flowId"]
         and source.get("flowVersionId") == meta["flow"]["flowVersionId"]
+        and _is_id(source_version)
+        and (version_ids is None or source_version in version_ids)
         and source.get("flowInstanceId") == meta["flow"]["flowInstanceId"]
         and (not at_node or (_is_id(source.get("nodeKey")) and _is_id(source.get("nodeInstanceId"))))
         and (not at_submission or (_is_id(source.get("nodeKey")) and _is_id(source.get("nodeInstanceId"))
@@ -223,14 +247,23 @@ def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int) -> 
 
 
 def _append_event(path: Path, meta: dict[str, Any], input_event: dict[str, Any]) -> dict[str, Any]:
-    if not _same_scope(meta, meta):
+    if not _same_scope(meta, meta, version_ids={meta["flow"]["flowVersionId"]}):
         raise ValueError("Invalid Moyin flow Session metadata")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         os.chmod(path.parent, 0o700)
     except OSError:
         pass
-    existing, partial_tail = _read_ledger(path, meta)
+    records, partial_tail = _load_ledger(path, meta)
+    ledger_meta = records[0] if records else meta
+    existing = records[1:]
+    current_version = meta["flow"]["flowVersionId"]
+    original_version = ledger_meta["flow"]["flowVersionId"]
+    if current_version != original_version:
+        # Keep the original Session scope readable by existing JSONL consumers.
+        input_event = {**input_event, "sourceRef": {
+            **input_event["sourceRef"], "flowVersionId": original_version, "publishedFlowVersionId": current_version,
+        }}
     idempotency_key = input_event["idempotencyKey"]
     event = {
         **input_event,
@@ -252,6 +285,24 @@ def _append_event(path: Path, meta: dict[str, Any], input_event: dict[str, Any])
     if previous is not None:
         comparable = {key: value for key, value in event.items() if key not in {"sessionSeq", "recordedAt"}}
         old_comparable = {key: value for key, value in previous.items() if key not in {"sessionSeq", "recordedAt"}}
+        # Republishing retains the instance and the IDs of committed operations.
+        # A replay can run under its current version while the archived event remains intact.
+        prior_version = previous["sourceRef"].get("publishedFlowVersionId", original_version)
+        if current_version != prior_version:
+            prior_source = dict(old_comparable["sourceRef"])
+            prior_source.pop("publishedFlowVersionId", None)
+            if current_version != original_version:
+                prior_source["publishedFlowVersionId"] = current_version
+            old_comparable["sourceRef"] = prior_source
+            if previous["eventType"] == "flow.entered":
+                old_comparable["payload"] = {**previous["payload"], "flowVersionId": current_version}
+            if (previous["eventType"] == "attachment.registered"
+                    and previous["payload"]["attachment"]["resourceType"] == "flow_asset"):
+                old_comparable["payload"] = {
+                    **previous["payload"], "attachment": {
+                        **previous["payload"]["attachment"], "sourceVersion": current_version,
+                    },
+                }
         if previous["eventType"] == "flow.node_submitted":
             old_comparable["payload"] = {
                 key: value for key, value in previous["payload"].items() if key != "statusAtSubmission"
@@ -263,7 +314,7 @@ def _append_event(path: Path, meta: dict[str, Any], input_event: dict[str, Any])
         if comparable != old_comparable:
             raise ValueError("Session idempotency key conflicts with a previous event")
         return previous
-    if not _valid_event(event, meta, len(existing) + 1):
+    if not _valid_event(event, ledger_meta, len(existing) + 1, version_ids={current_version}):
         raise ValueError("Invalid Memory Session event")
     line = _json_bytes(event) + b"\n"
     if existing or path.exists():

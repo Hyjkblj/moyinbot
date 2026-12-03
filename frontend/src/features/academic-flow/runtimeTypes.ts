@@ -62,7 +62,7 @@ export type RuntimeScanFile = {
 };
 
 export type RuntimeNodeAudit = {
-  consistencyOutcome?: "needs_review" | "conflict" | "step_passed" | null;
+  consistencyOutcome?: "pending" | "inconclusive" | "conflict" | "step_passed" | null;
   attemptCount: number;
   canRetry: boolean;
   details: Record<string, unknown> | null;
@@ -148,10 +148,8 @@ export type WorkflowProgressNode = {
 export type TeacherSubmissionDetail = {
   consistencyReview?: {
     mode: "observe" | "enforce";
-    recheckingAmendment?: boolean;
-    outcome: "needs_review" | "conflict" | "step_passed";
-    scopeFingerprint: string;
-    items: { expression: string; fieldLabel?: string; status: string; suggestedComparison?: "consistent" | "conflict" }[];
+    outcome: "inconclusive" | "conflict" | "step_passed" | null;
+    status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
   } | null;
   answerSheetGrade: AnswerSheetGrade | null;
   attemptNo: number;

@@ -175,6 +175,13 @@ def update_memory(account_id: int, memory_id: str, *, content: Any, confidence: 
                 and _json(other["content"]) == _json(content)):
             raise ValueError("已存在相同的学生记忆")
     value = {**old, "content": content, "updatedAt": _now(), "version": int(old["version"]) + 1}
+    if old.get("sourceType") == "business_event" and old.get("evidenceRefs") and content != old["content"]:
+        # A personal edit starts a new basis for the value. Its original OA
+        # evidence still exists in the Session, and MemoryAgent can extract it again.
+        value.update(sourceType="manual", sourceRef=None)
+        for field in ("evidenceRefs", "evidenceDigests", "sourceSessionRefs", "sourceVersions",
+                      "sourceWatermarks", "comparisonKey", "aliases", "conflicts"):
+            value.pop(field, None)
     if confidence is not None:
         value["confidence"] = _confidence(confidence)
     _check_capacity(subject, memory_id, value)

@@ -1427,7 +1427,7 @@ function AuditMarkdown({ value }: { value: string }) {
 
 function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"]> }) {
   const reason = audit.reason?.trim() ?? "";
-  const visibleReason = audit.status === "reviewing" && audit.consistencyOutcome !== "needs_review"
+  const visibleReason = audit.status === "reviewing" && !audit.consistencyOutcome
     ? ""
     : reason || (
       audit.status === "rejected"
@@ -1438,7 +1438,7 @@ function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"
   return (
     <section className={`runtime-audit-result ${audit.status}`}>
       <strong>
-        {audit.consistencyOutcome === "needs_review" ? "待核对"
+        {audit.consistencyOutcome === "inconclusive" ? "暂无法核验"
           : audit.status === "reviewing" ? `自动审核中（第 ${audit.attemptCount || 1} 次执行）` : "审核结果"}
       </strong>
       {visibleReason ? <AuditMarkdown value={visibleReason} /> : null}

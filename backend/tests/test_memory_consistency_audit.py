@@ -1,26 +1,41 @@
+import asyncio
+import hashlib
 import json
 import os
-import hashlib
 from contextlib import closing
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
+from fastapi import UploadFile
 from openpyxl import Workbook
 from test_memory_agent_integration import IsolatedOwner
 
+from app.api.routes import student_flows
 from app.core import extension_state
-from app.domain.memory_consistency import compile_consistency
-from app.repositories.memory_consistency import evaluate
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
-from app.repositories.audit_jobs import claim_next_audit_job, fail_audit_job
+from app.domain.memory_consistency import compile_consistency
 from app.repositories import memory_consistency, memory_flow_sessions
-from app.repositories.flow_instances import submit_node
+from app.repositories.audit_jobs import claim_next_audit_job, recover_audit_jobs, retry_audit_job
+from app.repositories.flow_instances import get_instance, get_teacher_submission_detail, submit_node
+from app.repositories.flow_templates import record_template_download
+from app.repositories.manual_reviews import (
+    ManualReviewConflict,
+    approve_manual_review,
+    get_manual_review,
+    reject_manual_source,
+)
+from app.repositories.memory_agent_queries import digest
+from app.repositories.memory_consistency import evaluate
+from app.repositories.student_companion import set_memory_status, update_memory
+from app.services import memory_consistency_runner, object_storage
+from tests.teacher_auth_helpers import provision_teacher
 
 
 def test_generic_rule_compiles_each_occurrence():
     policy = compile_consistency({"kind": "form", "consistencyReview": {
-        "mode": "enforce", "ruleText": "核对 {{本学期课号}} 和 {{实习日期}}", "modelCardId": "card",
+        "mode": "enforce", "ruleText": "核对 {{本学期课号}} 和 {{实习日期}}",
     }})
     assert [item["expression"] for item in policy["variables"]] == ["本学期课号", "实习日期"]
 
@@ -33,46 +48,32 @@ def test_invalid_placeholders_are_rejected(rule):
         }})
 
 
-def test_historical_disagreement_is_not_a_return():
-    task = {"variables": [{"ref": "v1", "expression": "公司"}]}
-    fields = {"f1": {"label": "实习单位", "value": "甲", "node": "target"}}
-    sources = {"h1": {"value": "甲"}, "h2": {"value": "乙"}}
-    mappings = [{"variableRef": "v1", "fieldRef": "f1", "candidateRefs": ["h1", "h2"], "coverage": "complete"}]
-    assert evaluate(task, fields, sources, mappings, complete=True)["outcome"] == "needs_review"
-    assert evaluate(task, fields, sources, mappings, complete=True)["items"][0]["status"] == "conflicted"
+@pytest.mark.parametrize(("status", "complete", "outcome"), [
+    ("consistent", True, "step_passed"),
+    ("conflict", True, "conflict"),
+    ("unresolved", True, "inconclusive"),
+    ("conflict", False, "inconclusive"),
+])
+def test_audit_uses_model_comparison_with_complete_coverage(status, complete, outcome):
+    task = {"variables": [{"ref": "v1", "expression": "项目简称"}], "memories": [{"ref": "m1"}]}
+    fields = {"f1": {"id": "title", "label": "课题名称", "value": "课题甲"}}
+    decision = {"variableRef": "v1", "fieldRef": "f1", "memoryRefs": ["m1"], "status": status}
+
+    result = evaluate(task, fields, [decision], complete=complete)
+    assert result["outcome"] == outcome
+    assert "memoryRefs" not in result["items"][0]
 
 
-def test_exact_comparison_requires_all_independently_matching_history():
-    task = {"variables": [{"ref": "v1", "expression": "课号"}]}
-    fields = {"f1": {"label": "课号", "value": "001", "node": "target"}}
-    sources = {"h1": {"label": "课号", "value": "001"}, "h2": {"label": "课号", "value": "002"}}
-    mapping = {"variableRef": "v1", "fieldRef": "f1", "candidateRefs": ["h1"], "coverage": "complete"}
-    assert evaluate(task, fields, sources, [mapping], complete=True)["outcome"] == "needs_review"
-    del sources["h2"]
-    assert evaluate(task, fields, sources, [mapping], complete=True)["outcome"] == "step_passed"
-    fields["f1"]["value"] = "1"
-    assert evaluate(task, fields, sources, [mapping], complete=True)["outcome"] == "conflict"
+def test_invented_memory_reference_cannot_reject_student():
+    task = {"variables": [{"ref": "v1", "expression": "项目简称"}], "memories": [{"ref": "m1"}]}
+    fields = {"f1": {"id": "title", "label": "课题名称", "value": "课题甲"}}
+    decision = {"variableRef": "v1", "fieldRef": "f1", "memoryRefs": ["other"], "status": "conflict"}
 
-
-def test_evidenced_memory_semantics_join_different_field_labels():
-    task = {"variables": [{"ref": "v1", "expression": "公司名"}]}
-    fields = {"f1": {"label": "实习单位", "value": "海岬科技"}}
-    sources = {"h1": {"label": "接收单位", "value": "海岬科技",
-                      "semantics": ["公司名", "实习单位"],
-                      "memoryRefs": [{"ref": "record", "revision": 2}]}}
-    mapping = {"variableRef": "v1", "fieldRef": "f1", "candidateRefs": ["h1"], "coverage": "complete"}
-    assert evaluate(task, fields, sources, [mapping], complete=True)["outcome"] == "step_passed"
-    fields["f1"]["value"] = "松林数据"
-    assert evaluate(task, fields, sources, [mapping], complete=True)["outcome"] == "conflict"
-    sources["h1"]["memoryRefs"] = []
-    result = evaluate(task, fields, sources, [mapping], complete=True)
-    assert result["outcome"] == "needs_review"
-    assert result["items"][0]["suggestedComparison"] == "conflict"
+    with pytest.raises(ValueError):
+        evaluate(task, fields, [decision], complete=True)
 
 
 def test_registered_workbook_cell_preserves_display_identifier_and_rejects_formula(monkeypatch):
-    from app.services import object_storage
-
     def read(value):
         workbook = Workbook()
         workbook.active["B2"] = value
@@ -98,116 +99,357 @@ def test_registered_workbook_cell_preserves_display_identifier_and_rejects_formu
     assert read("=123") is None
 
 
-def test_runtime_uses_existing_queue_and_checks_student_and_source_versions(tmp_path, monkeypatch):
+def _schema(db):
+    return db.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+
+
+@pytest.fixture
+def audit_flows(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "audit.db"))
     monkeypatch.setenv("DATABASE_PATH", settings.database_path)
+    monkeypatch.setattr(settings, "assistant_chat_base_url", "https://model.invalid")
+    monkeypatch.setattr(settings, "assistant_chat_api_key", "local-test-key")
+    monkeypatch.setattr(settings, "assistant_chat_model", "local-test")
     date = "2026-01-02T00:00:00Z"
-    target = {"id": "target", "title": "当前登记", "kind": "form", "infoFields": ["课号"],
-              "consistencyReview": {"mode": "enforce", "ruleText": "核对 {{课号}}", "modelCardId": "card"}}
-    config = json.dumps({"nodes": [target, {"id": "history", "title": "历史登记", "kind": "form",
-                                            "infoFields": ["课号"]}], "edges": []})
+    history = {"id": "history", "title": "项目登记", "kind": "form",
+               "infoFields": [{"id": "project", "type": "text", "label": "项目全称", "required": True}]}
+    target = {"id": "target", "title": "项目评审", "kind": "form", "infoFields": ["本次课题"],
+              "consistencyReview": {"mode": "enforce", "ruleText": "核对本次课题与 {{项目名}} 一致"}}
+    memory_values = {1: "海岬科技研发项目", 2: "松林数据分析项目"}
+    records = {}
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
-        db.execute("ALTER TABLE audit_model_cards ADD COLUMN owner_teacher_id INTEGER")
-        tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
-        db.execute("INSERT INTO flows(id,name,status,owner_id,created_at,updated_at) VALUES ('f','Flow','published','1',?,?)",
-                   (date, date))
-        db.execute("""INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at)
-                      VALUES ('v','f',1,?,'hash','1',?)""", (config, date))
-        for student, historical in ((1, "001"), (2, "777")):
-            db.execute("""INSERT INTO student_accounts(id,student_no,name,password_hash,created_at,updated_at)
-                          VALUES (?,?,?,'-',?,?)""", (student, str(student), str(student), date, date))
-            db.execute("""INSERT INTO flow_roster_entries(flow_id,student_no,name,created_at,updated_at,updated_by)
-                          VALUES ('f',?,?,?,?,'1')""", (str(student), str(student), date, date))
-            db.execute("""INSERT INTO flow_instances(id,flow_version_id,student_account_id,started_at,last_active_at)
-                          VALUES (?,'v',?,?,?)""", (f"i{student}", student, date, date))
-            for key, status in (("history", "approved"), ("target", "available")):
-                ident = f"{key}{student}"
-                db.execute("""INSERT INTO node_instances(id,flow_instance_id,node_key,status,attempt_no)
-                              VALUES (?,?,?,?,?)""", (ident, f"i{student}", key, status, int(key == "history")))
-                if key == "target":
+        original_schema = _schema(db)
+        for node in (history, target):
+            key = node["id"]
+            config = json.dumps({"nodes": [node], "edges": []}, ensure_ascii=False)
+            db.execute("""INSERT INTO flows(id,name,status,owner_id,created_at,updated_at)
+                          VALUES (?,?,'published','1',?,?)""", (key, node["title"], date, date))
+            db.execute("""INSERT INTO flow_versions
+                          (id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at)
+                          VALUES (?,?,1,?,'hash','1',?)""", (key, key, config, date))
+        for student, memory_value in memory_values.items():
+            db.execute("""INSERT INTO student_accounts
+                          (id,student_no,name,password_hash,created_at,updated_at) VALUES (?,?,?,'-',?,?)""",
+                       (student, str(student), str(student), date, date))
+            for key, node_status in (("history", "approved"), ("target", "available")):
+                instance, node_instance = f"{key}-instance-{student}", f"{key}-{student}"
+                db.execute("""INSERT INTO flow_roster_entries
+                              (flow_id,student_no,name,created_at,updated_at,updated_by) VALUES (?,?,?,?,?,'1')""",
+                           (key, str(student), str(student), date, date))
+                db.execute("""INSERT INTO flow_instances
+                              (id,flow_version_id,student_account_id,status,started_at,last_active_at)
+                              VALUES (?,?,?,?,?,?)""",
+                           (instance, key, student, "completed" if key == "history" else "in_progress", date, date))
+                db.execute("""INSERT INTO node_instances (id,flow_instance_id,node_key,status,attempt_no)
+                              VALUES (?,?,?,?,?)""", (node_instance, instance, key, node_status, int(key == "history")))
+                if key != "history":
                     continue
-                db.execute("""INSERT INTO node_submissions(id,node_instance_id,attempt_no,idempotency_key,
-                              payload_snapshot,status,submitted_at) VALUES (?,?,1,?,?,?,?)""",
-                           (ident, ident, ident, json.dumps({"课号": historical}), status, date))
-        subject, flow, identity = memory_flow_sessions._session_scope(db, 1, "i1")
-        session, path = memory_flow_sessions._session_path(flow, subject)
-        event = memory_flow_sessions._append_flow_event(
-            path, memory_flow_sessions._meta(session, subject, flow), flow,
-            event_type="flow.node_submitted", key="history1", actor="student", occurred_at=date,
-            source={"entityType": "node_submission", "nodeKey": "history", "nodeInstanceId": "history1",
-                    "submissionId": "history1", "attemptNo": 1},
-            payload={"payloadSnapshot": {"课号": "001"}},
-        )
+                # The SQLite marker deliberately differs from the extracted value.
+                # The audit obtains the comparison value from the Memory owner.
+                db.execute("""INSERT INTO node_submissions
+                              (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at)
+                              VALUES (?,?,1,?,?,'approved',?)""",
+                           (node_instance, node_instance, node_instance, '{"project":"SQL-only marker"}', date))
+                subject, flow, identity = memory_flow_sessions._session_scope(db, student, instance)
+                session, path = memory_flow_sessions._session_path(flow, subject)
+                event = memory_flow_sessions._append_flow_event(
+                    path, memory_flow_sessions._meta(session, subject, flow), flow,
+                    event_type="flow.node_submitted", key=node_instance, actor="student", occurred_at=date,
+                    source={"entityType": "node_submission", "nodeKey": key, "nodeInstanceId": node_instance,
+                            "submissionId": node_instance, "attemptNo": 1},
+                    payload={"payloadSnapshot": {"project": memory_value}},
+                )
+                content = {"category": "fact", "predicate": "project", "value": memory_value,
+                           "qualifiers": {"role": "课题"}}
+                record = {"memoryType": "fact", "sourceType": "business_event", "status": "proposed", "version": 1,
+                          "content": content,
+                          "sourceSessionRefs": [session], "sourceWatermarks": {session: 1},
+                          "evidenceRefs": [event["eventId"]], "evidenceDigests": {event["eventId"]: digest(event)}}
+                records[f"subjects/{identity}/memories/typed-memory"] = record
+                records[f"subjects/{identity}/memories/private"] = {
+                    **record, "sourceType": "chat_extraction",
+                    "content": {"category": "fact", "predicate": "project", "value": "private chat marker"},
+                }
 
-    from app.repositories.memory_agent_queries import digest
     owner = IsolatedOwner(extension_state.state_root(), os.environ.copy())
-    owner.offline({f"subjects/{identity}/memories/typed-memory": {
-        "sourceType": "business_event", "status": "proposed", "version": 1,
-        "content": {"category": "fact", "predicate": "课程编码", "value": "001"},
-        "sourceSessionRefs": [session], "sourceWatermarks": {session: 1},
-        "evidenceRefs": [event["eventId"]], "evidenceDigests": {event["eventId"]: digest(event)},
-    }})
+    owner.offline(records)
     owner.start()
     try:
-        runtime = submit_node("target1", 1, {"课号": "001"}, "target-submission")
-        assert next(node for node in runtime["nodeInstances"] if node["id"] == "target1")["status"] == "reviewing"
-        job = claim_next_audit_job()
-        assert job.context["claimAttempt"] == 1
-        with closing(get_connection()) as db, db:
-            before = memory_consistency.snapshot(db, job.id)
-            task, fields, sources, complete = memory_consistency.project(before)
-            assert list(sources) == ["h1"]
-            assert sources["h1"]["submissionId"] == "history1"
-            assert sources["h1"]["memoryRefs"] == [{"ref": "typed-memory", "revision": 1}]
-            assert "课程编码" in task["candidates"][0]["attributes"]
-            assert "001" not in json.dumps(task, ensure_ascii=False)
-            result = evaluate(task, fields, sources, [
-                {"variableRef": "v1", "fieldRef": "f1", "candidateRefs": ["h1"], "coverage": "complete"},
-            ], complete=complete)
-            assert result["outcome"] == "step_passed"
-            db.execute("UPDATE node_submissions SET status='rejected' WHERE id='history1'")
-            assert memory_consistency.complete(db, job.id, 1, before["fingerprint"], result) is None
-            assert db.execute("SELECT status FROM audit_jobs WHERE id=?", (job.id,)).fetchone()["status"] == "pending"
-            assert db.execute("SELECT status FROM node_instances WHERE id='target1'").fetchone()["status"] == "reviewing"
-            assert db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() == tables
-
-        job = claim_next_audit_job()
-        assert job.context["claimAttempt"] == 2
-        with closing(get_connection()) as db, db:
-            current = memory_consistency.snapshot(db, job.id)
-            assert current["history"] == []
-            target_id = current["row"]["submission_id"]
-            memory_consistency.complete(db, job.id, 2, current["fingerprint"], evaluate(task, fields, {}, [], complete=True))
-            with pytest.raises(KeyError):
-                memory_consistency.review(db, "target1", target_id, 2, current["fingerprint"], action="confirm", reason="复核")
-            db.execute("UPDATE node_submissions SET status='approved' WHERE id='history1'")
-            with pytest.raises(ValueError):
-                memory_consistency.review(db, "target1", target_id, 1, current["fingerprint"], action="confirm", reason="复核")
-            memory_consistency.review(db, "target1", target_id, 1, current["fingerprint"])
-
-        job = claim_next_audit_job()
-        with closing(get_connection()) as db, db:
-            current = memory_consistency.snapshot(db, job.id)
-            memory_consistency.complete(db, job.id, 3, current["fingerprint"], evaluate(task, fields, {}, [], complete=True))
-            memory_consistency.review(db, "target1", target_id, 1, current["fingerprint"], action="confirm", reason="已核对原件")
-            assert db.execute("SELECT status FROM node_instances WHERE id='target1'").fetchone()["status"] == "approved"
-            db.execute("UPDATE node_submissions SET status='rejected' WHERE id='history1'")
-            assert not memory_consistency.allow_finalization(db, target_id, amending=True)
-
-        job = claim_next_audit_job()
-        assert job.context["claimAttempt"] == 4
-        fail_audit_job(job.id, "模拟服务失败", retry=False)
-        with closing(get_connection()) as db, db:
-            assert db.execute("SELECT status FROM audit_jobs WHERE id=?", (job.id,)).fetchone()["status"] == "failed"
-            assert db.execute("SELECT status FROM node_instances WHERE id='target1'").fetchone()["status"] == "approved"
-            assert not memory_consistency.allow_finalization(db, target_id, amending=True)
-        assert claim_next_audit_job().id == job.id
-        with closing(get_connection()) as db, db:
-            db.execute("UPDATE node_instances SET status='approved' WHERE id='history1'")
-            db.execute("UPDATE flow_instances SET status='completed' WHERE id='i1'")
-        runtime = submit_node("target1", 1, {"课号": "002"}, "replacement-submission")
-        assert runtime["status"] == "in_progress"
-        assert next(node for node in runtime["nodeInstances"] if node["id"] == "target1")["status"] == "reviewing"
+        yield SimpleNamespace(schema=original_schema, values=memory_values, policy=target["consistencyReview"],
+                              owner=owner)
     finally:
         owner.stop()
+
+
+def _status(student):
+    return get_instance(f"target-instance-{student}", student)["nodeInstances"][0]
+
+
+def _claim(student):
+    job = claim_next_audit_job()
+    assert job.context["nodeInstanceId"] == f"target-{student}"
+    return job
+
+
+def _decision(status):
+    return [{"variableRef": "v1", "fieldRef": "f1", "memoryRefs": ["m1"], "status": status}]
+
+
+def test_worker_compares_per_student_and_returns_only_the_conflicting_submission(audit_flows, monkeypatch):
+    calls = []
+
+    async def model(task, config, cancelled):
+        student = len(calls) + 1
+        assert config["baseUrl"] == "https://model.invalid"
+        assert task["ruleText"] == audit_flows.policy["ruleText"]
+        assert [item["value"] for item in task["memories"]] == [audit_flows.values[student]]
+        assert task["memories"][0]["fieldLabel"] == "项目全称"
+        assert "SQL-only marker" not in json.dumps(task)
+        assert "private chat marker" not in json.dumps(task)
+        assert task["fields"][0]["value"] == "海岬项目"
+        calls.append(task)
+        return _decision("consistent" if student == 1 else "conflict")
+
+    monkeypatch.setattr(memory_consistency_runner, "_compare", model)
+    for student in (1, 2):
+        submit_node(f"target-{student}", student, {"本次课题": "海岬项目"}, f"submit-{student}")
+        assert _status(student)["status"] == "reviewing"
+        job = _claim(student)
+        asyncio.run(memory_consistency_runner.run(job, lambda: False))
+        detail = get_teacher_submission_detail(f"target-{student}", 1)
+        outcome = "step_passed" if student == 1 else "conflict"
+        assert detail["consistencyReview"] == {"outcome": outcome, "status": "succeeded", "mode": "enforce"}
+        assert not detail["canManualApprove"]
+        with closing(get_connection()) as db:
+            receipt = db.execute("SELECT result_json FROM audit_jobs WHERE id=?", (job.id,)).fetchone()["result_json"]
+            assert json.loads(receipt)["consistency"]["outcome"] == outcome
+            assert audit_flows.values[student] not in receipt
+            assert "typed-memory" not in receipt
+            assert "history-1" not in receipt
+            assert "memoryRefs" not in receipt
+            assert _schema(db) == audit_flows.schema
+    assert _status(1)["status"] == "approved"
+    assert _status(2)["status"] == "rejected"
+    assert "本次课题" in _status(2)["audit"]["reason"]
+    submit_node("target-2", 2, {"本次课题": "松林项目"}, "student-corrected")
+    assert _status(2)["status"] == "reviewing"
+    assert _claim(2).context["attemptNo"] == 2
+
+
+@pytest.mark.parametrize("change", ["memory", "source"])
+def test_invalidated_memory_snapshot_requeues_and_allows_student_retry(audit_flows, monkeypatch, change):
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+
+    async def model(task, config, cancelled):
+        if change == "memory":
+            set_memory_status(1, "typed-memory", "deleted")
+        else:
+            with closing(get_connection()) as db, db:
+                db.execute("UPDATE node_submissions SET status='rejected' WHERE id='history-1'")
+        return _decision("conflict")
+
+    monkeypatch.setattr(memory_consistency_runner, "_compare", model)
+    job = _claim(1)
+    asyncio.run(memory_consistency_runner.run(job, lambda: False))
+    assert _status(1)["status"] == "reviewing"
+
+    async def unexpected_model(*args):
+        pytest.fail("No eligible memories should reach the model")
+
+    monkeypatch.setattr(memory_consistency_runner, "_compare", unexpected_model)
+    retry = _claim(1)
+    assert retry.id == job.id
+    assert retry.context["claimAttempt"] == job.context["claimAttempt"] + 1
+    asyncio.run(memory_consistency_runner.run(retry, lambda: False))
+    runtime = _status(1)
+    assert runtime["status"] == "audit_error"
+    assert runtime["audit"]["canRetry"]
+    assert runtime["audit"]["consistencyOutcome"] == "inconclusive"
+    retry_audit_job("target-1", 1)
+    assert _status(1)["status"] == "reviewing"
+
+
+def test_legacy_job_waiting_for_teacher_confirmation_resumes_automatically(audit_flows):
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+    job = _claim(1)
+    legacy = {"schemaVersion": 1, "mode": "enforce", "modelCardId": "old-teacher-card", "cells": [],
+              "variables": [{"ref": "v1", "expression": "项目名", "rule": "核对 {{项目名}}"}]}
+    with closing(get_connection()) as db, db:
+        db.execute("UPDATE audit_jobs SET status='succeeded', snapshot_json=?, result_json=? WHERE id=?",
+                   (json.dumps({"policy": legacy, "hasReview": False, "manualRequired": True}),
+                    '{"consistency":{"schemaVersion":1,"outcome":"needs_review"}}', job.id))
+    recover_audit_jobs()
+    rerun = _claim(1)
+    assert rerun.id == job.id
+    data = memory_consistency.read_audit_input(rerun.id, rerun.context["claimAttempt"])
+    task, _, complete = memory_consistency.project(data)
+    assert complete
+    assert task["ruleText"] == "核对 {{项目名}}"
+
+
+def test_facts_link_only_to_authorized_entities_within_the_same_task(audit_flows):
+    owner = audit_flows.owner
+    prefix = f"subjects/{extension_state.subject_key('student', 1)}/memories/"
+    fact = owner.offline()[prefix + "typed-memory"]
+    owner.offline({
+        prefix + "typed-memory": {**fact, "content": {**fact["content"], "subjectMemoryRef": "project-entity"}},
+        prefix + "project-entity": {**fact, "content": {"category": "entity", "entityType": "project",
+                                                         "name": "归档课题", "qualifiers": {"role": "实习项目"}}},
+        prefix + "fact-linked-to-private": {
+            **fact, "content": {**fact["content"], "predicate": "privateEntityRole", "subjectMemoryRef": "private"},
+        },
+    })
+    owner.start()
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+    job = _claim(1)
+    task, _, complete = memory_consistency.project(memory_consistency.read_audit_input(job.id, job.context["claimAttempt"]))
+    assert complete
+    items = {item["label"]: item for item in task["memories"]}
+    entity = next(item for item in task["memories"] if item.get("entityType") == "project")
+    assert items["project"]["subjectRef"] == entity["ref"]
+    assert "subjectRef" not in items["privateEntityRole"]
+    assert "project-entity" not in json.dumps(task)
+    assert "private chat marker" not in json.dumps(task)
+
+
+def test_private_memory_does_not_reduce_oa_audit_coverage(audit_flows):
+    subject = extension_state.subject_key("student", 1)
+    audit_flows.owner.offline({
+        f"subjects/{subject}/memories/{index:04}": {
+            "sourceType": "chat_extraction", "status": "active",
+            "content": {"category": "fact", "predicate": "private", "value": index},
+        }
+        for index in range(260)
+    })
+    audit_flows.owner.start()
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+    job = _claim(1)
+    data = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+    assert data["memory"]["complete"]
+    assert [item["value"] for item in data["memory"]["items"]] == [audit_flows.values[1]]
+
+
+def test_ordinary_memory_edits_do_not_reuse_oa_approval(audit_flows):
+    edited = update_memory(1, "typed-memory", content={
+        "category": "fact", "predicate": "project", "value": "本人新填的独立值",
+    })
+    assert edited["content"]["value"] == "本人新填的独立值"
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+    job = _claim(1)
+    data = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+    assert data["memory"]["items"] == []
+
+
+def test_republish_keeps_approved_memory_and_extends_the_same_session(audit_flows):
+    with closing(get_connection()) as db, db:
+        db.execute("""INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at)
+                      SELECT 'history-v2',flow_id,2,config_snapshot,config_hash,published_by,published_at
+                      FROM flow_versions WHERE id='history'""")
+        db.execute("UPDATE flow_instances SET flow_version_id='history-v2' WHERE id='history-instance-1'")
+        db.execute("UPDATE flow_versions SET status='disabled' WHERE id='history'")
+    submit_node("target-1", 1, {"本次课题": "海岬项目"}, "submit")
+    job = _claim(1)
+    initial = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+    assert [item["value"] for item in initial["memory"]["items"]] == [audit_flows.values[1]]
+    with closing(get_connection()) as db:
+        subject, flow, _ = memory_flow_sessions._session_scope(db, 1, "history-instance-1")
+        session, path = memory_flow_sessions._session_path(flow, subject)
+        event = memory_flow_sessions._append_flow_event(
+            path, memory_flow_sessions._meta(session, subject, flow), flow, event_type="flow.completed",
+            key="completion-after-republish", actor="system", occurred_at="2026-02-01T00:00:00Z",
+            source={"entityType": "flow_instance"}, payload={"status": "completed"},
+        )
+    assert event["sessionSeq"] == 2
+    assert event["sourceRef"]["flowVersionId"] == "history"
+    assert event["sourceRef"]["publishedFlowVersionId"] == "history-v2"
+    reread = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+    assert initial["memory"] == reread["memory"]
+
+
+@pytest.mark.parametrize(("mode", "judgment"), [
+    ("enforce", "conflict"), ("enforce", "consistent"), ("observe", "conflict"),
+])
+def test_workbook_consistency_respects_the_ordinary_manual_step(audit_flows, monkeypatch, mode, judgment):
+    provision_teacher(employee_no="14001", name="测试教师")
+    workbook = Workbook()
+    workbook.active["B2"] = "本次填写值"
+    stream = BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    data = stream.getvalue()
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    node = {"id": "target", "kind": "file", "title": "项目表格", "fileExtensions": ".xlsx",
+            "fileReviewSteps": ["manual"], "templateAsset": {"assetId": "template", "originalName": "登记.xlsx"},
+            "consistencyReview": {**audit_flows.policy, "mode": mode,
+                                  "cells": [{"sheet": "Sheet", "cell": "B2", "label": "本次课题"}]}}
+    with closing(get_connection()) as db, db:
+        db.execute("UPDATE flow_versions SET config_snapshot=? WHERE id='target'",
+                   (json.dumps({"nodes": [node], "edges": []}, ensure_ascii=False),))
+        db.execute("""INSERT INTO flow_assets(id,asset_kind,flow_id,node_key,storage_key,original_name,
+                      content_type,size_bytes,sha256,etag,created_by,created_at)
+                      VALUES ('template','template','target','target','test-template','登记.xlsx',?,?,?,?,1,?)""",
+                   (mime, len(data), hashlib.sha256(data).hexdigest(), "template-etag", "2026-01-02T00:00:00Z"))
+    record_template_download("target-1", "template", 1)
+
+    class LocalStorage:
+        def __init__(self):
+            self.objects = {}
+
+        def put_object(self, key, file, content_type):
+            self.objects[key] = file.read()
+            return SimpleNamespace(etag="upload-etag")
+
+        def read_object_bounded(self, key, limit):
+            assert limit == len(data)
+            return self.objects[key]
+
+    storage = LocalStorage()
+    monkeypatch.setattr(student_flows, "get_object_storage", lambda: storage, raising=False)
+    monkeypatch.setattr(object_storage, "get_object_storage", lambda: storage)
+    upload = student_flows.upload_node_file("target-1", UploadFile(BytesIO(data), filename="登记-学生.xlsx"), {"id": 1})
+    submit_node("target-1", 1, {"file": {"fileId": upload["fileId"]}}, "xlsx-submission")
+    first_view = get_manual_review("target-1", 1)
+    assert first_view["canReview"] == (mode == "observe")
+    assert not first_view["canAmend"]
+
+    async def model(task, config, cancelled):
+        assert task["fields"] == [{"ref": "f1", "label": "本次课题", "value": "本次填写值"}]
+        assert [item["value"] for item in task["memories"]] == [audit_flows.values[1]]
+        return _decision(judgment)
+
+    monkeypatch.setattr(memory_consistency_runner, "_compare", model)
+    job = _claim(1)
+    if mode == "observe":
+        assert approve_manual_review("target-1", 1, first_view["evidenceHash"], "材料通过", 0, None, None)
+        assert _status(1)["status"] == "approved"
+    asyncio.run(memory_consistency_runner.run(job, lambda: False))
+    view = get_manual_review("target-1", 1)
+    receipt = get_teacher_submission_detail("target-1", 1)["consistencyReview"]
+    assert receipt == {"outcome": "conflict" if judgment == "conflict" else "step_passed",
+                       "status": "succeeded", "mode": mode}
+    assert not view["priorAiResults"]
+    if mode == "observe":
+        assert _status(1)["status"] == "approved"
+        assert view["canAmend"]
+    elif judgment == "consistent":
+        assert _status(1)["status"] == "reviewing"
+        assert view["canReview"]
+        assert approve_manual_review("target-1", 1, view["evidenceHash"], "材料通过", 0, None, None)
+        assert _status(1)["status"] == "approved"
+        with closing(get_connection()) as db, db:
+            db.execute("""UPDATE audit_jobs SET status='pending',
+                          snapshot_json=json_set(snapshot_json, '$.recheckingAmendment', 1), result_json=NULL
+                          WHERE id=?""", (job.id,))
+        pending = get_manual_review("target-1", 1)
+        with pytest.raises(ManualReviewConflict):
+            reject_manual_source("target-1", 1, pending["evidenceHash"], pending["feedbackDraft"]["revision"],
+                                 None, "材料需要修改")
+        assert _status(1)["status"] == "approved"
+        assert len(get_manual_review("target-1", 1)["history"]) == 1
+    else:
+        assert _status(1)["status"] == "rejected"
+        assert not view["canReview"]
+        assert not view["canAmend"]
+        with pytest.raises(ManualReviewConflict):
+            reject_manual_source("target-1", 1, view["evidenceHash"], 0, None, "改写一致性结论")

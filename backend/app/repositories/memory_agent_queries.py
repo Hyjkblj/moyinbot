@@ -14,7 +14,7 @@ import re
 import secrets
 import sqlite3
 import unicodedata
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -82,7 +82,7 @@ def _time(value):
         raise MemoryAccessError("invalid_request") from exc
 
 
-def authorize_scope(scope) -> str:
+def authorize_scope(scope, *, connection=None) -> str:
     if not isinstance(scope, dict) or scope.get("taskKind") != "extract" or scope.get("purpose") != "memory_extraction":
         raise MemoryAccessError("forbidden")
     if not _ref(scope.get("taskId")) or not _ref(scope.get("operationId")):
@@ -94,7 +94,7 @@ def authorize_scope(scope) -> str:
     if not isinstance(user, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", user) or int(user) >= 2**63:
         raise MemoryAccessError("forbidden")
     try:
-        identity = subject_key("student", int(user))
+        identity = subject_key("student", int(user), connection)
     except (ValueError, KeyError) as exc:
         raise MemoryAccessError("forbidden") from exc
     if identity != "student:" + user + ":" + str(subject.get("accountGeneration")):
@@ -195,38 +195,42 @@ def _chat_authorize(scope, subject, meta, path):
     return row, chat
 
 
-def load_session(scope, session_ref) -> dict[str, Any]:
-    subject = authorize_scope(scope)
+def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dict[str, Any]:
+    subject = authorize_scope(scope, connection=connection)
     if not _ref(session_ref) or session_ref not in scope["authorizedSessionRefs"]:
         raise MemoryAccessError("forbidden")
     flow_path = state_root() / "sessions" / "flow" / (session_ref + ".jsonl")
-    path = flow_path if flow_path.is_file() else _chat_path(session_ref)
+    path = flow_path if flow_only or flow_path.is_file() else _chat_path(session_ref)
     meta, events, partial = _read_records(path)
     if (meta.get("recordType") != "session_meta" or meta.get("schemaVersion") != 1
             or meta.get("sessionId") != session_ref or meta.get("subject") != scope["subject"]
             or meta.get("purpose") != "student_assistant" or meta.get("status") != "active"):
         raise MemoryAccessError("forbidden")
     session_type = meta.get("sessionType")
+    if flow_only and session_type != "moyin_flow_task":
+        raise MemoryAccessError("forbidden")
     binding = None
     if session_type == "moyin_flow_task":
         flow = meta.get("flow")
         if not isinstance(flow, dict) or not _ref(flow.get("flowInstanceId")):
             raise MemoryAccessError("forbidden")
-        with closing(get_connection()) as conn:
+        with (closing(get_connection()) if connection is None else nullcontext(connection)) as conn:
             resolved = memory_flow_sessions._session_scope(conn, int(scope["subject"]["userId"]), flow["flowInstanceId"])
-            if resolved is None or resolved[:2] != (scope["subject"], flow):
+            if resolved is None or resolved[0] != scope["subject"]:
+                raise MemoryAccessError("forbidden")
+            active_flow = resolved[1]
+            version_ids = memory_flow_sessions._flow_version_ids(conn, active_flow)
+            expected_meta = memory_flow_sessions._meta(session_ref, scope["subject"], active_flow)
+            if not memory_flow_sessions._same_scope(meta, expected_meta, version_ids=version_ids):
                 raise MemoryAccessError("forbidden")
             try:
                 assert_student_roster_access(conn, flow["flowId"], int(scope["subject"]["userId"]))
             except RosterAccessError as exc:
                 raise MemoryAccessError("forbidden") from exc
-            valid = conn.execute("SELECT 1 FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=? AND v.status='published' AND f.status='published' AND f.kind='normal'", (flow["flowVersionId"],)).fetchone()
-            if valid is None:
-                raise MemoryAccessError("forbidden")
         if memory_flow_sessions._session_path(flow, scope["subject"])[0] != session_ref:
             raise MemoryAccessError("forbidden")
         for sequence, event in enumerate(events, 1):
-            if not memory_flow_sessions._valid_event(event, meta, sequence):
+            if not memory_flow_sessions._valid_event(event, meta, sequence, version_ids=version_ids):
                 raise MemoryAccessError("unavailable")
     elif session_type == "astrbot_chat":
         binding, chat = _chat_authorize(scope, subject, meta, path)

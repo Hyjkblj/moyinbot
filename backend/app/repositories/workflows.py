@@ -244,19 +244,14 @@ def prepare_runtime_config(
     _validate_audit_script_nodes(config)
     validate_flow_models(connection, flow_id, config, require_configured=True)
     from app.domain.memory_consistency import compile_consistency
-    from urllib.parse import urlsplit
 
-    for node in config["nodes"]:
-        policy = compile_consistency(node)
-        if policy is None:
-            continue
-        card = connection.execute(
-            """SELECT c.api_url, c.model, c.encrypted_api_key FROM audit_model_cards c
-               JOIN flows f ON CAST(c.owner_teacher_id AS TEXT)=f.owner_id
-               WHERE f.id=? AND c.id=?""", (flow_id, policy["modelCardId"]),
-        ).fetchone()
-        if not card or not card["model"] or not card["encrypted_api_key"] or urlsplit(card["api_url"]).scheme != "https":
-            raise FlowValidationError("记忆一致性审核需要流程发布者的 HTTPS 审核模型卡")
+    if any(compile_consistency(node) for node in config["nodes"]):
+        from app.services.memory_consistency_runner import model_config
+
+        try:
+            model_config()
+        except ValueError as exc:
+            raise FlowValidationError(str(exc)) from exc
     validate_version_templates(connection, flow_id, config)
 
 

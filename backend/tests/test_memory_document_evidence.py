@@ -34,7 +34,12 @@ def evidence(tmp_path, monkeypatch):
         connection.execute("INSERT INTO flow_roster_entries (flow_id,student_no,name,created_at,updated_at,updated_by) VALUES ('flow','1','Alice',?,?,'1')", (created, created))
         connection.execute("INSERT INTO flow_instances (id,flow_version_id,student_account_id,started_at,last_active_at) VALUES ('instance','version',1,?,?)", (created, created))
         connection.execute("INSERT INTO node_instances (id,flow_instance_id,node_key,status,attempt_no) VALUES ('node-instance','instance','node','approved',1)")
-        connection.execute("INSERT INTO node_submissions VALUES ('submission','node-instance',1,'key','{}','approved',?)", (created,))
+        connection.execute(
+            """INSERT INTO node_submissions
+               (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at)
+               VALUES ('submission','node-instance',1,'key','{}','approved',?)""",
+            (created,),
+        )
         connection.execute("INSERT INTO student_uploaded_files (id,node_instance_id,student_account_id,submission_id,storage_key,original_name,content_type,size_bytes,sha256,etag,created_at) VALUES ('file','node-instance',1,'submission','private/file','source.pdf','application/pdf',?,?,'etag',?)", (len(data), digest, created))
         connection.execute("INSERT INTO flow_assets (id,asset_kind,flow_id,node_key,storage_key,original_name,content_type,size_bytes,sha256,etag,created_by,created_at) VALUES ('template','template','flow','node','private/template','template.pdf','application/pdf',?,?,'etag',1,?)", (len(data), digest, created))
         subject, flow, _ = memory_flow_sessions._session_scope(connection, 1, "instance")
@@ -75,6 +80,24 @@ def test_reads_exact_attachment_with_source_metadata(evidence, resource):
     assert result["sha256"] == hashlib.sha256(data).hexdigest()
     assert "Synthetic attachment" in json.dumps(result["fragments"])
     assert keys == ["private/" + resource]
+
+
+def test_republished_session_reads_the_retained_submission_attachment(evidence):
+    request, events, data = evidence
+    with closing(get_connection()) as connection, connection:
+        connection.execute(
+            """INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at)
+               SELECT 'replacement',flow_id,2,?,'new-config',published_by,published_at
+               FROM flow_versions WHERE id='version'""",
+            (json.dumps({"nodes": [{"id": "node", "kind": "file"}], "edges": []}),),
+        )
+        connection.execute("UPDATE flow_instances SET flow_version_id='replacement'")
+        connection.execute("UPDATE flow_versions SET status='disabled' WHERE id='version'")
+    result = execute_request(request, read_file=lambda *_: data)
+    assert result["status"] == "ok"
+    assert result["evidenceRef"] == events["file"]
+    old_template = execute_request({**request, "evidenceRef": events["template"]}, read_file=lambda *_: data)
+    assert old_template == {"status": "stale_reference", "coverage": "partial"}
 
 
 @pytest.mark.parametrize("condition", ["student", "watermark", "roster", "file_hash", "cursor_hash", "asset_removed", "frozen"])

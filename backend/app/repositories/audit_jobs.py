@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from app.core.database import get_connection
-from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
+from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID, SEMANTIC_VERSION
 from app.repositories.audit_policies import AuditPolicyConflictError, resolve_effective_audit_binding, resolve_effective_audit_policy
 from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.flow_runtime_state import advance_downstream, complete_flow_if_ready, version_config
@@ -113,9 +113,10 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
               AND n.attempt_no = s.attempt_no
               AND ((j.script_id = :consistency AND v.status = 'published'
                     AND (n.status = 'reviewing' OR
-                         (n.status IN ('approved', 'rejected') AND
-                          (json_extract(j.snapshot_json, '$.policy.mode') = 'observe' OR
-                           json_extract(j.snapshot_json, '$.recheckingAmendment') = 1))))
+                         (json_extract(j.snapshot_json, '$.policy.mode') = 'observe'
+                          AND n.status IN ('approved', 'rejected', 'audit_error')) OR
+                         (json_extract(j.snapshot_json, '$.recheckingAmendment') = 1
+                          AND n.status IN ('approved', 'rejected'))))
                 OR (j.script_id != :consistency AND n.status = 'reviewing'
               AND ((j.step_index IS NULL AND (run.submission_id IS NULL OR
                     (run.status = 'active' AND json_extract(run.steps_json, '$[' || run.step_index || ']') = 'ai')))
@@ -223,14 +224,13 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
             return
         if not _audit_write_allowed(connection, job) or not _generation_matches(connection, job):
             return
-        if result.get("passed") is True:
-            from app.repositories.memory_consistency import allow_finalization
-            if not allow_finalization(connection, job["submission_id"]):
-                connection.execute(
-                    "UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?, updated_at=? WHERE id=?",
-                    (now, now, job_id),
-                )
-                return
+        from app.repositories.memory_consistency import allow_finalization
+        if not allow_finalization(connection, job["submission_id"]):
+            connection.execute(
+                "UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?, updated_at=? WHERE id=?",
+                (now, now, job_id),
+            )
+            return
         connection.execute(
             """UPDATE audit_jobs SET status = 'succeeded', result_json = ?, error_message = NULL,
                finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'""",
@@ -554,6 +554,21 @@ def recover_audit_jobs() -> None:
             """UPDATE audit_jobs SET status = 'pending', claimed_at = NULL,
                next_attempt_at = ?, updated_at = ? WHERE status = 'running'""",
             (now, now),
+        )
+        # Resume submissions that were waiting for the old teacher confirmation.
+        connection.execute(
+            """UPDATE audit_jobs AS j SET status='pending', claimed_at=NULL, finished_at=NULL,
+               result_json=NULL, error_message=NULL, next_attempt_at=?, updated_at=?,
+               snapshot_json=json_set(snapshot_json, '$.retryFromAttempt', attempt_count)
+               WHERE script_id=? AND status='succeeded'
+                 AND json_extract(snapshot_json, '$.policy.mode')='enforce'
+                 AND json_extract(result_json, '$.consistency.outcome') IN ('needs_review', 'step_passed')
+                 AND COALESCE(json_extract(result_json, '$.consistency.schemaVersion'), 0) != ?
+                 AND EXISTS (
+                    SELECT 1 FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
+                    WHERE s.id=j.submission_id AND s.attempt_no=n.attempt_no AND s.attempt_no>n.attempt_reset_no
+                      AND s.status='reviewing' AND n.status='reviewing'
+                 )""", (now, now, CONSISTENCY_SCRIPT_ID, SEMANTIC_VERSION),
         )
         missing = connection.execute(
             """

@@ -13,8 +13,19 @@ from app.domain.workflow_runtime import node_by_key
 from app.repositories.effective_files import effective_files
 from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
 from app.repositories.flow_runtime_state import version_config
-from app.repositories.memory_flow_sessions import _meta, _read_ledger, _session_path, _session_scope
-from app.services.object_storage import ObjectStorageError, ObjectStorageLimitExceeded, get_object_storage
+from app.repositories.memory_flow_sessions import (
+    _flow_version_ids,
+    _meta,
+    _read_ledger,
+    _same_scope,
+    _session_path,
+    _session_scope,
+)
+from app.services.object_storage import (
+    ObjectStorageError,
+    ObjectStorageLimitExceeded,
+    get_object_storage,
+)
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = 16 * 1024
@@ -53,16 +64,15 @@ def _authorize(context, evidence_ref):
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
         scope = _session_scope(connection, account_id, instance_id)
-        if scope is None or scope[:2] != (subject, flow):
+        if scope is None or scope[0] != subject:
             raise EvidenceError("forbidden")
-        assert_student_roster_access(connection, flow["flowId"], account_id)
-        current_flow = connection.execute(
-            """SELECT 1 FROM flow_versions v JOIN flows f ON f.id = v.flow_id
-               WHERE v.id = ? AND v.status = 'published' AND f.kind = 'normal' AND f.status = 'published'""",
-            (flow["flowVersionId"],),
-        ).fetchone()
-        if current_flow is None:
+        active_flow = scope[1]
+        version_ids = _flow_version_ids(connection, active_flow)
+        session_id, path = _session_path(active_flow, subject)
+        active_meta = _meta(session_id, subject, active_flow)
+        if not _same_scope({**active_meta, "flow": flow}, active_meta, version_ids=version_ids):
             raise EvidenceError("forbidden")
+        assert_student_roster_access(connection, active_flow["flowId"], account_id)
 
         # The owner writes this deletion fence atomically before removing SQL rows.
         deletion_file = state_root().parent / "extension-deletions.json"
@@ -75,14 +85,13 @@ def _authorize(context, evidence_ref):
         if scope[2] in deletions["subjects"]:
             raise EvidenceError("forbidden")
 
-        session_id, path = _session_path(flow, subject)
         if session_id != context.get("sessionId"):
             raise EvidenceError("forbidden")
         if path.is_symlink() or path.parent.is_symlink():
             raise EvidenceError("unavailable")
         if path.stat().st_size > MAX_LEDGER_BYTES:
             raise EvidenceError("limit_exceeded")
-        events, _ = _read_ledger(path, _meta(session_id, subject, flow))
+        events, _ = _read_ledger(path, active_meta, version_ids=version_ids)
         if watermark > len(events):
             raise EvidenceError("stale_reference")
         event = next((item for item in events[:watermark] if item["eventId"] == evidence_ref), None)
@@ -92,7 +101,7 @@ def _authorize(context, evidence_ref):
         if not isinstance(resource, dict) or not _identifier(resource.get("resourceId")):
             raise EvidenceError("unavailable")
 
-        file = _current_file(connection, account_id, event["sourceRef"], resource)
+        file = _current_file(connection, account_id, event["sourceRef"], resource, active_flow["flowVersionId"])
         if not _sha256(resource.get("sha256")) or resource["sha256"] != file["sha256"]:
             raise EvidenceError("stale_reference")
         if resource.get("sizeBytes") != file["size_bytes"]:
@@ -102,7 +111,7 @@ def _authorize(context, evidence_ref):
         return file["storage_key"], file["original_name"], file["size_bytes"], file["sha256"], resource["sourceVersion"]
 
 
-def _current_file(connection, account_id, source, resource):
+def _current_file(connection, account_id, source, resource, active_version_id):
     node = connection.execute(
         "SELECT id FROM node_instances WHERE id = ? AND flow_instance_id = ? AND node_key = ?",
         (source["nodeInstanceId"], source["flowInstanceId"], source["nodeKey"]),
@@ -128,10 +137,10 @@ def _current_file(connection, account_id, source, resource):
 
     if resource["resourceType"] != "flow_asset":
         raise EvidenceError("unavailable")
-    version = source["flowVersionId"]
+    version = source.get("publishedFlowVersionId", source["flowVersionId"])
     if resource.get("sourceVersion") != version:
         raise EvidenceError("stale_reference")
-    config_node = node_by_key(version_config(connection, version), source["nodeKey"])
+    config_node = node_by_key(version_config(connection, active_version_id), source["nodeKey"])
     references = node_asset_references(config_node)
     file = connection.execute(
         "SELECT * FROM flow_assets WHERE id = ? AND flow_id = ? AND node_key = ?",

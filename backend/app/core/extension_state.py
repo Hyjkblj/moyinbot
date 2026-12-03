@@ -685,7 +685,10 @@ def _rpc(method: str, args: tuple[Any, ...], kwargs: dict[str, Any], *, authoriz
     raise StateUnavailable("JSON 操作未完成")
 
 
-def command(function):
+def command(function=None, *, read_only=False):
+    if function is None:
+        return functools.partial(command, read_only=read_only)
+
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         authorization = kwargs.pop("_authorization", None)
@@ -699,6 +702,7 @@ def command(function):
             raise ValueError("跨存储操作必须先写原审计事务，不能向 JSON 服务传递数据库连接")
         return _rpc(function.__module__ + ":" + function.__name__, args, kwargs, authorization=authorization)
     wrapper._json_command = True
+    wrapper._json_read_only = read_only
     return wrapper
 
 
@@ -800,7 +804,8 @@ def serve() -> None:
                 administrative_read = method in {
                     "app.core.extension_state:status", "app.core.extension_state:shutdown_state",
                 }
-                maintenance = administrative_read or method == "app.core.extension_state:checkpoint_state"
+                read_only = getattr(function, "_json_read_only", False)
+                maintenance = administrative_read or read_only or method == "app.core.extension_state:checkpoint_state"
                 if owner.failed and not administrative_read:
                     raise StateUnavailable("JSON 存储故障，请恢复服务")
                 operation_id = str(request["operationId"])
@@ -823,7 +828,10 @@ def serve() -> None:
                             tx.delete("receipts/" + operation_id)
                         result = function(*request.get("args", []), **request.get("kwargs", {}))
                         _encode(result)
-                        if not administrative_read:
+                        if read_only and (tx.changes or tx.deleted or tx.checkpoint_requested is not None
+                                          or tx.shutdown_requested or tx.archive_cleanup_subjects):
+                            raise ValueError("JSON 只读命令不能修改状态")
+                        if not administrative_read and not read_only:
                             owner.commit(tx, operation_id, result)
                         if tx.checkpoint_requested is not None:
                             owner.checkpoint(compact_deleted=tx.checkpoint_requested)

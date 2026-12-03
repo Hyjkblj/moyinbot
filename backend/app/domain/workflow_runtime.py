@@ -135,11 +135,11 @@ def validate_confirmation_scan_filenames(
 def validate_template_filename(uploaded_filename: str, template_filename: str) -> str:
     uploaded_stem, uploaded_suffix = _filename_identity(uploaded_filename)
     template_stem, template_suffix = _filename_identity(template_filename)
-    if not template_stem or template_suffix != ".docx":
+    if not template_stem or template_suffix not in {".docx", ".xlsx"}:
         raise ValueError("当前节点模板配置异常，请联系教师")
-    if uploaded_suffix != ".docx" or not uploaded_stem.startswith(template_stem):
+    if uploaded_suffix != template_suffix or not uploaded_stem.startswith(template_stem):
         raise ValueError(
-            f"文件名必须以“{template_stem}”开头，并使用 .docx 格式。"
+            f"文件名必须以“{template_stem}”开头，并使用 {template_suffix} 格式。"
         )
     return _normalized_filename(uploaded_filename)
 

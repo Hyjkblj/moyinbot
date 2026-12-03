@@ -203,7 +203,6 @@ export type AcademicFlowNode = {
   consistencyReview?: {
     mode: "observe" | "enforce";
     ruleText: string;
-    modelCardId: string;
     cells?: { sheet: string; cell: string; label: string }[];
   };
   fileReviewConfigHistory?: FileReviewConfigHistory;

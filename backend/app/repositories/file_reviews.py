@@ -18,7 +18,15 @@ def has_manual_review(node):
 
 
 def review_stage(connection, submission_id):
-    run = connection.execute('SELECT * FROM audit_runs WHERE submission_id = ?', (submission_id,)).fetchone()
+    run = connection.execute(
+        """SELECT * FROM audit_runs WHERE submission_id = :submission
+           AND NOT EXISTS (
+               SELECT 1 FROM audit_jobs j WHERE j.submission_id = :submission AND j.script_id = :script
+                 AND json_extract(j.snapshot_json, '$.policy.mode')='enforce'
+                 AND (j.status != 'succeeded'
+                      OR COALESCE(json_extract(j.result_json, '$.consistency.outcome'), '') != 'step_passed')
+           )""", {"submission": submission_id, "script": CONSISTENCY_SCRIPT_ID},
+    ).fetchone()
     if run is None or run['status'] != 'active':
         return None
     steps = json.loads(run['steps_json'])
@@ -50,7 +58,12 @@ def finish_step(connection, submission_id, kind, passed, now):
     if status in {'approved', 'rejected'}:
         enqueue_review_event(connection, submission_id=str(submission_id), status=status)
     if not passed:
-        connection.execute('''UPDATE audit_jobs SET status = 'cancelled', cancellation_reason = 'manual_rejected', finished_at = ?, updated_at = ? WHERE submission_id = ? AND status = 'pending' ''', (now, now, submission_id))
+        connection.execute(
+            """UPDATE audit_jobs SET status='cancelled', cancellation_reason='manual_rejected',
+               finished_at=?, updated_at=? WHERE submission_id=? AND status='pending'
+               AND (script_id != ? OR json_extract(snapshot_json, '$.policy.mode') != 'observe')""",
+            (now, now, submission_id, CONSISTENCY_SCRIPT_ID),
+        )
     if completed or not passed:
         from app.repositories.flow_runtime_state import advance_downstream, complete_flow_if_ready, version_config
         config = version_config(connection, row['flow_version_id'])
@@ -65,8 +78,19 @@ def can_amend_review(connection, submission_id, status):
     if not run or status not in {'approved', 'rejected'}:
         return False
     steps = json.loads(run['steps_json'])
-    return bool(steps and step_kind(steps[-1]) == 'manual' and
-                (run['status'] == 'completed' or (run['status'] == 'rejected' and run['step_index'] == len(steps) - 1)))
+    if not steps or step_kind(steps[-1]) != 'manual':
+        return False
+    if run['status'] == 'completed':
+        return True
+    if run['status'] != 'rejected' or run['step_index'] != len(steps) - 1:
+        return False
+    return connection.execute(
+        """SELECT 1 FROM audit_manual_reviews m
+           JOIN node_submissions s ON s.node_instance_id = m.node_instance_id
+           WHERE s.id = ? AND json_extract(m.evidence_snapshot, '$.sources[0].submissionId') = s.id
+             AND json_type(m.evidence_snapshot, '$.passed') = 'false'
+           LIMIT 1""", (submission_id,),
+    ).fetchone() is not None
 
 
 def file_review_evidence(connection, instance_id, config, node_key):
@@ -162,11 +186,10 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
     amending = can_amend_review(connection, submission_id, status)
     if fingerprint != evidence_hash or (not amending and (status != 'reviewing' or review_stage(connection, submission_id) != 'manual')):
         raise ManualReviewConflict('本次材料或审核状态已变化，请刷新后重试')
-    if passed:
-        from app.repositories.memory_consistency import allow_finalization
-        if not allow_finalization(connection, submission_id, amending=amending):
-            connection.commit()
-            raise ManualReviewConflict('记忆一致性证据已变化，等待重新核对')
+    from app.repositories.memory_consistency import allow_finalization
+    if not allow_finalization(connection, submission_id, amending=amending):
+        connection.commit()
+        raise ManualReviewConflict('记忆一致性正在重新核对，请稍后刷新')
     publish_feedback(connection, row['id'], teacher_id, fingerprint, revision, remark)
     now = utc_now_iso()
     review_id = str(uuid.uuid4())

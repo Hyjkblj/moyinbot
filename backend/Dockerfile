@@ -32,6 +32,7 @@ COPY pyproject.toml ./
 RUN pip install --no-cache-dir .
 
 COPY app ./app
+COPY runtime/memory-agent/audit-job-runner.mts ./runtime/memory-agent/
 COPY --chown=moyin:moyin scripts ./scripts
 
 RUN mkdir -p /app/storage \

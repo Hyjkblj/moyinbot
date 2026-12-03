@@ -202,6 +202,18 @@ def test_flow_evidence_is_not_erased_by_private_chat_cutoff(environment):
     assert call(env, "get_memory_details", {"memoryRefs": committed["data"]["memoryRefs"]})["status"] == "ok"
 
 
+def test_chat_bound_extraction_cannot_label_its_output_as_oa_memory(environment):
+    env = environment
+    env.tx.put("bindings/chat-binding", {"status": "active", "subjectKey": env.subject, "generation": "chat-gen"})
+    env.scope = {**env.scope, "bindingRef": {"bindingId": "chat-binding", "bindingGeneration": "chat-gen"}}
+    call(env, "get_session_events", {"sessionRef": env.session_ref})
+    validation = call(env, "validate_memory_patch", patch_for(env))
+    assert validation["status"] == "ok"
+    committed = call(env, "commit_memory_patch", commit_input(env, validation))
+    ref, = committed["data"]["memoryRefs"]
+    assert env.tx.get(f"subjects/{env.subject}/memories/{ref}")["sourceType"] == "chat_extraction"
+
+
 def test_duplicate_chain_relations_and_revision_fences(environment):
     env = environment
     patch = patch_for(env)

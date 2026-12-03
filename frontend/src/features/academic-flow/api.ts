@@ -825,13 +825,6 @@ export const workflowApi = {
       { method: "POST", body: JSON.stringify({ submissionId, reason }) },
     );
   },
-  recheckConsistency(nodeInstanceId: string, submissionId: string, scopeFingerprint: string, reason?: string) {
-    return request<{ status: "pending" | "confirmed" }>(
-      `/api/workflow-admin/node-instances/${encodeURIComponent(nodeInstanceId)}/consistency-review`,
-      { method: "POST", body: JSON.stringify({ submissionId, scopeFingerprint,
-        action: reason ? "confirm" : "recheck", reason: reason ?? "" }) },
-    );
-  },
   extendStudentFiveDays(instanceId: string, nodeKey: string) {
     return request<{ deadlineAt: string }>(
       `/api/workflow-admin/instances/${encodeURIComponent(instanceId)}/nodes/${encodeURIComponent(nodeKey)}/extend-five-days`,
