@@ -19,7 +19,7 @@ from app.domain.memory_consistency import compile_consistency
 from app.repositories import memory_consistency, memory_flow_sessions
 from app.repositories.audit_jobs import claim_next_audit_job, recover_audit_jobs, retry_audit_job
 from app.repositories.flow_instances import get_instance, get_teacher_submission_detail, submit_node
-from app.repositories.flow_templates import record_template_download
+from app.repositories.flow_templates import record_template_download, remove_template_asset, save_template_asset
 from app.repositories.manual_reviews import (
     ManualReviewConflict,
     approve_manual_review,
@@ -29,6 +29,7 @@ from app.repositories.manual_reviews import (
 from app.repositories.memory_agent_queries import digest
 from app.repositories.memory_consistency import evaluate
 from app.repositories.student_companion import set_memory_status, update_memory
+from app.repositories.workflows import create_flow, get_flow, save_draft
 from app.services import memory_consistency_runner, object_storage
 from tests.teacher_auth_helpers import provision_teacher
 
@@ -97,6 +98,47 @@ def test_registered_workbook_cell_preserves_display_identifier_and_rejects_formu
 
     assert read(123) == [("Sheet!B2", "登记编号", "00123")]
     assert read("=123") is None
+
+
+@pytest.mark.parametrize("replacement", ["新模板.XLSX", "新模板.docx", None])
+def test_draft_workbook_review_tracks_template_changes(tmp_path, monkeypatch, replacement):
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "templates.db"))
+    with closing(get_connection()) as db, db:
+        db.executescript(SCHEMA)
+    provision_teacher(employee_no="teacher-1")
+
+    flow_id = create_flow("项目确认", "", 1)["id"]
+    node = {"id": "file", "kind": "file", "title": "登记", "infoFields": []}
+    save_draft(flow_id, {"nodes": [node], "edges": []}, 1)
+
+    def attach_template(name):
+        template, _, _ = save_template_asset(
+            flow_id=flow_id, node_key="file", teacher_id=1, storage_key=f"templates/{name}",
+            original_name=name, content_type="application/octet-stream", size_bytes=1,
+            sha256=hashlib.sha256(name.encode()).hexdigest(), etag="test",
+        )
+        return template
+
+    template = attach_template("原模板.xlsx")
+    review = {
+        "mode": "enforce", "ruleText": "核对 {{项目名}}",
+        "cells": [{"sheet": "Sheet1", "cell": "B2", "label": "项目名称"}],
+    }
+    save_draft(flow_id, {"nodes": [{
+        **node, "fileExtensions": "xlsx", "templateAsset": template, "consistencyReview": review,
+    }], "edges": []}, 1)
+
+    if replacement is None:
+        remove_template_asset(flow_id, "file", 1)
+        expected_template = None
+    else:
+        expected_template = attach_template(replacement)
+
+    draft = get_flow(flow_id, 1)["draftConfig"]
+    assert draft["nodes"][0]["templateAsset"] == expected_template
+    expected_review = review if replacement == "新模板.XLSX" else None
+    assert draft["nodes"][0].get("consistencyReview") == expected_review
+    assert save_draft(flow_id, draft, 1)["draftConfig"] == draft
 
 
 def _schema(db):

@@ -140,6 +140,8 @@ def save_template_asset(
             node["templateAsset"] = metadata
             if node.get("kind") == "file":
                 node["fileExtensions"] = PurePosixPath(original_name).suffix.lower().removeprefix(".")
+                if not original_name.lower().endswith(".xlsx"):
+                    node.pop("consistencyReview", None)
         serialized = _canonical_json(config)
         connection.execute(
             "UPDATE flows SET draft_config = ?, updated_at = ? WHERE id = ?",
@@ -207,6 +209,8 @@ def remove_template_asset(flow_id: str, node_key: str, teacher_id: int, referenc
             node.pop("referenceAsset", None)
         else:
             node["templateAsset"] = None
+            if node.get("kind") == "file":
+                node.pop("consistencyReview", None)
         connection.execute(
             "UPDATE flows SET draft_config = ?, updated_at = ? WHERE id = ?",
             (_canonical_json(config), now, flow_id),

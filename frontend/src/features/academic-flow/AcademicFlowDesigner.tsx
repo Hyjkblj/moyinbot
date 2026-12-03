@@ -6,6 +6,7 @@ import { NodeFileRow } from "./NodeFileRow";
 import { ReviewSettingsPanelContext, fileReviewAcceptedExtensions, fileReviewError, fileReviewSteps, FileReviewStepsEditor, hasSequentialManualReview } from "./FileReviewStepsEditor";
 import { FileReviewDialog } from "./FileReviewDialog";
 import { NodeModelSelector } from "./NodeModelSelector";
+import { MemoryReviewSettings } from "./MemoryReviewSettings";
 import { ManualReviewDialog } from "./ManualReviewDialog";
 import { FlowNodeIcon } from "./FlowNodeIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -819,7 +820,10 @@ export function AcademicFlowDesigner({
             ? { ...node, referenceAsset: null, referenceAssets: replaceAssetId
               ? nodeReferences(node).map((item) => item.assetId === replaceAssetId ? asset : item)
               : [...nodeReferences(node), asset] }
-            : { ...node, templateAsset: asset, ...(node.kind === "file" ? { fileExtensions: asset.originalName.split(".").pop()!.toLowerCase() } : {}) }),
+            : { ...node, templateAsset: asset, ...(node.kind === "file" ? {
+              fileExtensions: asset.originalName.split(".").pop()!.toLowerCase(),
+              consistencyReview: asset.originalName.toLowerCase().endsWith(".xlsx") ? node.consistencyReview : undefined,
+            } : {}) }),
         };
         setWorkingProcess(candidate);
         setRevisionDirty(true);
@@ -873,7 +877,7 @@ export function AcademicFlowDesigner({
         nodes: workingProcess.nodes.map((node) =>
           node.id !== nodeId ? node : reference
             ? { ...node, referenceAsset: null, referenceAssets: nodeReferences(node).filter((asset) => asset.assetId !== assetId) }
-            : { ...node, templateAsset: null }
+            : { ...node, templateAsset: null, consistencyReview: undefined }
         ),
       };
       setWorkingProcess(nextProcess);
@@ -1034,6 +1038,7 @@ export function AcademicFlowDesigner({
             onMaterialParametersSaved={(policy) => applyPublishedNodeParameters(inspectorNode.id, policy)}
             onAnswerKeyPolicySaved={(policy) => applyPublishedAnswerKeyPolicy(inspectorNode.id, policy)}
             publishedAuditPolicy={workingProcess.published && protectedNodeIds.includes(inspectorNode.id)}
+            publishedNode={publishedRuntimeNodes.find((node) => node.id === inspectorNode.id)}
             publishedRevision={workingProcess.published}
           />
         )}
@@ -2487,6 +2492,7 @@ function NodeInspector({
   onBasicParametersSaved,
   onMaterialParametersSaved,
   publishedAuditPolicy,
+  publishedNode,
   publishedRevision,
 }: {
   minimumDeadline: string | null;
@@ -2518,6 +2524,7 @@ function NodeInspector({
   onBasicParametersSaved: (policy: BasicParametersPolicy) => void;
   onMaterialParametersSaved: (policy: MaterialParametersPolicy) => void;
   publishedAuditPolicy: boolean;
+  publishedNode?: AcademicFlowNode;
   publishedRevision: boolean;
 }) {
   const hasPublishedBasic = publishedAuditPolicy && Boolean(sourceNode && ["form", "answer_sheet", "announcement", "or_gate"].includes(sourceNode.kind));
@@ -2912,6 +2919,7 @@ function NodeInspector({
   }
 
   const coreSettingsDisabled = editingLocked || nodeCoreLocked;
+  const memoryReviewNode = nodeCoreLocked ? publishedNode : node;
   const materialSettingsDisabled = editingLocked || (nodeCoreLocked && node.kind !== "file");
   const fileFormatDisabled = editingLocked || nodeCoreLocked;
   const materialLimitsDisabled = node.kind === "file" ? editingLocked : coreSettingsDisabled;
@@ -2986,6 +2994,14 @@ function NodeInspector({
             ×
           </button>
         </header>
+        <MemoryReviewSettings
+          kind={node.kind}
+          templateName={memoryReviewNode?.templateAsset?.originalName}
+          review={memoryReviewNode?.consistencyReview}
+          published={nodeCoreLocked}
+          disabled={editingLocked}
+          onChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
+        />
         {node.kind === "announcement" ? (
           <AnnouncementEditor
             disabled={announcementEditingLocked || basicSaving || (hasPublishedBasic && !basicPolicy)}
@@ -3072,55 +3088,6 @@ function NodeInspector({
               fields={node.infoFields}
               onChange={(infoFields) => onUpdateNode(node.id, { infoFields })}
             />
-          </section>
-        ) : null}
-
-        {node.kind === "form" || node.kind === "file" ? (
-          <section className="inspector-section">
-            <label>
-              <span>记忆一致性审核</span>
-              <select value={node.consistencyReview?.mode ?? ""} disabled={editingLocked}
-                onChange={(event) => {
-                  const mode = event.target.value;
-                  onUpdateNode(node.id, { consistencyReview: mode === "observe" || mode === "enforce"
-                    ? { ruleText: "", ...node.consistencyReview, mode } : undefined });
-                }}>
-                <option value="">关闭</option>
-                <option value="observe">观察</option>
-                <option value="enforce">启用审核</option>
-              </select>
-            </label>
-            {node.consistencyReview ? <>
-              <label>
-                <span>审核规则</span>
-                <textarea value={node.consistencyReview.ruleText} maxLength={3000}
-                  placeholder="核对本次材料中的实习单位与 {{公司名}} 一致"
-                  disabled={editingLocked}
-                  onChange={(event) => {
-                    if (node.consistencyReview) onUpdateNode(node.id, {
-                      consistencyReview: { ...node.consistencyReview, ruleText: event.target.value },
-                    });
-                  }} />
-              </label>
-              {node.kind === "file" ? (
-                <label>
-                  <span>审核单元格，每行按「工作表!单元格 字段名」填写</span>
-                  <textarea key={node.id} disabled={editingLocked}
-                    defaultValue={(node.consistencyReview.cells ?? []).map(
-                      (cell) => cell.sheet + "!" + cell.cell + " " + cell.label,
-                    ).join("\n")}
-                    onChange={(event) => {
-                      if (!node.consistencyReview) return;
-                      const cells = event.target.value.split("\n").filter((line) => line.trim()).map((line) => {
-                        const parts = /^(.*)!([A-Za-z]+[0-9]+)\s+(\S.*)$/.exec(line.trim());
-                        return parts ? { sheet: parts[1], cell: parts[2], label: parts[3] }
-                          : { sheet: "", cell: "", label: line };
-                      });
-                      onUpdateNode(node.id, { consistencyReview: { ...node.consistencyReview, cells } });
-                    }} />
-                </label>
-              ) : null}
-            </> : null}
           </section>
         ) : null}
 
