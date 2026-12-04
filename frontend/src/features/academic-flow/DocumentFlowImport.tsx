@@ -1,10 +1,10 @@
 import { DocumentWorkspaceButton } from "./DocumentWorkspaceButton";
 import { useEffect, useRef, useState } from "react";
 import { randomUuid } from "../../utils/randomUuid";
-import type { ServerFlow } from "./api";
+import { ApiError, type ServerFlow } from "./api";
 import { authApi } from "../auth/authApi";
 import { modelCardsApi, type ModelCard } from "../admin/modelCardsApi";
-import { flowImportsApi, importStatusLabels, processingImportStates, type FlowImport, type ImportWorkspace, type StudentTaskPlan, type WorkspaceStage } from "./flowImportsApi";
+import { flowImportsApi, importStatusLabels, planReanalyzeCode, processingImportStates, type FlowImport, type ImportWorkspace, type StudentTaskPlan, type WorkspaceStage } from "./flowImportsApi";
 import { listWorkspaces, removeWorkspace, storeWorkspace } from "./importWorkspaceStore";
 import { DocumentImportSetup } from "./DocumentImportSetup";
 import { DocumentWorkspaceEvidence } from "./DocumentWorkspaceEvidence";
@@ -194,7 +194,9 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
   const startReason = modelsLoading ? "正在读取模型配置…" : modelError ? "请重试读取模型配置。" : ownerId === null ? "请先恢复教师登录状态。"
     : localDrafts.length >= 5 ? "本机恢复记录已满（5 份），请在创建记录中继续或放弃旧记录。"
     : !files.length ? "请选择要生成流程的文档。" : !selectedModel ? "请选择可用模型。" : "";
-  const generating = Boolean(task && !saving && (busy || (nextStage(task.status) && !task.candidate?.config)));
+  const generating = Boolean(task && !saving && (
+    busy || (!task.failure && nextStage(task.status) && !task.candidate?.config)
+  ));
   const currentStep = !task ? 0 : generating ? 1 : 2;
   const steps = ["上传文档", "生成草稿", "核对结果", "进入设计器"];
   const technicalStep = !task || task.status === "UPLOADED" || task.status.startsWith("PARSING") ? 0
@@ -268,7 +270,7 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
           else { setJson(workspace?.editorJson ?? JSON.stringify(task.rawCandidate ?? task.candidate, null, 2)); setEditing(true); }
         }}>{editing ? "取消 JSON 修改" : "高级：候选 JSON"}</DocumentWorkspaceButton> : null}
       </div><div className="dw-primary-actions">
-        {!busy && workspace && nextStage(workspace.status) ? <DocumentWorkspaceButton icon="play" type="button" className="primary-action" disabled={busy || expired || editing || workspace.editorJson !== undefined || workspace.failure?.retryable === false} onClick={() => void perform((signal, epoch) => pipeline(workspace, signal, epoch))}>继续生成</DocumentWorkspaceButton> : null}
+        {!busy && workspace && nextStage(workspace.status) ? <DocumentWorkspaceButton icon="play" type="button" className="primary-action" disabled={busy || expired || editing || workspace.editorJson !== undefined || workspace.failure?.retryable === false} onClick={() => void perform((signal, epoch) => pipeline(workspace, signal, epoch))}>{workspace.failure?.errorCode === planReanalyzeCode ? "重新分析原文" : "继续生成"}</DocumentWorkspaceButton> : null}
         {!workspace && task.status.endsWith("_FAILED") && task.status !== "PUBLISHING_FAILED" && task.failure?.retryable !== false ? <DocumentWorkspaceButton icon="refresh" type="button" disabled={busy} onClick={() => void perform(async () => setSavedTask(await flowImportsApi.retry(task)))}>重试当前阶段</DocumentWorkspaceButton> : null}
         {workspace && task.status === "PENDING_REVIEW" && task.validation?.valid ? <DocumentWorkspaceButton icon="arrow" type="button" className="primary-action" disabled={busy || editing || workspace.editorJson !== undefined} onClick={() => void perform(async (signal, epoch) => {
           setSaving(true);
@@ -277,7 +279,17 @@ export default function DocumentFlowImport({ onClose, onCreated }: { onClose: ()
             if (!current(signal, epoch)) return;
             try { await removeWorkspace(workspace.id); } catch { /* A local cleanup failure cannot undo a saved draft. */ }
             setWorkspace(null); setSavedTask(result.task); onCreated(result.flow);
-          } catch (reason) { throw new Error(`${errorMessage(reason)}。若响应中断，保存结果可能已生效；请用当前原内容重试保存或查看创建记录，不要重复上传。`); }
+          } catch (reason) {
+            if (!current(signal, epoch)) return;
+            if (reason instanceof ApiError && reason.fieldErrors.requirementPlan === planReanalyzeCode) {
+              await persist({ ...workspace, status: "ANALYZING_FAILED", failure: {
+                errorCode: planReanalyzeCode, errorMessage: reason.message,
+                failedStage: "ANALYZING", retryable: true,
+              } });
+              return;
+            }
+            throw new Error(`${errorMessage(reason)}。若响应中断，保存结果可能已生效；请用当前原内容重试保存或查看创建记录，不要重复上传。`);
+          }
         })}>{saving ? "正在保存…" : "保存草稿并进入设计器"}</DocumentWorkspaceButton> : !workspace && (task.status === "PENDING_REVIEW" || task.flowId) ? <DocumentWorkspaceButton icon="arrow" type="button" className="primary-action" disabled={busy} onClick={() => void perform(async (signal, epoch) => { setSaving(true); const flow = await flowImportsApi.attach(task); if (current(signal, epoch)) onCreated(flow); })}>{busy ? "打开中…" : "打开现有设计器"}</DocumentWorkspaceButton> : null}
       </div></footer>
     </>}

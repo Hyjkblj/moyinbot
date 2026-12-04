@@ -8,7 +8,9 @@ import json
 import uuid
 
 from app.core.database import get_connection
+from app.domain.file_review_steps import step_kind
 from app.domain.flow_import import canonical, digest
+from app.domain.node_configuration import public_config
 from app.domain.workflow import FlowValidationError
 from app.services.security import utc_now_iso
 
@@ -44,6 +46,26 @@ def _metadata(row):
     return value if isinstance(value, dict) else {}
 
 
+def _requirement_coverage_issues(row, config):
+    metadata = _metadata(row)
+    if metadata.get("pipelineVersion") != "coreagent-requirements-v2":
+        return []
+    from app.domain.flow_import_requirements import (
+        compile_requirement_plan,
+        validate_requirement_coverage,
+        validate_requirement_plan,
+    )
+
+    plan = metadata.get("requirementPlan")
+    extraction = metadata.get("extraction")
+    blocks = extraction.get("blocks", []) if isinstance(extraction, dict) else []
+    issues = validate_requirement_plan(plan, blocks)
+    if issues:
+        return issues
+    _, coverage = compile_requirement_plan(plan)
+    return validate_requirement_coverage(plan, coverage, config)
+
+
 def _documents(row):
     try:
         value = json.loads(row["source_documents_json"] or "[]")
@@ -52,27 +74,20 @@ def _documents(row):
     return value if isinstance(value, list) else []
 
 
-def _candidate_config(row):
-    """Rebuild the authoring config from the canonical OA draft config."""
-    try:
-        config = json.loads(row["draft_config"] or "{}")
-    except (TypeError, ValueError):
-        return {"nodes": [], "edges": []}
+def _candidate_config(config):
+    """Project native draft nodes for the authoring views."""
     if not isinstance(config, dict):
         return {"nodes": [], "edges": []}
-    config = dict(config)
-    nodes = []
-    for raw_node in config.get("nodes", []):
-        if not isinstance(raw_node, dict):
-            continue
-        node = dict(raw_node)
-        manual_review = bool(node.get("fileReviewSteps"))
+    raw_nodes = config.get("nodes")
+    nodes = [node for node in raw_nodes if isinstance(node, dict)] if isinstance(raw_nodes, list) else []
+    config = public_config({**config, "nodes": nodes})
+    for node in config["nodes"]:
+        steps = node.get("fileReviewSteps")
+        manual_review = isinstance(steps, list) and any(step_kind(step) == "manual" for step in steps)
         for key in ("x", "y", "status", "auditScriptName", "auditScriptType",
                     "scanAuditEnabled", "fileReviewSteps"):
             node.pop(key, None)
         node["manualReview"] = manual_review
-        nodes.append(node)
-    config["nodes"] = nodes
     return config
 
 
@@ -80,11 +95,15 @@ def _candidate(row, metadata):
     value = metadata.get("candidate")
     candidate = dict(value) if isinstance(value, dict) else {}
     if "config" not in candidate:
+        try:
+            config = json.loads(row["draft_config"] or "{}")
+        except (TypeError, ValueError):
+            config = {}
         candidate.update({
             "schemaVersion": "1.0",
             "title": row["name"],
             "description": row["description"],
-            "config": _candidate_config(row),
+            "config": _candidate_config(config),
         })
     return candidate
 
@@ -105,6 +124,10 @@ def serialize(row, detail=True):
     if detail:
         for name in ("extraction", "analysis", "candidate", "validation"):
             result[name] = _candidate(row, metadata) if name == "candidate" else metadata.get(name, {})
+        if metadata.get("pipelineVersion") == "coreagent-requirements-v2":
+            result["pipelineVersion"] = metadata["pipelineVersion"]
+            result["requirementPlan"] = metadata.get("requirementPlan", {})
+            result["requirementCoverage"] = metadata.get("requirementCoverage", {})
         # Only mark the new association as saved when the referenced assets exist.
         with get_connection() as connection:
             assets = connection.execute(
@@ -168,11 +191,29 @@ def delete_import(import_id, owner):
     raise ImportConflict("导入内容已并入 OA 流程，请在流程管理中删除该流程")
 
 
+def _workspace_request_content(draft):
+    keys = ["id", "modelCardId", "documents", "extraction", "candidate"]
+    if draft.get("pipelineVersion") == "coreagent-requirements-v2":
+        keys.extend(("pipelineVersion", "requirementPlan"))
+    else:
+        keys.append("analysis")
+    return {name: draft.get(name) for name in keys}
+
+
 def workspace_request(draft):
-    return "workspace:" + str(draft["id"]), digest({
-        name: draft.get(name) for name in
-        ("id", "modelCardId", "documents", "extraction", "analysis", "candidate")
-    })
+    return "workspace:" + str(draft["id"]), digest(_workspace_request_content(draft))
+
+
+def _matches_saved_workspace(row, draft, request_hash):
+    if row["authoring_request_hash"] == request_hash:
+        return True
+    if draft.get("pipelineVersion") != "coreagent-requirements-v2":
+        return False
+    # Earlier CoreAgent drafts included the derived analysis and coverage in the digest.
+    metadata = _metadata(row)
+    previous_content = _workspace_request_content(draft)
+    previous_content.update(analysis=metadata.get("analysis"), requirementCoverage=metadata.get("requirementCoverage"))
+    return row["authoring_request_hash"] == digest(previous_content)
 
 
 def saved_workspace(draft, owner):
@@ -185,7 +226,7 @@ def saved_workspace(draft, owner):
         ).fetchone()
     if row is None:
         return None
-    if row["authoring_request_hash"] != request_hash:
+    if not _matches_saved_workspace(row, draft, request_hash):
         raise ImportConflict("这份本机草稿已暂存其他版本，请从已有流程继续编辑")
     return {"task": serialize(row), "flow": get_flow(row["id"], owner)}
 
@@ -197,10 +238,13 @@ def _authoring_metadata(draft, validation):
         if key not in {"title", "description", "config"}
     }
     return canonical({
+        "pipelineVersion": draft.get("pipelineVersion", "legacy-v1"),
         "modelCardId": draft["modelCardId"],
         "extraction": draft.get("extraction") or {},
         "analysis": draft.get("analysis") or {},
         "candidate": compact_candidate,
+        "requirementPlan": draft.get("requirementPlan"),
+        "requirementCoverage": draft.get("requirementCoverage"),
         "validation": validation or draft.get("validation") or {},
     })
 
@@ -221,7 +265,7 @@ def save_workspace(draft, owner, documents, validation):
             (str(owner), key),
         ).fetchone()
         if previous is not None:
-            if previous["authoring_request_hash"] != request_hash:
+            if not _matches_saved_workspace(previous, draft, request_hash):
                 raise ImportConflict("这份本机草稿已暂存其他版本，请从已有流程继续编辑")
             return {"task": serialize(previous), "flow": get_flow(previous["id"], owner)}
         if connection.execute(
@@ -282,6 +326,10 @@ def review(import_id, owner, version, decision, comment, expected_hash):
         fingerprint = review_hash(connection, import_id, config, keys)
         if fingerprint != expected_hash:
             raise ImportConflict("审核时草稿已被修改，请刷新后重新确认")
+        if decision == "approve":
+            coverage_issues = _requirement_coverage_issues(row, config)
+            if coverage_issues:
+                raise ValueError("仍有未解决的业务要求覆盖问题：" + canonical(coverage_issues))
         if decision == "reject" and not comment.strip():
             raise ValueError("驳回必须填写原因")
         status = "APPROVED" if decision == "approve" else "REJECTED"
@@ -310,10 +358,20 @@ def flow_review_state(flow_id, owner):
         try:
             prepare_runtime_config(connection, flow_id, config)
             set_answer_sheet_keys(config, keys, require_publishable=True)
+            coverage_issues = _requirement_coverage_issues(row, config)
+            result["requirementReviewIssues"] = coverage_issues
             result["draftHash"] = review_hash(connection, flow_id, config, keys)
-            result["approvalCurrent"] = row["authoring_status"] in {"APPROVED", "PUBLISHED", "PUBLISHING_FAILED"} and result["draftHash"] == row["authoring_approved_hash"]
+            result["approvalCurrent"] = (
+                row["authoring_status"] in {"APPROVED", "PUBLISHED", "PUBLISHING_FAILED"}
+                and result["draftHash"] == row["authoring_approved_hash"]
+                and not coverage_issues
+            )
+            if coverage_issues:
+                result["reviewError"] = "仍有未解决的业务要求覆盖问题，请核对原文和当前流程。"
         except ValueError as exc:
-            result.update({"draftHash": None, "approvalCurrent": False, "reviewError": str(exc)})
+            result.update({"draftHash": None, "approvalCurrent": False, "reviewError": str(exc),
+                           "requirementReviewIssues": []})
+        result["candidate"].update(title=row["name"], description=row["description"], config=_candidate_config(config))
         return result
 
 
@@ -321,6 +379,9 @@ def require_approved(connection, flow_id, config, keys):
     row = connection.execute("SELECT * FROM flows WHERE id = ?", (flow_id,)).fetchone()
     if row is None or row["authoring_status"] == "NONE":
         return None
+    coverage_issues = _requirement_coverage_issues(row, config)
+    if coverage_issues:
+        raise FlowValidationError("文档生成流程仍有未解决的业务要求覆盖问题")
     if row["authoring_status"] not in {"APPROVED", "PUBLISHED", "PUBLISHING_FAILED"} or row["authoring_approved_hash"] != review_hash(connection, flow_id, config, keys):
         raise FlowValidationError("文档生成流程必须由人工审核通过；配置变更后请重新审核")
     connection.execute("UPDATE flows SET authoring_status = 'PUBLISHING' WHERE id = ?", (flow_id,))
@@ -338,6 +399,9 @@ def require_reviewed_copy(connection, flow_id):
     config, keys = json.loads(flow["draft_config"]), get_draft_answer_keys(connection, flow_id)
     prepare_runtime_config(connection, flow_id, config)
     set_answer_sheet_keys(config, keys, require_publishable=True)
+    coverage_issues = _requirement_coverage_issues(row, config)
+    if coverage_issues:
+        raise FlowValidationError("文档生成流程仍有未解决的业务要求覆盖问题")
     if row["authoring_status"] not in {"APPROVED", "PUBLISHED", "PUBLISHING_FAILED"} or row["authoring_approved_hash"] != review_hash(connection, flow_id, config, keys):
         raise FlowValidationError("文档生成流程需先人工审核通过，再复制或发布为流程模板")
 

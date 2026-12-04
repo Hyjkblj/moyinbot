@@ -1,11 +1,13 @@
 """JSON authoring before save; persistent OA review/publication after save."""
 import json
+import asyncio
+import threading
 import uuid
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from app.core.database import get_connection
@@ -15,16 +17,27 @@ from app.domain.flow_import import (
     PROMPT_VERSION,
     canonical,
     form_schemas,
+    runtime_config,
     validate_candidate,
+)
+from app.domain.flow_import_requirements import (
+    REQUIREMENT_PLAN_SCHEMA,
+    compile_requirement_plan,
+    validate_requirement_coverage,
 )
 from app.repositories import flow_imports as repo
 from app.repositories.workflows import DuplicateFlowNameError
 from app.services.audit_llm_client import AuditLLMError
 from app.services.audit_model_connections import PublisherModelNotConfigured, owned_model_config
+from app.services.flow_import_core_agent import WorkflowAuthoringCancelled
 from app.services.flow_document_parser import MAX_BYTES, inspect_document
 from app.services.flow_import_workspace import (
+    CORE_PIPELINE_VERSION,
+    LEGACY_PIPELINE_VERSION,
+    PLAN_REANALYZE_CODE,
     WorkspaceError,
     WorkspaceExpired,
+    WorkspacePlanNeedsAnalysis,
     WorkspaceUnavailable,
     discard_workspace,
     document_workspace,
@@ -68,8 +81,12 @@ def bounded_draft(payload: WorkspaceRequest):
 def invoke(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
+    except WorkflowAuthoringCancelled:
+        raise
     except WorkspaceExpired as exc:
         raise HTTPException(410, str(exc)) from None
+    except WorkspacePlanNeedsAnalysis as exc:
+        raise HTTPException(422, {"message": str(exc), "fieldErrors": {"requirementPlan": PLAN_REANALYZE_CODE}}) from None
     except WorkspaceUnavailable as exc:
         raise HTTPException(503, str(exc)) from None
     except AuditLLMError:
@@ -96,7 +113,9 @@ def schedule_cleanup(keys):
 
 @router.get("/schema")
 def contracts():
-    return {"schemaVersion": "1.0", "analysisSchema": ANALYSIS_SCHEMA, "candidateSchema": GENERATION_SCHEMA}
+    return {"schemaVersion": "1.0", "analysisSchema": ANALYSIS_SCHEMA,
+            "candidateSchema": GENERATION_SCHEMA, "requirementPlanSchema": REQUIREMENT_PLAN_SCHEMA,
+            "pipelineVersions": [LEGACY_PIPELINE_VERSION, CORE_PIPELINE_VERSION]}
 
 
 @router.get("")
@@ -128,9 +147,23 @@ def upload(files: Annotated[list[UploadFile], File()], modelCardId: Annotated[st
 
 
 @router.post("/workspace/stage/{stage}")
-def workspace_stage(stage: Literal["parse", "analyze", "generate", "validate"],
-                    payload: WorkspaceRequest, teacher: Teacher):
-    return invoke(process_workspace_stage, bounded_draft(payload), int(teacher["id"]), stage)
+async def workspace_stage(stage: Literal["parse", "analyze", "generate", "validate"],
+                          payload: WorkspaceRequest, teacher: Teacher, request: Request):
+    cancellation_event = threading.Event()
+    operation = asyncio.create_task(asyncio.to_thread(
+        invoke, process_workspace_stage, bounded_draft(payload), int(teacher["id"]), stage, cancellation_event,
+    ))
+    try:
+        while not operation.done():
+            if await request.is_disconnected():
+                cancellation_event.set()
+            await asyncio.wait({operation}, timeout=0.1)
+        return await operation
+    except WorkflowAuthoringCancelled:
+        return Response(status_code=499)
+    except asyncio.CancelledError:
+        cancellation_event.set()
+        raise
 
 
 @router.post("/workspace/documents/{document_id}")
@@ -154,20 +187,24 @@ def workspace_save(payload: WorkspaceRequest, teacher: Teacher):
         previous = repo.saved_workspace(draft, owner)
         if previous:
             return previous
+        analysis = validate_workspace_analysis(draft, owner)
         with workspace_guard(draft, owner) as documents:
-            blocks = (draft.get("extraction") or {}).get("blocks")
-            if not blocks:
-                raise WorkspaceError("请先解析文档")
-            validate_workspace_analysis(draft, owner)
-            validation = validate_candidate(draft.get("candidate"), blocks)
+            blocks = draft["extraction"]["blocks"]
+            candidate = draft.get("candidate")
+            validation = validate_candidate(candidate, blocks)
             if not validation["valid"]:
                 raise WorkspaceError("候选流程未通过校验，请修正 JSON 后重新校验")
+            if draft.get("pipelineVersion") == CORE_PIPELINE_VERSION:
+                plan = draft.get("requirementPlan")
+                _, coverage = compile_requirement_plan(plan)
+                coverage["issues"] = validate_requirement_coverage(plan, coverage, runtime_config(candidate))
+                draft["requirementCoverage"] = coverage
             validation["warnings"] = list(dict.fromkeys([
-                *validation["warnings"], *draft["analysis"].get("questions", []),
+                *validation["warnings"], *analysis.get("questions", []),
             ]))
             if any(block["type"] == "image" for block in blocks):
                 validation["warnings"].append("文档包含未识别图片，请人工核对图片中的业务要求")
-            validation["formSchemas"] = form_schemas(draft["candidate"]["config"])
+            validation["formSchemas"] = form_schemas(candidate["config"])
             validation["promptVersion"] = PROMPT_VERSION
             return repo.save_workspace(draft, owner, documents, validation)
 

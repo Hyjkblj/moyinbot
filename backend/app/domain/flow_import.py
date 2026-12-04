@@ -45,7 +45,7 @@ OPTION = obj({"id": ID, "label": {"type": "string", "minLength": 1, "maxLength":
 FIELD = obj({
     "id": ID, "label": {"type": "string", "minLength": 1, "maxLength": 120},
     "type": {"enum": ["text", "textarea", "radio", "checkbox"]},
-    "required": {"const": True}, "options": arr(OPTION, 30, 2),
+    "required": {"type": "boolean"}, "options": arr(OPTION, 30, 2),
 }, ["id", "label", "type", "required"])
 NODE = obj({
     "id": ID,

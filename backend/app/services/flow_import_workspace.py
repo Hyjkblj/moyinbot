@@ -33,8 +33,14 @@ from app.domain.flow_import import (
     canonical,
     digest,
     form_schemas,
+    runtime_config,
     schema_errors,
     validate_candidate,
+)
+from app.domain.flow_import_requirements import (
+    compile_requirement_plan,
+    validate_requirement_coverage,
+    validate_requirement_plan,
 )
 from app.services.audit_llm_client import AuditLLMClient, AuditLLMError
 from app.services.audit_model_connections import owned_model_config
@@ -48,6 +54,9 @@ CLEANUP_INTERVAL_SECONDS = 10 * 60
 CLEANUP_GRACE_SECONDS = 10 * 60
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_EVENTS = 100
+CORE_PIPELINE_VERSION = "coreagent-requirements-v2"
+LEGACY_PIPELINE_VERSION = "legacy-v1"
+PLAN_REANALYZE_CODE = "REQUIREMENT_PLAN_REANALYZE"
 _TOKEN_DOMAIN = b"moyin/flow-import-workspace/v1\0"
 _OBJECT_NAME = re.compile(r"(?P<expires>[0-9]{10,12})-[0-9a-f-]{36}\Z")
 _storage_lock = threading.RLock()
@@ -75,6 +84,10 @@ class WorkspaceError(ValueError):
 
 class WorkspaceExpired(WorkspaceError):
     """The temporary document lease has expired and must be uploaded again."""
+
+
+class WorkspacePlanNeedsAnalysis(WorkspaceError):
+    """The signed upload can be reused, but its requirement plan must be regenerated."""
 
 
 class WorkspaceUnavailable(RuntimeError):
@@ -107,9 +120,8 @@ def _sign(claims: dict[str, Any]) -> str:
     return _encoded(body) + "." + _encoded(signature)
 
 
-def _extraction_hash(value: Any) -> str:
-    # JSON.stringify turns PDF coordinates such as 27.0 into 27. Normalize
-    # integral floats before hashing so a browser JSON round-trip is stable.
+def _browser_json_hash(value: Any) -> str:
+    # JSON.stringify turns integral floats in coordinates and confidence into integers.
     def normalize(item):
         if isinstance(item, float) and item.is_integer():
             return int(item)
@@ -140,11 +152,14 @@ def _claims(draft: dict[str, Any], owner: int, *, allow_expired: bool = False) -
         if not isinstance(claims, dict):
             raise WorkspaceError("文档工作区凭据无效")
         issued, expires = claims["issuedAt"], claims["expiresAt"]
+        pipeline_version = claims.get("pipelineVersion", LEGACY_PIPELINE_VERSION)
         if (isinstance(owner, bool) or not isinstance(owner, int) or owner <= 0
                 or claims.get("ownerId") != owner or draft.get("ownerId") != owner
                 or claims.get("schemaVersion") != "1.0" or draft.get("schemaVersion") != "1.0"
                 or claims.get("id") != draft.get("id")
                 or claims.get("modelCardId") != draft.get("modelCardId")
+                or pipeline_version not in {LEGACY_PIPELINE_VERSION, CORE_PIPELINE_VERSION}
+                or draft.get("pipelineVersion", LEGACY_PIPELINE_VERSION) != pipeline_version
                 or not isinstance(issued, int) or not isinstance(expires, int)
                 or expires - issued != LEASE_SECONDS or issued > int(time.time()) + 60
                 or draft.get("expiresAt") != _iso(expires)):
@@ -160,7 +175,7 @@ def _claims(draft: dict[str, Any], owner: int, *, allow_expired: bool = False) -
             raise WorkspaceError("文档总大小不能超过 50 MB")
         extraction = draft.get("extraction") or {}
         receipt = claims.get("extractionHash")
-        if (extraction or receipt) and (not receipt or receipt != _extraction_hash(extraction)):
+        if (extraction or receipt) and (not receipt or receipt != _browser_json_hash(extraction)):
             raise WorkspaceError("原文解析证据已被修改，请重新解析原文")
         return claims
     except (WorkspaceError, WorkspaceUnavailable):
@@ -261,11 +276,13 @@ def upload_workspace(
                 logger.warning("Temporary document upload cleanup deferred to expiry sweep")
         raise
     now = _now()
-    claims = {"schemaVersion": "1.0", "id": draft_id, "ownerId": owner,
+    claims = {"schemaVersion": "1.0", "pipelineVersion": CORE_PIPELINE_VERSION,
+              "id": draft_id, "ownerId": owner,
               "modelCardId": model_card_id, "documents": documents,
               "issuedAt": issued, "expiresAt": expires}
     result = {
-        "schemaVersion": "1.0", "id": draft_id, "ownerId": owner,
+        "schemaVersion": "1.0", "pipelineVersion": CORE_PIPELINE_VERSION,
+        "id": draft_id, "ownerId": owner,
         "modelCardId": model_card_id, "status": "UPLOADED", "version": 0, "attempts": 0,
         "documents": documents, "workspaceToken": _sign(claims), "expiresAt": _iso(expires),
         "createdAt": now, "updatedAt": now, "flowId": None,
@@ -305,8 +322,10 @@ def parse_workspace(draft: dict[str, Any], owner: int) -> dict[str, Any]:
             raise WorkspaceError("多文档总正文超过 100000 字符，请拆分导入")
     result.update(extraction={"blocks": blocks, "parserVersion": "moyin-doc-v2-local-ocr"},
                   analysis={}, candidate={}, validation={})
-    result.pop("rawCandidate", None)
-    claims["extractionHash"] = _extraction_hash(result["extraction"])
+    for key in ("rawCandidate", "requirementPlan", "requirementCoverage", "coreAuthoring"):
+        result.pop(key, None)
+    claims.pop("requirementPlanHash", None)
+    claims["extractionHash"] = _browser_json_hash(result["extraction"])
     result["workspaceToken"] = _sign(claims)
     _event(result, "PARSED", blockCount=len(blocks))
     verify_workspace(result, owner)
@@ -335,10 +354,48 @@ def _analysis(draft: dict[str, Any], blocks: list[dict[str, Any]]) -> dict[str, 
     return analysis
 
 
+def _analysis_from_requirement_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "title": plan["title"],
+        "summary": plan["summary"],
+        "requirements": [{
+            "id": item["id"],
+            "action": f"{item['action']}: {item['deliverable'] or item['title']}",
+            "role": item["actor"],
+            "fields": [field["label"] for field in item["fields"]],
+            "materials": [material["label"] for material in item["materials"]],
+            "dependsOn": item["dependsOn"],
+            "evidenceRefs": item["evidenceRefs"],
+        } for item in plan["requirements"]],
+        "questions": list(plan["questions"]),
+    }
+
+
+def _verified_requirement_plan(
+    draft: dict[str, Any], claims: dict[str, Any], blocks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    plan = draft.get("requirementPlan")
+    receipt = claims.get("requirementPlanHash")
+    if not receipt:
+        raise WorkspacePlanNeedsAnalysis("这份工作区缺少业务要求签名，请重新分析已上传的原文")
+    if not isinstance(plan, dict) or receipt != _browser_json_hash(plan):
+        raise WorkspacePlanNeedsAnalysis("业务要求方案已变化，请重新分析已上传的原文")
+    issues = validate_requirement_plan(plan, blocks)
+    if issues:
+        raise WorkspacePlanNeedsAnalysis("业务要求方案未通过当前校验，请重新分析已上传的原文")
+    return plan
+
+
 def validate_workspace_analysis(draft: dict[str, Any], owner: int) -> dict[str, Any]:
-    """Recheck the editable analysis schema and source/dependency references."""
-    verify_workspace(draft, owner)
-    return _analysis(draft, _blocks(draft))
+    """Verify the source plan and restore its analysis projection before save."""
+    claims = _claims(draft, owner)
+    blocks = _blocks(draft)
+    if claims.get("pipelineVersion") == CORE_PIPELINE_VERSION:
+        plan = _verified_requirement_plan(draft, claims, blocks)
+        analysis = _analysis_from_requirement_plan(plan)
+        draft["analysis"] = analysis
+        return analysis
+    return _analysis(draft, blocks)
 
 
 def _candidate(draft: dict[str, Any]) -> dict[str, Any]:
@@ -374,12 +431,14 @@ def _model(draft: dict[str, Any], instruction: str, payload: dict[str, Any], sch
     return result
 
 
-def process_workspace_stage(draft: dict[str, Any], owner: int, stage: str) -> dict[str, Any]:
+def process_workspace_stage(
+    draft: dict[str, Any], owner: int, stage: str, cancellation_event: threading.Event | None = None,
+) -> dict[str, Any]:
     """Run one JSON stage. Processing failures are returned as retryable JSON.
 
     Invalid ownership/signatures/expired leases raise before any model request.
     """
-    verify_workspace(draft, owner)
+    claims = _claims(draft, owner)
     stage = str(stage).lower()
     if stage not in {"parse", "analyze", "generate", "validate"}:
         raise WorkspaceError("不支持的文档处理阶段")
@@ -391,34 +450,97 @@ def process_workspace_stage(draft: dict[str, Any], owner: int, stage: str) -> di
         if stage == "parse":
             return parse_workspace(draft, owner)
         blocks = _blocks(result)
+        use_core = claims.get("pipelineVersion") == CORE_PIPELINE_VERSION
+        plan = None
+        if stage != "analyze":
+            if use_core:
+                plan = _verified_requirement_plan(result, claims, blocks)
+                analysis = _analysis_from_requirement_plan(plan)
+                result["analysis"] = analysis
+            else:
+                analysis = _analysis(result, blocks)
         if stage == "analyze":
-            analysis = _model(result, "分析原文业务步骤和规则，不组装运行时节点。", {"blocks": blocks}, ANALYSIS_SCHEMA)
-            _analysis({"analysis": analysis}, blocks)
+            if use_core:
+                from app.services.flow_import_core_agent import run_workflow_authoring
+
+                authoring = run_workflow_authoring(result, cancellation_event)
+                plan = authoring["plan"]
+                evidence_coverage = authoring["evidenceCoverage"]
+                read_indexes = set(evidence_coverage["readEvidenceIndexes"])
+                complete_indexes = set(evidence_coverage["completeEvidenceIndexes"])
+                ordered_blocks = sorted(blocks, key=lambda block: block["blockId"])
+                read_blocks = [block for index, block in enumerate(ordered_blocks) if index in read_indexes]
+                plan_issues = validate_requirement_plan(plan, read_blocks)
+                if plan_issues:
+                    raise ValueError("CoreAgent 要求方案未通过宿主校验：" + canonical(plan_issues))
+                unread_indexes = {
+                    index for index, block in enumerate(ordered_blocks)
+                    if index not in complete_indexes or block.get("type") == "image"
+                }
+                if unread_indexes:
+                    plan = dict(plan)
+                    plan["questions"] = list(dict.fromkeys([
+                        f"CoreAgent 未能完整读取 {len(unread_indexes)} 个原文证据块，其中可能包含图片或超出读取预算的内容。请在原文核对中确认这些位置是否提出了独立业务要求。",
+                        *plan["questions"],
+                    ]))[:100]
+                analysis = _analysis_from_requirement_plan(plan)
+                result["requirementPlan"] = plan
+                plan_hash = _browser_json_hash(plan)
+                result["workspaceToken"] = _sign({**claims, "requirementPlanHash": plan_hash})
+                result["coreAuthoring"] = {
+                    "steps": authoring["steps"],
+                    "evidenceCoverage": {
+                        "blockCount": len(blocks),
+                        "readBlockCount": len(read_indexes),
+                        "completeBlockCount": len(complete_indexes),
+                        "unreadBlockCount": len(unread_indexes),
+                    },
+                }
+                _event(result, "COREAGENT_REQUIREMENTS", requirementCount=len(plan["requirements"]),
+                       steps=authoring["steps"], planHash=plan_hash)
+            else:
+                analysis = _model(result, "分析原文业务步骤和规则，不组装运行时节点。", {"blocks": blocks}, ANALYSIS_SCHEMA)
+                _analysis({"analysis": analysis}, blocks)
             result["analysis"] = analysis
             result.update(status="GENERATING", candidate={}, validation={})
             result.pop("rawCandidate", None)
+            result.pop("requirementCoverage", None)
         elif stage == "generate":
-            analysis = _analysis(result, blocks)
-            candidate = _model(result, GENERATION_RULES, {"analysis": analysis, "blocks": blocks}, GENERATION_SCHEMA)
+            if plan is not None:
+                candidate, coverage = compile_requirement_plan(plan)
+                coverage["issues"] = validate_requirement_coverage(plan, coverage, runtime_config(candidate))
+                result["requirementCoverage"] = coverage
+                _event(result, "WORKFLOW_COMPILED", nodeCount=len(candidate["config"]["nodes"]),
+                       edgeCount=len(candidate["config"]["edges"]), compilerVersion=coverage["compilerVersion"])
+            else:
+                candidate = _model(result, GENERATION_RULES, {"analysis": analysis, "blocks": blocks}, GENERATION_SCHEMA)
             _set_candidate(result, candidate)
             result.update(status="VALIDATING", validation={})
         else:
-            analysis = _analysis(result, blocks)
             candidate = _candidate(result)
             validation = validate_candidate(candidate, blocks)
             manual_edit = bool((result.get("validation") or {}).get("manualEdit"))
-            for _attempt in range(0 if manual_edit else 2):
-                if validation["valid"]:
-                    break
-                candidate = _model(
-                    result, GENERATION_RULES + "\n根据校验错误修复，保持已有业务内容和真实证据。",
-                    {"candidate": candidate, "errors": validation["errors"], "analysis": analysis, "blocks": blocks},
-                    GENERATION_SCHEMA,
-                )
-                _set_candidate(result, candidate)
-                validation = validate_candidate(candidate, blocks)
+            if plan is None:
+                for _attempt in range(0 if manual_edit else 2):
+                    if validation["valid"]:
+                        break
+                    candidate = _model(
+                        result, GENERATION_RULES + "\n根据校验错误修复，保持已有业务内容和真实证据。",
+                        {"candidate": candidate, "errors": validation["errors"], "analysis": analysis, "blocks": blocks},
+                        GENERATION_SCHEMA,
+                    )
+                    _set_candidate(result, candidate)
+                    validation = validate_candidate(candidate, blocks)
             validation["manualEdit"] = manual_edit
             validation["promptVersion"] = PROMPT_VERSION
+            if plan is not None:
+                validation["pipelineVersion"] = CORE_PIPELINE_VERSION
+                compiled, coverage = compile_requirement_plan(plan)
+                coverage["issues"] = validate_requirement_coverage(
+                    plan, coverage, runtime_config(candidate if validation["valid"] else compiled),
+                )
+                result["requirementCoverage"] = coverage
+                validation["requirementCoverage"] = coverage
             validation["warnings"] = list(dict.fromkeys([
                 *validation["warnings"], *analysis.get("questions", []),
             ]))[:100]
@@ -433,9 +555,12 @@ def process_workspace_stage(draft: dict[str, Any], owner: int, stage: str) -> di
         _event(result, result["status"])
     except (ValueError, AuditLLMError, ObjectStorageError) as exc:
         failed_stage = {"parse": "PARSING", "analyze": "ANALYZING", "generate": "GENERATING", "validate": "VALIDATING"}[stage]
+        error_code = failed_stage + "_ERROR"
+        if isinstance(exc, WorkspacePlanNeedsAnalysis):
+            failed_stage, error_code = "ANALYZING", PLAN_REANALYZE_CODE
         result["status"] = failed_stage + "_FAILED"
         result["failure"] = {
-            "errorMessage": str(exc)[:2000], "errorCode": failed_stage + "_ERROR",
+            "errorMessage": str(exc)[:2000], "errorCode": error_code,
             "failedStage": failed_stage, "retryable": True,
             "attempts": result["attempts"], "lastFailedAt": _now(),
         }

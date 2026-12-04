@@ -68,7 +68,7 @@
                       ]
                     },
                     "required": {
-                      "const": true
+                      "type": "boolean"
                     },
                     "options": {
                       "type": "array",

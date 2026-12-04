@@ -8,11 +8,35 @@ export const importStatusLabels: Record<string, string> = {
   VALIDATING_FAILED: "校验失败", PUBLISHING_FAILED: "发布失败",
 };
 export const processingImportStates = new Set(["UPLOADED", "PARSING", "ANALYZING", "GENERATING", "VALIDATING", "PUBLISHING"]);
+export const planReanalyzeCode = "REQUIREMENT_PLAN_REANALYZE";
 
 export type EvidenceBlock = {
   blockId: string; documentId: string; type: string; text: string;
   page: number | null; locator: string | null; textHash: string;
   extractionMethod?: "text" | "ocr"; confidence?: number;
+};
+export type RequirementPlan = {
+  schemaVersion: "2.0";
+  title: string;
+  summary: string;
+  requirements: Array<{
+    id: string;
+    actor: "student" | "teacher";
+    action: "instruction" | "submit_form" | "upload_file" | "teacher_review" | "manual_choice" | "unsupported";
+    title: string;
+    deliverable: string;
+    submissionGroupId: string | null;
+    fields: Array<{ id: string; label: string; type: "text" | "textarea" | "radio" | "checkbox"; required: boolean; options: Array<{ id: string; label: string }>; evidenceRefs: string[] }>;
+    materials: Array<{ label: string; formats: string[]; evidenceRefs: string[] }>;
+    deadlineText: string | null;
+    dependsOn: string[];
+    targetRequirementIds: string[];
+    branchOptions: Array<{ id: string; label: string; targetRequirementIds: string[]; evidenceRefs: string[] }>;
+    evidenceRefs: string[];
+    confidence: number;
+    question: string | null;
+  }>;
+  questions: string[];
 };
 export type FlowImport = {
   id: string; status: string; version: number; flowId: string | null; modelCardId: string;
@@ -21,17 +45,38 @@ export type FlowImport = {
   documents: Array<{ documentId: string; fileName: string; mediaType: string; sha256: string; sizeBytes: number }>;
   failure: { errorMessage: string; errorCode: string; failedStage: string; retryable: boolean } | null;
   extraction?: { blocks?: EvidenceBlock[] };
-  analysis?: { title?: string; summary?: string; questions?: string[]; requirements?: Array<{ id: string; action: string; role: string | null; evidenceRefs: string[] }> };
-  candidate?: { schemaVersion?: string; title?: string; description?: string; config?: { nodes: Array<{ id: string; title: string; kind: string }>; edges: unknown[] };
+  pipelineVersion?: "legacy-v1" | "coreagent-requirements-v2";
+  requirementPlan?: RequirementPlan;
+  requirementCoverage?: {
+    compilerVersion?: string;
+    requirementNodeMap?: Record<string, string[]>;
+    unmappedRequirementIds?: string[];
+    unsupportedRequirementIds?: string[];
+    issues?: Array<{ code: string; requirementIds: string[]; message: string }>;
+  };
+  analysis?: { title?: string; summary?: string; questions?: string[]; requirements?: Array<{
+    id: string; action: string; role: string | null; fields?: string[]; materials?: string[];
+    dependsOn?: string[]; evidenceRefs: string[];
+  }> };
+  candidate?: { schemaVersion?: string; title?: string; description?: string; config?: { nodes: Array<{
+    id: string; title: string; kind: string; requirement?: string; fileExtensions?: string;
+    fileReviewSteps?: Array<"ai" | "manual" | { id: string; kind: "ai" | "manual" }>;
+    infoFields?: Array<{ id: string; label: string; type: string; required: boolean }>;
+    branches?: Array<{ id: string; label: string }>;
+    deadlineAt?: string | null;
+    manualReview?: boolean;
+  }>; edges: Array<{ id?: string; source: string; target: string; sourcePort?: string; targetPort?: string }> };
     annotations?: Array<{ nodeId: string; fieldId: string | null; confidence: number; evidenceRefs: string[]; note: string }>; questions?: string[] };
   rawCandidate?: Record<string, unknown>;
   validation?: { valid?: boolean; manualEdit?: boolean; errors?: Array<{ path: string; message: string }>; warnings?: string[]; formSchemas?: Record<string, unknown> };
   events?: Array<{ id: number | string; action: string; createdAt: string }>;
   draftHash?: string | null; approvalCurrent?: boolean; reviewError?: string;
+  requirementReviewIssues?: Array<{ code: string; requirementIds: string[]; message: string }>;
   sourceNotice?: { nodeId: string; files: Array<{ fileName: string; sizeBytes: number }> };
 };
 export type ImportWorkspace = FlowImport & {
   schemaVersion: "1.0";
+  pipelineVersion?: "legacy-v1" | "coreagent-requirements-v2";
   ownerId: number;
   workspaceToken: string;
   expiresAt: string;
