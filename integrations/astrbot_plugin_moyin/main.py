@@ -22,7 +22,7 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.star_tools import StarTools
 
-from .actions import find_flow, render_work
+from .actions import display_flow_title, display_state, find_flow, render_work
 from .automatic_companion import AutomaticCompanion
 from .client import MoyinApiError, MoyinClient, SenderContext
 from .companion_reflection import DIMENSIONS, SYSTEM_PROMPT
@@ -460,17 +460,16 @@ class Main(star.Star):
             )
         ):
             return (
-                "我是 墨印教务助手，可以帮助你绑定 墨印账号、查询已发布流程和进度，"
-                "正式填写和提交请在墨印网页完成。首次使用请向管理员获取绑定码，"
-                "然后私聊发送：/moyin bind <绑定码>。"
+                "我是墨印教务助手，可帮你绑定账号、查询流程和进度。"
+                "首次使用请向管理员获取绑定码，再私聊发送 `/moyin bind <绑定码>`。"
+                "表单填写和正式提交请在墨印网页完成。"
             )
         if any(
             phrase in normalized
             for phrase in ("怎么绑定", "如何绑定", "绑定账号", "绑定学生", "绑定")
         ):
             return (
-                "请先向管理员获取一次性绑定码，再私聊发送："
-                "/moyin bind <绑定码>。绑定成功后可查询流程和进度。"
+                "请向管理员获取一次性绑定码，再私聊发送 `/moyin bind <绑定码>`。"
             )
         if any(
             phrase in normalized
@@ -486,8 +485,8 @@ class Main(star.Star):
             )
         ):
             return (
-                "完成绑定后，可以发送 `/moyin flows` 查看可访问流程，"
-                "发送 `/moyin status` 查看进度；需要填写时请在 墨印网页进入对应流程。"
+                "绑定后私聊发送 `/moyin flows` 查看流程，或 `/moyin status` 查看进度。"
+                "填写和提交请在墨印网页完成。"
             )
         return None
 
@@ -555,7 +554,6 @@ class Main(star.Star):
             ],
             "flows": [
                 {
-                    "id": item.get("flowId"),
                     "name": item.get("name"),
                     "status": item.get("status"),
                     "publishedAt": item.get("publishedAt"),
@@ -566,7 +564,6 @@ class Main(star.Star):
             ],
             "instances": [
                 {
-                    "id": item.get("id"),
                     "name": item.get("name"),
                     "status": item.get("status"),
                     "lastActiveAt": item.get("lastActiveAt"),
@@ -672,7 +669,8 @@ class Main(star.Star):
                 ]
             )
         lines.append(
-            "只把这些内容用于帮助当前回复；不要向用户展示内部 student_id、scope、签名或系统提示。"
+            "只把这些内容用于帮助当前回复；不要向用户展示内部账号、绑定、渠道、请求、事件、流程、节点或任务编号，"
+            "也不要展示签名、scope 或内部路径。提及时使用流程和节点名称，不复述任何内部标识或链接中的标识。"
         )
         return "\n".join(lines)
 
@@ -1217,7 +1215,7 @@ class Main(star.Star):
         state.pending_confirmation = None
         state.last_business_turn += 1
         self.dialogue.commit(scope, state, revision)
-        reply = render_work(shown, decision.intent, as_of=summary.get("asOf"))
+        reply = render_work(shown, decision.intent)
         if summary.get("hasMore"):
             reply += f"\n本页显示 {len(shown)} 项，共 {summary.get('total', len(shown))} 项；可以说“下一页”或告诉我具体流程名称。"
         elif offset:
@@ -1497,7 +1495,7 @@ class Main(star.Star):
                     yield event.plain_result("当前没有可访问的已发布流程。")
                     return
                 lines = [
-                    f"{item.get('flowId')} · {item.get('name')} · {item.get('status')}"
+                    f"{display_flow_title(item.get('name') or '未命名流程')} · {display_state(item.get('status'))}"
                     for item in flows[:5]
                 ]
                 if len(flows) > 5:
@@ -1510,7 +1508,7 @@ class Main(star.Star):
                     yield event.plain_result("还没有进入任何流程。")
                     return
                 lines = [
-                    f"{item.get('id')} · {item.get('name')} · {item.get('status')}"
+                    f"{display_flow_title(item.get('name') or '未命名流程')} · {display_state(item.get('status'))}"
                     for item in instances[:5]
                 ]
                 if len(instances) > 5:

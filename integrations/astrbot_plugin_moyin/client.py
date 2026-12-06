@@ -85,6 +85,10 @@ class MoyinClient:
         return await self._request("GET", "/api/bot/group-flow-tasks/" + task_id, sender,
                                    params={"adapter_id": adapter, "group_id": group})
 
+    async def group_draft_tasks(self, sender: SenderContext, adapter: str, group: str) -> Any:
+        return await self._request("GET", "/api/bot/group-flow-tasks", sender,
+                                   params={"adapter_id": adapter, "group_id": group})
+
     async def parse_document(self, sender: SenderContext, filename: str, data: bytes) -> Any:
         """Send bounded document bytes to the existing Moyin parser.
 

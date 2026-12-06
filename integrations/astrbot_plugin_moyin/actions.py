@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,6 +20,17 @@ STATE_LABELS = {
 def display_text(value: Any, limit: int = 300) -> str:
     """Render untrusted names as bounded plain text, never as instructions."""
     return " ".join(str(value or "").split())[:limit]
+
+
+def display_flow_title(value: Any, limit: int = 300) -> str:
+    """Hide the generated task suffix from group-flow titles in chat."""
+    title = display_text(value, limit)
+    return re.sub(r"（[^（）]{1,128}）-[a-f0-9]{8}$", r"\1", title, flags=re.I)
+
+
+def display_state(value: Any) -> str:
+    """Return a concise Chinese label for a known workflow state."""
+    return STATE_LABELS.get(str(value), "状态待核对")
 
 
 def format_time(value: Any) -> str:
@@ -46,14 +58,14 @@ def find_flow(items: list[dict[str, Any]], slots: dict[str, Any]) -> list[dict[s
     return exact or [item for item in items if name in display_text(item.get("title")).casefold()]
 
 
-def render_work(items: list[dict[str, Any]], intent: str, *, as_of: Any = None) -> str:
+def render_work(items: list[dict[str, Any]], intent: str) -> str:
     """Use actual deadlines and approved-node counts without model inference."""
     if not items:
         return "当前没有可访问的已发布流程。"
     lines = []
     for index, item in enumerate(items, 1):
-        title = display_text(item.get("title") or "未命名流程")
-        label = STATE_LABELS.get(str(item.get("state")), "状态待核对")
+        title = display_flow_title(item.get("title") or "未命名流程")
+        label = display_state(item.get("state"))
         lines.append(f"{index}. {title} · {label}")
         nodes = [node for node in item.get("nodes", []) if isinstance(node, dict)]
         if intent == "list_flows":
@@ -80,6 +92,4 @@ def render_work(items: list[dict[str, Any]], intent: str, *, as_of: Any = None) 
                 state = STATE_LABELS.get(str(node.get("state")), "待核对")
                 lines.append(f"{display_text(node.get('title'))} · {state}")
             lines.append("具体缺失材料尚无可靠明细，请在墨印网页查看各节点要求。")
-    if as_of and intent != "list_flows":
-        lines.append(f"查询时间：{format_time(as_of)}")
     return "\n".join(lines)

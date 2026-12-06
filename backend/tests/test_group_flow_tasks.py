@@ -293,11 +293,32 @@ def test_signed_routes_and_teacher_grant_are_scoped_and_replay_protected(environ
         assert created.headers["cache-control"] == "no-store"
         assert client.post(target, headers=headers, content=data).status_code == 409
         task_id = created.json()["id"]
+        list_target = "/api/bot/group-flow-tasks?" + urlencode({
+            "adapter_id": SCOPE["adapterId"], "group_id": SCOPE["groupId"],
+        })
+        listed = client.get(list_target, headers=signed("GET", list_target))
+        assert listed.status_code == 200, listed.text
+        assert [item["id"] for item in listed.json()["tasks"]] == [task_id]
+        assert client.get(
+            list_target, headers=signed("GET", list_target, sender="other-sender")
+        ).status_code == 403
+        other_group_target = "/api/bot/group-flow-tasks?" + urlencode({
+            "adapter_id": SCOPE["adapterId"], "group_id": "other-group",
+        })
+        assert client.get(
+            other_group_target, headers=signed("GET", other_group_target)
+        ).status_code == 403
         status_url = f"/api/bot/group-flow-tasks/{task_id}?" + urlencode({"adapter_id": SCOPE["adapterId"], "group_id": SCOPE["groupId"]})
         assert client.get(status_url, headers=signed("GET", status_url)).status_code == 200
         assert client.get(status_url, headers=signed("GET", status_url, sender="other-sender")).status_code == 403
         tampered = client.post(target + "x", headers=signed("POST", target, data), content=data)
         assert tampered.status_code == 401
+        changed_grant = client.put(
+            "/api/workflow-admin/group-flow-grants", json={**SCOPE, "classNames": [CLASS]}
+        )
+        assert changed_grant.status_code == 200, changed_grant.text
+        assert client.get(status_url, headers=signed("GET", status_url)).status_code == 403
+        assert client.get(list_target, headers=signed("GET", list_target)).json() == {"tasks": []}
 
 
 def test_source_markdown_cannot_forge_native_attachment(environment):

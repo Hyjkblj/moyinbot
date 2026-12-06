@@ -78,7 +78,8 @@ def test_progress_prompt_only_uses_student_facts(plugin):
     plugin.client.business_snapshot = AsyncMock(return_value={
         **identity, "source": "oa_runtime", "asOf": "2026-11-06T00:00:00+00:00",
         "total": 10, "hasMore": True,
-        "flows": [], "instances": [],
+        "flows": [{"flowId": "flow-private-id", "name": "材料流程", "status": "in_progress"}],
+        "instances": [{"id": "instance-private-id", "name": "材料流程", "status": "in_progress"}],
         "progress": [{"flowName": "材料流程", "progressState": "not_started",
                       "completedRequired": 0, "totalRequired": 2, "remainingRequired": 2,
                       "calibrated": False, "accountId": 99,
@@ -87,11 +88,15 @@ def test_progress_prompt_only_uses_student_facts(plugin):
     context = asyncio.run(plugin._business_context(SenderContext("student-user", "test-channel"), identity))
     assert "accountId" not in context["progress"][0]
     assert "risk" not in context["progress"][0]
+    assert "id" not in context["flows"][0]
+    assert "id" not in context["instances"][0]
+    assert "flow-private-id" not in str(context) and "instance-private-id" not in str(context)
     prompt = plugin._prompt_context({"emotion_mode": "steady"}, context)
     assert "not_started" in prompt and "OA 实时查询" in prompt
     assert context["hasMore"] is True and context["total"] == 10
     assert "calibrated" not in context["progress"][0]
     assert '"band"' not in prompt and '"score"' not in prompt
+    assert "不要向用户展示内部账号" in prompt and "流程和节点名称" in prompt
 
 
 @pytest.mark.parametrize("command", ["support", "心理支持"])
@@ -105,6 +110,28 @@ def test_retired_psychology_command_does_not_issue_sso(plugin, command):
 def test_help_omits_retired_psychology_page(plugin):
     output = invoke(plugin, FakeEvent("/moyin help"))
     assert "/moyin support" not in output[0]
+
+
+def test_flow_commands_hide_identifiers_and_keep_readable_states(plugin):
+    plugin.client.flows.return_value = [{
+        "flowId": "flow-secret-identifier",
+        "name": "实验报告（24软件3班）-4dd80c4c",
+        "status": "not_started",
+    }]
+    plugin.client.instances.return_value = [{
+        "id": "instance-secret-identifier",
+        "name": "课程反馈",
+        "status": "in_progress",
+    }]
+
+    flow_reply = invoke(plugin, FakeEvent("/moyin flows"))[0]
+    status_reply = invoke(plugin, FakeEvent("/moyin status"))[0]
+
+    assert flow_reply == "可访问流程：\n实验报告（24软件3班） · 尚未开始"
+    assert status_reply == "流程进度：\n课程反馈 · 进行中"
+    assert "flow-secret-identifier" not in flow_reply
+    assert "instance-secret-identifier" not in status_reply
+    assert "4dd80c4c" not in flow_reply
 
 
 def test_psychology_context_only_decorates_bound_private_student(plugin):

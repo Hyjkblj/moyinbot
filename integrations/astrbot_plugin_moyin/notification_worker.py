@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from astrbot.api.platform import MessageType
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.star.star_tools import StarTools
 
+from .actions import display_flow_title
 from .client import MoyinApiError, MoyinClient
 from .notification_errors import NotificationDeliveryError
 
@@ -49,10 +52,46 @@ def render_notification(
     payload = payload if isinstance(payload, dict) else {}
     supplied = _text_value(payload, "message", "text", "body")
     event_type = str(event.get("eventType") or event.get("event_type") or "").strip()
-    name = _text_value(payload, "flowName", "nodeName", "name") or "Moyin 作业"
+    name = display_flow_title(
+        _text_value(payload, "flowName", "nodeName", "name") or "Moyin 作业"
+    )
     deadline = _text_value(payload, "deadlineAt", "deadline", "effectiveDeadline")
     link = _text_value(payload, "url", "h5Url", "loginUrl")
     open_command = _text_value(payload, "openCommand")
+    if link:
+        try:
+            parsed_link = urlsplit(link)
+            port = parsed_link.port
+        except ValueError:
+            link = "/student"
+        else:
+            if (parsed_link.scheme in {"http", "https"} and parsed_link.hostname
+                    and parsed_link.username is None and parsed_link.password is None):
+                host = parsed_link.hostname or ""
+                if ":" in host:
+                    host = f"[{host}]"
+                authority = host + (f":{port}" if port is not None else "")
+                link = f"{parsed_link.scheme}://{authority}/student"
+            else:
+                link = "/student"
+    elif open_command:
+        open_command = "/moyin flows"
+    supplied_url = re.search(r"https?://\S+", supplied, flags=re.I) if supplied else None
+    if not link and supplied_url and not open_command:
+        open_command = "/moyin flows"
+    if supplied and re.search(
+        r"(?i)\b(?:flow(?:[_-]?instance)?[_-]?id|instance[_-]?id|node[_-]?instance[_-]?id|"
+        r"node[_-]?key|task[_-]?id|account[_-]?id|student[_-]?id|binding[_-]?id|"
+        r"channel[_-]?id|adapter[_-]?id|user[_-]?id|event[_-]?id|request[_-]?id)\b"
+        r"|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+        r"|-[0-9a-f]{8}\b"
+        r"|/(?:academic-flow|student/flows)/\S+|/moyin\s+(?:open|login)\s+\S+"
+        r"|(?:流程|作业|任务|实例|节点)(?:id|编号)\s*[:：=]?\s*\S+",
+        supplied,
+    ):
+        supplied = ""
+    elif supplied:
+        supplied = re.sub(r"https?://\S+", "", supplied, flags=re.I).strip()
     window = _text_value(payload, "window")
     reminder_suffix = {
         "1h": "还剩约 1 小时",

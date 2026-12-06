@@ -198,6 +198,40 @@ def get_task(task_id: str, scope: dict[str, str]):
 
 
 @command
+def list_group_flow_tasks(scope: dict[str, str], limit: int = 20):
+    """List recent tasks visible to the current authorized WeCom sender.
+
+    Args:
+        scope: Exact channel, adapter, group, and sender identity.
+        limit: Maximum number of recent task summaries to return.
+
+    Returns:
+        Recent public summaries belonging to the active grant revision.
+
+    Raises:
+        GroupFlowError: If the current sender has no active group grant.
+    """
+    scope = _scope(scope)
+    grant = _grant(scope)
+    bounded_limit = max(1, min(int(limit), 50))
+    matching = []
+    for _, task in current_state().scan(PREFIX, limit=10000):
+        if not isinstance(task, dict):
+            continue
+        if any(task.get(field) != value for field, value in scope.items()):
+            continue
+        if (task.get("grantRevision") != grant.get("revision")
+                or task.get("className") not in grant.get("classNames", [])):
+            continue
+        matching.append(task)
+    matching.sort(
+        key=lambda task: (str(task.get("createdAt") or ""), str(task.get("id") or "")),
+        reverse=True,
+    )
+    return [_public(task) for task in matching[:bounded_limit]]
+
+
+@command
 def claim_task():
     now = datetime.now(UTC)
     for key, task in current_state().scan(PREFIX):

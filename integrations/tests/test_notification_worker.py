@@ -49,7 +49,8 @@ def test_render_notification_uses_backend_facts_without_llm():
     )
     assert "高等数学作业" in text
     assert "2026-11-03 23:59" in text
-    assert "https://moyin.example/student/flows/abc" in text
+    assert "https://moyin.example/student" in text
+    assert "/flows/abc" not in text
 
 
 def test_render_notification_matches_backend_deadline_event_names():
@@ -65,7 +66,8 @@ def test_render_notification_matches_backend_deadline_event_names():
         }
     )
     assert "还剩约 1 小时" in text
-    assert "/moyin open flow-1" in text
+    assert "/moyin flows" in text
+    assert "flow-1" not in text
 
 
 @pytest.mark.asyncio
@@ -207,7 +209,23 @@ def test_overdue_notification_uses_mild_emotional_tone_without_changing_facts():
     assert "有点着急" in text
     assert "物理作业" in text
     assert "2026-11-03T23:59:00+00:00" in text
-    assert "/moyin open flow-2" in text
+    assert "/moyin flows" in text
+    assert "flow-2" not in text
+
+
+def test_notification_hides_generated_flow_suffix_and_identifier_routes():
+    text = render_notification({
+        "eventType": "published",
+        "payload": {
+            "message": "新流程已发布：年鉴表（24软件3班）-4dd80c4c。",
+            "flowName": "年鉴表（24软件3班）-4dd80c4c",
+            "h5Url": "https://moyin.example/academic-flow/ff90225b-7fd7-4f86-84b0-0a7d4217201a",
+        },
+    })
+    assert "年鉴表（24软件3班）" in text
+    assert "4dd80c4c" not in text
+    assert "ff90225b" not in text
+    assert "https://moyin.example/student" in text
 
 
 @pytest.mark.asyncio
@@ -392,7 +410,7 @@ def test_supplied_message_still_gets_validated_filling_preview(personal_event, m
     text = render_notification(personal_event, filling_preview())
     assert text.startswith("请完成你的体测登记。")
     assert "参考 7次" in text and "999999" not in text
-    assert personal_event["payload"]["h5Url"] in text
+    assert "https://moyin.example/student" in text
     assert personal_event["payload"]["deadlineAt"] in text
 
 
@@ -407,7 +425,7 @@ def test_unavailable_preview_is_omitted(personal_event, status):
     preview["status"] = status
     text = render_notification(personal_event, preview)
     assert "个人历史" not in text and "：参考 " not in text
-    assert personal_event["payload"]["h5Url"] in text
+    assert "https://moyin.example/student" in text
 
 
 @pytest.mark.parametrize("status", ["insufficient_evidence", "unmapped", "partial", "conflict"])
@@ -475,7 +493,7 @@ def test_long_body_preserves_complete_deadline_and_navigation(personal_event):
     text = render_notification(personal_event, filling_preview())
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert personal_event["payload"]["deadlineAt"] in text
-    assert personal_event["payload"]["h5Url"] in text
+    assert "https://moyin.example/student" in text
     assert "参考 7次" in text
 
 
@@ -488,7 +506,7 @@ def test_many_preview_rows_are_removed_as_complete_lines(personal_event):
     text = render_notification(personal_event, preview)
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert text.endswith("更多字段请打开填写入口查看。")
-    assert personal_event["payload"]["h5Url"] in text
+    assert "https://moyin.example/student" in text
     assert personal_event["payload"]["deadlineAt"] in text
     lines = [line for line in text.splitlines() if "：参考 " in line]
     assert 0 < len(lines) < 100

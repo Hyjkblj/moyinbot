@@ -91,6 +91,18 @@ async def create_group_flow(
         raise HTTPException(503, "通知附件存储暂不可用，请稍后重试同一请求") from exc
 
 
+@router.get("/group-flow-tasks")
+def list_group_flows(
+    service: Annotated[dict[str, str], Depends(verify_bot_request)],
+    adapter_id: Annotated[str, Query(min_length=1, max_length=256)],
+    group_id: Annotated[str, Query(min_length=1, max_length=256)],
+):
+    try:
+        return {"tasks": tasks.list_group_flow_tasks(_scope(service, adapter_id, group_id))}
+    except tasks.GroupFlowError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
 @router.get("/group-flow-tasks/{task_id}")
 def get_group_flow(
     task_id: UUID,

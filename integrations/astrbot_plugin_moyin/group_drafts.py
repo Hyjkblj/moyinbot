@@ -5,15 +5,22 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from pathlib import PurePosixPath
 from typing import Any
 
+from .actions import display_text, format_time
 from .client import MoyinApiError, SenderContext
 from .wecom_group_files import group_mappings
 
 CREATE = re.compile(r"(?:创建|新建|建立|生成|建一个|建个).{0,12}流程")
-STATUS = re.compile(r"^(?:查询建流程|查询流程草稿)\s+([0-9a-f-]{36})\s*$", re.I)
+STATUS = re.compile(r"^(?:查询建流程|查询流程草稿)(?:\s+([^\r\n]{1,160}))?\s*$", re.I)
 CLASS = re.compile(r"(?:学生(?:为|是|：|:)?|面向|对象(?:为|是|：|:)?|给)\s*[“「《\"']?"
                    r"([^\s，。！？、；：:》」”\"']{1,64}?班)(?=全体|所有|学生|同学|[\s，。！？、；：:》」”\"']|$)")
+TASK_STATUS_LABELS = {
+    "receiving": "正在接收文件", "queued": "排队中", "processing": "处理中",
+    "draft_ready": "草稿已创建", "failed": "未完成", "cancelled": "已取消",
+    "needs_confirmation": "需确认",
+}
 
 
 def is_draft_request(text: str) -> bool:
@@ -47,28 +54,28 @@ def _task_id(result: dict[str, Any]) -> str:
         raise ValueError("流程任务返回格式异常，请在墨印管理端核对，不要反复创建") from None
 
 
+def _task_label(result: dict[str, Any]) -> str:
+    filename = display_text(result.get("fileName"), 160)
+    class_name = display_text(result.get("className"), 128)
+    label = PurePosixPath(filename).stem if filename else "群流程"
+    return f"{label}（{class_name}）" if class_name else label
+
+
 def render_task(result: dict[str, Any]) -> str:
-    task_id = _task_id(result)
     status = result.get("status")
+    label = _task_label(result)
     if status == "draft_ready":
-        flow_id = str(uuid.UUID(str(result["flowId"])))
         count = result.get("studentCount")
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             raise ValueError("流程任务名单结果异常，请到墨印管理端核对")
-        # The API origin is usually an internal loopback port, not the web UI.
-        # Expose the known web route without inventing a public server origin.
-        return (f"已在墨印创建真实流程草稿，名单为当前有效学生 {count} 人。\n"
-                "步骤：阅读通知并下载原文 → 上传本人填写文件。\n"
-                f"教师登录墨印后打开：/academic-flow/{flow_id}\n"
-                "草稿尚未发布；请核对截止时间、提交格式和名单后发布。\n"
-                f"任务编号：{task_id}")
+        return (f"已创建「{label}」草稿，覆盖当前有效学生 {count} 人。草稿尚未发布。\n"
+                "教师请在墨印管理端按文件名和班级核对后发布。")
     if status in {"failed", "cancelled", "needs_confirmation"}:
         reason = result.get("error") or "请经办教师到管理端核对"
         if not isinstance(reason, str):
             reason = "请经办教师到管理端核对"
-        return f"流程草稿尚未完成：{reason[:300]}\n任务编号：{task_id}"
-    return (f"后台正在建立流程草稿，尚未完成。\n任务编号：{task_id}\n"
-            f"稍后在本群发送：查询建流程 {task_id}")
+        return f"「{label}」草稿未完成：{reason[:300]}"
+    return f"「{label}」草稿仍在处理中。稍后发送“查询建流程”查看进度。"
 
 
 async def handle_group_draft(instance: Any, event: Any, text: str):
@@ -80,11 +87,50 @@ async def handle_group_draft(instance: Any, event: Any, text: str):
     sender = SenderContext(str(event.get_sender_id()), instance.client.channel_id)
     adapter, group = str(event.get_platform_id()), str(event.get_group_id())
     task_id = None
+    status_query = False
     try:
         lookup = STATUS.fullmatch(text.strip())
         if lookup:
-            task_id = str(uuid.UUID(lookup[1]))
-            result = await instance.client.group_draft_status(sender, task_id, adapter, group)
+            status_query = True
+            query = (lookup[1] or "").strip()
+            if query:
+                try:
+                    task_id = str(uuid.UUID(query))
+                except ValueError:
+                    task_id = None
+            if task_id:
+                result = await instance.client.group_draft_status(sender, task_id, adapter, group)
+            else:
+                response = await instance.client.group_draft_tasks(sender, adapter, group)
+                tasks = response.get("tasks", []) if isinstance(response, dict) else []
+                tasks = [task for task in tasks if isinstance(task, dict)] if isinstance(tasks, list) else []
+                if query:
+                    query_key = query.casefold()
+                    tasks = [
+                        task for task in tasks
+                        if query_key in " ".join((
+                            _task_label(task),
+                            str(task.get("fileName") or ""),
+                            format_time(task.get("createdAt")),
+                        )).casefold()
+                    ]
+                if not tasks:
+                    yield event.plain_result(
+                        "当前群没有匹配的建流程记录，请换用文件名、班级名称或创建日期查询。"
+                        if query else "当前群没有可查询的建流程记录。"
+                    )
+                    return
+                if len(tasks) > 1:
+                    summaries = tasks[:5]
+                    lines = ["最近的建流程记录："]
+                    for task in summaries:
+                        state = TASK_STATUS_LABELS.get(str(task.get("status")), "状态待核对")
+                        created_at = format_time(task.get("createdAt"))
+                        lines.append(f"{_task_label(task)} · {state} · {created_at}")
+                    lines.append("请补充文件名、班级或创建日期查询具体记录。")
+                    yield event.plain_result("\n".join(lines))
+                    return
+                result = tasks[0]
             yield event.plain_result(render_task(result))
             return
         matches = list(CLASS.finditer(text))
@@ -121,5 +167,8 @@ async def handle_group_draft(instance: Any, event: Any, text: str):
         yield event.plain_result(render_task(result))
     except (MoyinApiError, ValueError, OSError, TimeoutError) as exc:
         message = str(exc) if isinstance(exc, (MoyinApiError, ValueError)) else "文件读取暂时失败，请稍后重试"
-        suffix = f"\n可在本群查询：查询建流程 {task_id}" if task_id else ""
+        if status_query:
+            yield event.plain_result("建流程状态暂时无法查询：" + message[:350])
+            return
+        suffix = "\n稍后可在本群发送“查询建流程”查看进度。" if task_id else ""
         yield event.plain_result("流程创建未确认完成：" + message[:350] + suffix)
