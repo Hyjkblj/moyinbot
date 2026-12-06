@@ -15,7 +15,7 @@ from app.repositories.assistant_context import (
     teacher_summary,
 )
 from app.repositories.personal_filling import FillingAccessDenied, FillingTargetUnavailable
-from app.services import assistant_chat, assistant_llm
+from app.services import assistant_chat, assistant_llm, student_memory_chat
 from app.services.security import get_current_student, get_current_teacher
 
 
@@ -107,7 +107,12 @@ async def ai_assist(payload: AssistRequest, request: Request):
                                            payload.message, history)
         if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
             raise AssistantContextConflict("任务版本已变化")
-        generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
+        memory = None
+        if payload.audience == "student" and "workspaceAnswer" not in snapshot:
+            generated, memory = await _with_disconnect(
+                request, student_memory_chat.generate_reply(account_id, payload, snapshot))
+        else:
+            generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
         # Network calls hold no SQL/JSON locks. Re-auth and re-read before returning facts.
         current_identity = await asyncio.to_thread(_identity, request, payload.audience)
         if int(current_identity["id"]) != account_id:
@@ -116,7 +121,9 @@ async def ai_assist(payload: AssistRequest, request: Request):
                                           payload.message, history)
         if current["verificationKey"] != snapshot["verificationKey"]:
             raise AssistantContextConflict("任务或来源已变化")
-        return assistant_chat.response(payload, snapshot, generated)
+        if memory is not None:
+            await memory.verify()
+        return assistant_chat.response(payload, snapshot, generated, memory=memory)
 
 
 @teacher_router.get("/versions/{version_id}/assistant-summary")

@@ -171,7 +171,7 @@ def _fallback(snapshot: dict) -> str:
     return "请以本次读取的任务要求和下方业务事实为准。未提供的信息暂无可靠依据；可以打开原业务页面核对后继续。"
 
 
-def response(payload, snapshot: dict, generated: dict | None) -> dict:
+def response(payload, snapshot: dict, generated: dict | None, *, memory=None) -> dict:
     if "workspaceAnswer" in snapshot:
         return {"requestId": payload.requestId, "contextKey": snapshot["contextKey"],
                 "asOf": snapshot["asOf"], "answer": snapshot["workspaceAnswer"],
@@ -183,32 +183,55 @@ def response(payload, snapshot: dict, generated: dict | None) -> dict:
                   "excerpt": json.dumps(snapshot["material"], ensure_ascii=False)[:4000]}])
     citations.extend({"id": fact["id"], "label": fact["label"], "excerpt": fact["basis"][:4000]}
                      for fact in snapshot["facts"])
+    memory_citations = memory.citations if memory else {}
     allowed_citations = {item["id"] for item in citations}
     allowed_actions = {item["id"] for item in snapshot["actions"]}
     answer = generated["answer"] if generated else _fallback(snapshot)
     safe = generated is not None
-    if safe and (not set(generated["citationIds"]) <= allowed_citations
+    if safe and (not set(generated["citationIds"]) <= (allowed_citations | set(memory_citations))
                  or not set(generated["actionIds"]) <= allowed_actions):
         safe = False
+    used_memories = [memory_citations[ref] for ref in dict.fromkeys(generated["citationIds"])
+                     if ref in memory_citations] if safe else []
+    unsourced_personal_claim = bool(
+        general and not used_memories
+        and re.search(r"(?:你|您)(?:曾经|曾|以前|之前|上次|提过|说过|希望|喜欢|偏好|计划|正在|最近)",
+                      answer)
+    )
     # Task numbers remain canonical cards; general knowledge may contain numbers.
     # Neither mode can execute actions or introduce external/executable markup.
-    if (not general and re.search(r"\d|[零一二三四五六七八九十百千万]+(?:次|分|人|项|年|月|日)", answer)):
+    if (not general and not used_memories
+            and re.search(r"\d|[零一二三四五六七八九十百千万]+(?:次|分|人|项|年|月|日)", answer)):
         safe = False
     if re.search(r"https?://|<[^>]+>|!\[|已(?:发布|提交|审核|保存|发送|上传)|(?:发布|提交|保存|发送|上传)(?:成功|完成)|(?:已经|替你|为你).*(?:发布|提交|审核|保存|发送|上传)", answer):
         safe = False
-    if general and re.search(
+    if general and not used_memories and re.search(
         r"(?:我|系统)(?:这边|已经|已)?(?:查询到|查到|读取到|获取到|检索到).*(?:流程|成绩|审核|名单|记录)|"
         r"(?:已|已经|刚刚)(?:查询|读取|获取|检索).*(?:流程|成绩|填写|审核|名单|账号|记录)", answer
     ):
         safe = False
+    if unsourced_personal_claim:
+        safe = False
     if not safe:
-        answer = _fallback(snapshot)
+        answer = ("本轮没有检索到足以核实该个人信息的记忆，请补充相关背景。"
+                  if unsourced_personal_claim else _fallback(snapshot))
+    else:
+        citations.extend(used_memories)
+        if memory and memory.unavailable:
+            answer += "\n\n部分个人记忆暂时无法核对。" if used_memories else "\n\n本轮暂时无法核对相关个人记忆。"
+        elif generated and generated.get("memoryUnavailable"):
+            answer += "\n\n本轮暂时无法核对相关个人记忆。"
+        elif memory and memory.partial:
+            answer += "\n\n本轮个人记忆检索范围有限。"
+        elif memory and memory.searches and not used_memories:
+            answer += "\n\n本轮未检索到足以支持回答的个人记忆。"
     return {"requestId": payload.requestId, "contextKey": snapshot["contextKey"],
             "asOf": snapshot["asOf"], "answer": answer,
             "facts": [{key: value for key, value in fact.items()
                        if key in {"id", "label", "value", "unit", "basis"}}
                       for fact in snapshot["facts"]],
-            "citations": citations, "actions": snapshot["actions"], "degraded": not safe}
+            "citations": citations, "actions": snapshot["actions"],
+            "degraded": not safe or bool(generated and generated.get("memoryUnavailable"))}
 
 
 async def generate(payload, snapshot: dict) -> dict | None:

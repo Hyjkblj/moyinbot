@@ -43,6 +43,7 @@ MODULES = frozenset({
     "app.repositories.memory_agent_jobs",
     "app.repositories.memory_document_sources",
     "app.repositories.memory_agent_fill",
+    "app.repositories.student_chat_memory",
     "app.repositories.memory_consistency",
     "app.services.memory_agent_gateway",
     "app.repositories.student_assessment",

@@ -73,7 +73,10 @@ export function assistantHistory(turns: ChatTurn[]) {
     const pair = [
       { role: "user" as const, content: turn.message },
       { role: "assistant" as const, content: turn.reply.citations.some((citation) => citation.id === "workspace-flows")
-        ? "上一轮为系统只读流程查询，具体结果未附带；请以当前查询为准。" : turn.reply.answer.slice(0, 2_000) },
+        ? "上一轮为系统只读流程查询，具体结果未附带；请以当前查询为准。"
+        : turn.reply.citations.some((citation) => citation.id.startsWith("memory-"))
+          ? "上一轮使用了个人记忆，具体内容未附带。追问时请重新检索。"
+          : turn.reply.answer.slice(0, 2_000) },
     ];
     const size = pair.reduce((sum, entry) => sum + entry.content.length, 0);
     if (length + size > 8_000) break;

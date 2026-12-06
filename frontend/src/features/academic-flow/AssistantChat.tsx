@@ -116,6 +116,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       {!turns.length && <div className="assistant-chat-welcome">
         <span className="assistant-empty-mark"><AssistantIcon name="assistant" size={30} /></span>
         <h3>{audience === "student" ? "今天有什么需要帮忙？" : "今天需要处理什么？"}</h3>
+        {audience === "student" && <p className="assistant-muted">提问涉及个人记忆时，相关片段会随本轮问题发送给模型服务。</p>}
         <div className="assistant-question-shortcuts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={sending} onClick={() => { setMessage(prompt); setFieldIds(undefined); setError(""); inputRef.current?.focus(); }}><AssistantIcon name="chat" size={15} /><span>{prompt}</span></button>)}</div>
       </div>}
       {turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>

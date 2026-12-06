@@ -148,6 +148,10 @@ def set_memory_status(account_id: int, memory_id: str, status: str,
         return None
     now = _now()
     value = {**old, "status": status, "updatedAt": now, "version": int(old["version"]) + 1}
+    if status == "active" and old.get("consentScope") == "memory_extraction":
+        allowed_uses = old.get("allowedUses", ["memory_extraction"])
+        if isinstance(allowed_uses, list) and "student_assistant" not in allowed_uses:
+            value["allowedUses"] = [*allowed_uses, "student_assistant"]
     if status == "deleted":
         value["content"] = "[erased]"
         value["deletedAt"] = now
