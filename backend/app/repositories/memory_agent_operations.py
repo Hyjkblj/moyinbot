@@ -212,6 +212,19 @@ def _evaluate(patch, scope, subject):
         sessions = _refs(candidate["sourceSessionRefs"])
         candidate_refs = _refs(candidate["evidenceRefs"])
         evidence.update(_evidence(scope, candidate_refs, sessions))
+        from app.repositories.memory_document_sources import supported_value, approved_event
+        candidate_events = [evidence[ref]["event"] for ref in candidate_refs]
+        _require(all(approved_event(event, completed_only=True) for event in candidate_events), "stale_reference")
+        if any(event.get("eventType") == "flow.document_fragment" for event in candidate_events):
+            _require(isinstance(candidate["content"], dict)
+                     and candidate["content"].get("category") in {"entity", "fact"}, "insufficient_evidence")
+        if any(event.get("eventType") == "attachment.registered" for event in candidate_events):
+            _require(any(event.get("eventType") == "flow.document_fragment" for event in candidate_events),
+                     "insufficient_evidence")
+        if isinstance(candidate["content"], dict):
+            literal = candidate["content"].get("value", candidate["content"].get("name"))
+            _require(supported_value(literal, candidate_events),
+                     "insufficient_evidence")
         # A chat-bound extraction can read chat even when the proposal only cites OA.
         from_chat = bool(scope.get("bindingRef")) or any(
             evidence[ref]["event"].get("sessionType") == "astrbot_chat" for ref in candidate_refs

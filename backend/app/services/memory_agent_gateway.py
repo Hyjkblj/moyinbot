@@ -1,4 +1,4 @@
-"""Fixed local bridge for the six scoped MemoryAgent tools."""
+"""Fixed bridge for scoped Memory tools and approved attachment evidence."""
 import json
 import sqlite3
 import sys
@@ -66,12 +66,72 @@ def main():
         if len(raw) > MAX_REQUEST_BYTES:
             response = queries.result("limit_exceeded")
         else:
-            response = execute_request(json.loads(raw))
+            request = json.loads(raw)
+            if isinstance(request, dict) and request.get("action") in {"inspect_document", "read_evidence"}:
+                response = execute_document_request(request)
+            else:
+                response = execute_request(request)
     except (UnicodeError, ValueError, RecursionError):
         response = queries.result("invalid_request")
     except (StateUnavailable, OSError):
         response = queries.result("unavailable", retryable=True)
     sys.stdout.buffer.write(encode(response))
+
+
+def execute_document_request(request, *, read_file=None):
+    """Download/parse outside the JSON owner, with owner checks on both sides."""
+    from app.repositories import memory_document_sources as sources
+    from app.services.memory_document_evidence import execute_request as read_document
+    try:
+        if (set(request) != {"action", "input", "scope"} or not isinstance(request["input"], dict)
+                or set(request["input"]) - {"evidenceRef", "cursor", "locator"}):
+            return queries.result("invalid_request")
+        scope, input_value = request["scope"], request["input"]
+        reference = input_value.get("evidenceRef")
+        prepared = sources.prepare_document_read(scope, reference)
+        action = "inspect" if request["action"] == "inspect_document" else "read"
+        filters = {key: value for key, value in input_value.items() if key != "cursor"}
+        offset, expected = decode_document_cursor(scope, action, filters, input_value.get("cursor"))
+        result = read_document({"action": action, "context": prepared["context"], "evidenceRef": reference,
+                                "locator": input_value.get("locator"), "offset": offset,
+                                **({"expectedSha256": expected} if expected else {})}, read_file=read_file)
+        if result.get("status") != "ok":
+            return queries.result("unavailable", result, issues=[{"code": result.get("status", "unavailable")}])
+        next_offset = result.pop("nextOffset", None)
+        response = sources.issue_document_read(scope, reference, prepared, result, action=action,
+                                               offset=offset, next_offset=next_offset, locator=input_value.get("locator"))
+        if next_offset is not None:
+            response["data"]["nextCursor"] = encode_document_cursor(scope, action, filters, next_offset, result["sha256"])
+        if len(encode(response)) > MAX_RESPONSE_BYTES:
+            return queries.result("limit_exceeded")
+        return response
+    except queries.MemoryAccessError as error:
+        return queries.result(error.status, issues=[{"code": error.code}])
+    except (TypeError, ValueError, KeyError, OSError, sqlite3.Error, StateUnavailable):
+        return queries.result("unavailable")
+
+
+@command
+def encode_document_cursor(scope, action, filters, offset, sha256):
+    return queries._cursor(scope, "document:" + action, filters, sha256, offset)
+
+
+@command
+def decode_document_cursor(scope, action, filters, cursor):
+    # _offset verifies the signature, scope and filters; use the original file
+    # digest carried by that signed cursor, then recheck bytes during reading.
+    if cursor is None:
+        return 0, None
+    import base64
+    try:
+        body = cursor.split(".")[0]
+        payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        digest = payload["content"]
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError
+        return queries._offset(scope, "document:" + action, filters, digest, cursor), digest
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise queries.MemoryAccessError("stale_reference") from error
 
 
 if __name__ == "__main__":

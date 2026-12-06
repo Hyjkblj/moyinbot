@@ -80,7 +80,7 @@ export async function runMemoryJobRequest(request, dependencies) {
             gateway: dependencies.gateway,
             provider: boundedProvider,
             model: process.env.DSH_MODEL?.trim() || 'deepseek-flash',
-            maxSteps: 8,
+            maxSteps: 16,
             signal: controller.signal,
         });
         const committed = result.commitReceipts.find(item => {

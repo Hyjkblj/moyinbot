@@ -266,6 +266,10 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dic
                 latest_edits[target] = event
     visible = []
     for event in events[:watermark]:
+        if session_type == "moyin_flow_task":
+            from app.repositories.memory_document_sources import approved_event
+            if not approved_event(event, connection=connection):
+                continue
         if scope["purpose"] not in event.get("allowedUses", []):
             partial = True
             continue
@@ -303,7 +307,7 @@ def _eligible(event):
     return (event.get("actor") in {"student", "teacher", "system"}
             and event.get("eventType") not in {"chat.assistant_reply", "chat.message_retracted", "chat.message_deleted"}
             and not event.get("eventType", "").startswith("assistant.")
-            and event.get("eventType") != "flow.node_context"
+            and event.get("eventType") not in {"flow.node_context", "flow.node_draft_saved", "flow.node_rejected"}
             and not (event.get("eventType") == "attachment.registered"
                      and event.get("payload", {}).get("attachment", {}).get("resourceType") == "flow_asset")
             and event.get("quality", {}).get("sourceConfirmed") is True
@@ -318,8 +322,10 @@ def collect_evidence(scope, refs, source_sessions=None):
     if not isinstance(sessions, (list, tuple)) or any(s not in scope["authorizedSessionRefs"] for s in sessions):
         raise MemoryAccessError("forbidden")
     found = {}
+    snapshots = {}
     for sid in sessions:
         snapshot = load_session(scope, sid)
+        snapshots[sid] = snapshot
         for event in snapshot["events"]:
             if event["eventId"] not in refs:
                 continue
@@ -331,6 +337,11 @@ def collect_evidence(scope, refs, source_sessions=None):
                 "eventHash": digest(event), "sessionHash": snapshot["sessionHash"],
                 "sourceVersion": snapshot["sourceVersion"], "sourceWatermark": snapshot["asOfSessionSeq"],
                 "evidenceEligible": True}
+    for ref in set(refs) - found.keys():
+        from app.repositories.memory_document_sources import resolve_fragment
+        item = resolve_fragment(scope, ref, snapshots)
+        if item is not None and item["sessionRef"] in sessions:
+            found[ref] = item
     if set(found) != set(refs):
         raise MemoryAccessError("insufficient_evidence")
     return found

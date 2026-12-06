@@ -310,6 +310,15 @@ def _source_description(record: dict, scope: dict, mapped_source: dict | None = 
             pass
     created = record.get("createdAt")
     date_text = created[:10] if isinstance(created, str) and len(created) >= 10 else "时间未记录"
+    try:
+        from app.repositories.memory_document_sources import FRAGMENT_TYPE, source_description
+        evidence = memory_queries.collect_evidence(scope, record.get("evidenceRefs", []), refs)
+        documents = [source_description(item["event"]) for item in evidence.values()
+                     if item["event"]["eventType"] == FRAGMENT_TYPE]
+        if documents:
+            return f"来源于本人提交附件（{date_text}）：" + "；".join(dict.fromkeys(documents))
+    except memory_queries.MemoryAccessError:
+        pass
     return f"来源于{source}（{date_text}）"
 
 
@@ -470,7 +479,7 @@ def _source_allowed(context: dict, record: dict, policy: str, connection,
             continue
         source = event["sourceRef"]
         if session_type != "moyin_flow_task" or event["eventType"] not in {
-            "flow.node_submitted", "flow.node_approved",
+            "flow.node_submitted", "flow.node_approved", "flow.document_fragment",
         } or not connection.execute(
             """SELECT 1 FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
                JOIN flow_instances i ON i.id=n.flow_instance_id
@@ -972,7 +981,8 @@ def apply_default_form_prefill(node_instance_id: str, account_id: int, fingerpri
                 continue
             options[field["fieldId"]] = {
                 **item, "valueHash": _draft_value_hash(value),
-                "sourceDescription": _form_source_description(item["flowTitle"], item["label"], item["submittedAt"]),
+                "sourceDescription": _form_source_description(item["flowTitle"], item["label"], item["submittedAt"])
+                    + (" · " + item["documentSource"] if item.get("documentSource") else ""),
             }
         _save_prefilled_fields(connection, target, options)
 

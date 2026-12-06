@@ -16,7 +16,7 @@ function decodeResult(buffer) {
         throw new TypeError('Invalid document status');
     const { evidenceRef, format, parserVersion, coverage, sections, fragments, issues, nextOffset, sha256, sourceVersion } = result;
     if ((evidenceRef !== undefined && (typeof evidenceRef !== 'string' || !EVIDENCE_REF_PATTERN.test(evidenceRef)))
-        || (format !== undefined && format !== null && !['docx', 'xlsx', 'pdf'].includes(format))
+        || (format !== undefined && format !== null && !['docx', 'xlsx', 'xls', 'pdf', 'md', 'markdown', 'txt', 'csv', 'tsv'].includes(format))
         || (parserVersion !== undefined && (typeof parserVersion !== 'string' || parserVersion.length > 128))
         || (coverage !== undefined && coverage !== 'complete' && coverage !== 'partial')
         || (sections !== undefined && !Array.isArray(sections)) || (fragments !== undefined && !Array.isArray(fragments))

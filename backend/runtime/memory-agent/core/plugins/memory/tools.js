@@ -1,5 +1,6 @@
 import { ACTIONS, cursorIdentity, failure, freezeMemoryTaskScope, normalizeMemoryResult, object, parseMemoryInput, REF, } from './protocol.js';
 import { MEMORY_BYTES_PER_RESULT, MEMORY_TIMEOUT_MS } from './types.js';
+import { documentToolParameters, parseDocumentInput } from '../documents/tools.js';
 const opaque = { type: 'string', pattern: REF.source, maxLength: 256 };
 const refArray = { type: 'array', items: opaque, minItems: 1, maxItems: 64, uniqueItems: true };
 const seq = { type: 'integer', minimum: 1 };
@@ -190,6 +191,7 @@ export function registerMemoryTools(registry, gateway, hostScope) {
     const scope = freezeMemoryTaskScope(hostScope);
     const issued = { memories: new Set(Object.keys(scope.expectedRevisions ?? {})), evidence: new Set(), validations: new Map(), cursors: new Map() };
     const references = new Set();
+    const attachments = new Set();
     let calls = 0;
     let consumedBytes = 0;
     let exhausted = false;
@@ -246,6 +248,17 @@ export function registerMemoryTools(registry, gateway, hostScope) {
             ...response,
             data: { operationStatus: 'unknown', operationId: scope.operationId, recovery: 'Recover the durable receipt with the exact commit handle.' },
         } : response;
+        if (action === 'get_session_events') {
+            const events = record(result.data)?.events;
+            if (Array.isArray(events))
+                for (const event of events) {
+                    const row = record(event);
+                    const attachment = record(record(row?.payload)?.attachment);
+                    if (row?.eventType === 'attachment.registered' && attachment?.resourceType === 'student_upload'
+                        && typeof row.eventId === 'string' && (result.evidenceRefs ?? []).includes(row.eventId))
+                        attachments.add(row.eventId);
+                }
+        }
         const bytes = Buffer.byteLength(JSON.stringify(result));
         const returnedRefs = new Set(references);
         const returned = responseReferences(action, result);
@@ -284,5 +297,42 @@ export function registerMemoryTools(registry, gateway, hostScope) {
             execute: (input, context) => execute(action, input, context.signal),
         });
     }
+    if (gateway.documentEvidence)
+        for (const action of ['inspect_document', 'read_evidence']) {
+            registry.register({
+                name: action,
+                description: action === 'inspect_document'
+                    ? 'Inspect an approved student attachment found in get_session_events. PDF is deferred.'
+                    : 'Read source-located document fragments and issue memoryEvidenceRef values for literal evidence-backed memories.',
+                parameters: documentToolParameters(action === 'read_evidence'),
+                parseArguments: raw => parseDocumentInput(raw, action === 'read_evidence'),
+                execute: async (input, context) => {
+                    calls += 1;
+                    if (exhausted || calls > scope.callBudget.maxCalls || consumedBytes >= scope.callBudget.maxResultBytes) {
+                        return failure('limit_exceeded', 'job_budget');
+                    }
+                    if (!attachments.has(input.evidenceRef))
+                        return failure('forbidden', 'unissued_attachment');
+                    const result = await withDeadline(context.signal, signal => gateway.documentEvidence(action, input, scope, signal));
+                    const refs = result.evidenceRefs ?? [];
+                    const combined = new Set([...references, ...refs]);
+                    const bytes = Buffer.byteLength(JSON.stringify(result));
+                    if (bytes > MEMORY_BYTES_PER_RESULT || consumedBytes + bytes > scope.callBudget.maxResultBytes
+                        || combined.size > scope.callBudget.maxReferences) {
+                        exhausted = true;
+                        return failure('limit_exceeded', 'result_budget');
+                    }
+                    consumedBytes += bytes;
+                    if (['ok', 'partial'].includes(result.status))
+                        for (const ref of refs) {
+                            if (REF.test(ref)) {
+                                issued.evidence.add(ref);
+                                references.add(ref);
+                            }
+                        }
+                    return result;
+                },
+            });
+        }
 }
 //# sourceMappingURL=tools.js.map

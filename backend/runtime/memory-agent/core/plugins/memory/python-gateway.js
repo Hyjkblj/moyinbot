@@ -125,6 +125,7 @@ export function createPythonMemoryGateway(hostOptions) {
         return callPython(options, action, JSON.stringify({ action, input, scope }), scope, signal);
     }
     return {
+        documentEvidence: (action, input, scope, signal) => callPython(options, action, JSON.stringify({ action, input, scope: freezeMemoryTaskScope(scope) }), scope, signal),
         getSessionEvents: (input, scope, signal) => request('get_session_events', input, scope, signal),
         searchSessions: (input, scope, signal) => request('search_sessions', input, scope, signal),
         searchMemories: (input, scope, signal) => request('search_memories', input, scope, signal),

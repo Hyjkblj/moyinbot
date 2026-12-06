@@ -44,7 +44,7 @@ def _queue_scope(subject: dict, session_refs: list[str], watermarks: dict[str, i
         **({"bindingRef": binding_ref} if binding_ref else {}),
         "authorizedSessionRefs": session_refs,
         "sourceWatermarks": watermarks,
-        "callBudget": {"maxCalls": 16, "maxReferences": 64, "maxResultBytes": 196608},
+        "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
     }
 
 
@@ -343,6 +343,18 @@ def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
             or job.get("pendingCommit", {}).get("input", {}).get("validationHash") != validation_hash):
         raise ValueError("MemoryAgent receipt does not match its pending handle")
     job.update(status="completed", completedAt=_now(), outcome=status)
+    try:
+        from app.repositories.memory_document_sources import FORMATS
+        snapshot = queries.load_session(job["scope"], job["sourceSessionRef"])
+        attachments = [event for event in snapshot["events"] if event["eventType"] == "attachment.registered"
+                       and Path(event["payload"]["attachment"].get("originalName", "")).suffix.lower().lstrip(".") in FORMATS]
+        progress_prefix = f"subjects/{job['subjectKey']}/memoryAgent/documentProgress/{queries.digest(job['scope'])}/"
+        job["documentCoverage"] = "complete" if all(
+            tx.get(progress_prefix + event["eventId"], {}).get("coverage") == "complete" for event in attachments
+        ) else "partial"
+        job["documentCount"] = len(attachments)
+    except queries.MemoryAccessError:
+        job["documentCoverage"] = "partial"
     job.pop("leaseToken", None)
     job.pop("leaseUntil", None)
     job.pop("workerId", None)

@@ -126,7 +126,7 @@ def _current_file(connection, account_id, source, resource, active_version_id):
                JOIN node_instances n ON n.id = s.node_instance_id
                WHERE u.id = ? AND u.student_account_id = ? AND u.node_instance_id = ?
                  AND s.id = ? AND s.attempt_no = ? AND s.attempt_no > n.attempt_reset_no
-                 AND s.status NOT IN ('cancelled', 'invalidated')""",
+                 AND s.status='approved' AND n.status='approved' AND s.attempt_no=n.attempt_no""",
             (resource_id, account_id, node["id"], source.get("submissionId"), source.get("attemptNo")),
         ).fetchone()
         if file is None or resource.get("sourceVersion") != source.get("attemptNo"):

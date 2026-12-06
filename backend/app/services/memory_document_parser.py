@@ -1,5 +1,6 @@
 """Read bounded, located evidence from an authorized copy of an office file."""
 
+import csv
 import json
 import math
 import re
@@ -24,20 +25,21 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet._reader import WorkSheetParser
 
 from app.services.flow_document_parser import MAX_PAGES
+from app.services.memory_text_parser import FORMATS as TEXT_FORMATS, text_entries, xls_entries
 
 
-PARSER_VERSION = "memory-office-1"
+PARSER_VERSION = "memory-office-2"
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_RESPONSE_BYTES = 28 * 1024
 MAX_EXPANDED_BYTES = 100 * 1024 * 1024
 MAX_XML_BYTES = 16 * 1024 * 1024
 MAX_ZIP_ENTRIES = 4096
 MAX_TEXT_CHARS = 1024
-MAX_BATCH_ENTRIES = 200
+MAX_BATCH_ENTRIES = 20
 MAX_SHEET_MERGES = 8192
 MAX_ISSUES = 32
 _A1_RANGE = re.compile(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?\Z")
-_FORMATS = frozenset({"docx", "xlsx", "pdf"})
+_FORMATS = frozenset({"docx", "xlsx", "pdf"}) | TEXT_FORMATS
 _PACKAGE_PARTS = {
     "docx": ("word/document.xml", b"wordprocessingml.document.main+xml"),
     "xlsx": ("xl/workbook.xml", b"spreadsheetml.sheet.main+xml"),
@@ -543,6 +545,12 @@ def _document_result(
             "pdf": {"format", "fromPage", "toPage"},
             "docx": {"format", "fromBlock", "toBlock", "row", "column"},
             "xlsx": {"format", "sheet", "range"},
+            "xls": {"format", "sheet", "range"},
+            "md": {"format", "fromLine", "toLine"},
+            "markdown": {"format", "fromLine", "toLine"},
+            "txt": {"format", "fromLine", "toLine"},
+            "csv": {"format", "fromRow", "toRow"},
+            "tsv": {"format", "fromRow", "toRow"},
         }[format_name]
         if (
             type(offset) is not int
@@ -558,8 +566,22 @@ def _document_result(
         ):
             raise _DocumentError("invalid_locator")
         locator = locator or {}
+        for start, end in (("fromLine", "toLine"), ("fromRow", "toRow")):
+            if any(key in locator and not _positive(locator[key]) for key in (start, end)):
+                raise _DocumentError("invalid_locator")
+            if start in locator and end in locator and locator[start] > locator[end]:
+                raise _DocumentError("invalid_locator")
         issues: list[dict] = []
-        if format_name == "pdf":
+        if format_name == "xls":
+            if locator:
+                if not isinstance(locator.get("sheet"), str) or not locator["sheet"].strip():
+                    raise _DocumentError("invalid_locator")
+                if "range" in locator:
+                    _sheet_range(locator["range"])
+            entries = _chunk_entries(xls_entries(data, locator, inspect, issues))
+        elif format_name in TEXT_FORMATS:
+            entries = _chunk_entries(text_entries(data, format_name, locator, inspect, issues))
+        elif format_name == "pdf":
             entries = _pdf_entries(data, locator, inspect, issues)
         else:
             names = _check_package(data, format_name)
@@ -593,6 +615,7 @@ def _document_result(
         RuntimeError,
         OverflowError,
         OSError,
+        csv.Error,
     ):
         status = "malformed"
     return {
@@ -601,6 +624,14 @@ def _document_result(
         "parserVersion": PARSER_VERSION,
         "coverage": "partial",
     }
+
+
+def _chunk_entries(entries):
+    try:
+        for entry in entries:
+            yield from _fragments(entry)
+    finally:
+        entries.close()
 
 
 def inspect_attachment(data: bytes, filename: str, *, offset: int = 0) -> dict:

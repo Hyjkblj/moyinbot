@@ -32,6 +32,8 @@ def _runtime_paths() -> tuple[str, Path]:
     configured_node = os.environ.get("MEMORY_AGENT_NODE_EXECUTABLE", "").strip()
     node = configured_node or settings.audit_node_executable or "node"
     runner = backend_root / "runtime" / "memory-agent" / "job-runner.js"
+    if not runner.is_file():
+        runner = runner.with_suffix(".mts")
     return node, runner
 
 

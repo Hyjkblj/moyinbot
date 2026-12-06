@@ -13,7 +13,7 @@ MAX_RECORDS = 256
 MAX_CANDIDATES = 48
 MAX_SESSIONS = 48
 MAX_SESSION_BYTES = 32 * 1024 * 1024
-_EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered"}
+_EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered", "flow.document_fragment"}
 
 
 def _approved_source(connection, target, source):
@@ -130,6 +130,29 @@ def _form_source(connection, content, evidence, source, ledger_events, submissio
             "submissionId": submission_id, "fieldId": field["id"]}
 
 
+def _document_source(content, evidence, source):
+    from app.repositories.memory_document_sources import FRAGMENT_TYPE, supported_value, source_description
+    events = list(evidence.values())
+    fragments = [event for event in events if event["eventType"] == FRAGMENT_TYPE]
+    if not fragments or content.get("category") != "fact":
+        return None
+    literal = content.get("value")
+    if not supported_value(literal, fragments):
+        return None
+    value = literal if isinstance(literal, str) else json.dumps(literal, ensure_ascii=False, allow_nan=False)
+    if not value.strip() or len(value) > 2000:
+        return None
+    node, row = source
+    label = content.get("predicate")
+    if not isinstance(label, str) or not label.strip():
+        return None
+    return {"label": label, "value": value, "flowTitle": row["flow_title"],
+            "nodeTitle": node.get("title") or row["node_key"], "submittedAt": row["submitted_at"],
+            "submissionId": fragments[0]["sourceRef"]["submissionId"],
+            "fieldId": fragments[0]["eventId"],
+            "documentSource": "；".join(dict.fromkeys(source_description(event) for event in fragments))}
+
+
 def _read_oa_memories(connection, subject, target, *, for_prefill):
     records = current_state().scan(f"subjects/{subject}/memories/")
     complete = True
@@ -206,6 +229,13 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
                 version, events = ledgers[cache_key]
                 versions.append(version)
                 evidence.update({ref: events[ref] for ref in refs if ref in events})
+                if set(evidence) != set(refs):
+                    from app.repositories.memory_document_sources import resolve_fragment
+                    fragment_scope = {**scope, "authorizedSessionRefs": sessions, "sourceWatermarks": watermarks}
+                    for ref in set(refs) - evidence.keys():
+                        item = resolve_fragment(fragment_scope, ref)
+                        if item is not None:
+                            evidence[ref] = item["event"]
             if set(evidence) != set(refs) or any(hashes.get(ref) != digest(event) for ref, event in evidence.items()):
                 continue
             authorized_sources = []
@@ -224,7 +254,7 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
                 if source is None:
                     break
                 authorized_sources.append(source)
-                has_content_evidence |= event["eventType"] == "attachment.registered" or (
+                has_content_evidence |= event["eventType"] == "flow.document_fragment" or (
                     event["eventType"] == "flow.node_submitted" and bool(event["payload"].get("payloadSnapshot"))
                 )
             if len(authorized_sources) != len(evidence) or (not for_prefill and not has_content_evidence):
@@ -237,8 +267,10 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
             if len({event["sourceRef"].get("submissionId") for event in evidence.values()}) != 1:
                 continue
             session = sessions[0]
-            item = _form_source(connection, content, next(iter(evidence.values())), authorized_sources[0],
-                                ledgers[(session, watermarks[session])][1], submissions)
+            item = _document_source(content, evidence, authorized_sources[0])
+            if item is None:
+                item = _form_source(connection, content, next(iter(evidence.values())), authorized_sources[0],
+                                    ledgers[(session, watermarks[session])][1], submissions)
             if item is not None:
                 item.update(memoryRef=key.rsplit("/", 1)[-1], revision=record.get("version", 1),
                             status=record["status"], sourceRefs=sessions, sourceVersions=versions,

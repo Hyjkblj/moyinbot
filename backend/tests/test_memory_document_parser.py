@@ -183,7 +183,8 @@ def test_pagination_reassembles_long_docx_text_and_returns_bounded_json():
 
 
 def test_invalid_and_encrypted_files_are_classified_without_parsing():
-    assert parser.inspect_attachment(b"unknown", "legacy.xls")["status"] == "unsupported_format"
+    assert parser.inspect_attachment(b"unknown", "legacy.xls")["status"] == "malformed"
+    assert parser.inspect_attachment(b"unknown", "legacy.doc")["status"] == "unsupported_format"
     assert parser.inspect_attachment(b"not pdf", "renamed.pdf")["status"] == "malformed"
     with pymupdf.open() as pdf:
         pdf.new_page()
