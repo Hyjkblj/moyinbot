@@ -486,12 +486,18 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                 for node in config["nodes"]
             ],
         }
+        student_description = instance["description"]
+        if student_id is not None:
+            from app.domain.content_templates import PLACEHOLDER, enabled, redact_config
+            if enabled(config, "description"):
+                student_description = PLACEHOLDER
+            safe_config = redact_config(safe_config)
     return {
         "id": instance["id"],
         "flowId": instance["flow_id"],
         "flowVersionId": instance["flow_version_id"],
         "name": instance["flow_name"],
-        "description": instance["description"],
+        "description": student_description,
         "status": instance_status,
         "student": {"studentNo": instance["student_no"], "name": instance["name"]},
         "config": safe_config,

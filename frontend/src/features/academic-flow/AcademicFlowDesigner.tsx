@@ -6,7 +6,6 @@ import { NodeFileRow } from "./NodeFileRow";
 import { ReviewSettingsPanelContext, fileReviewAcceptedExtensions, fileReviewError, fileReviewSteps, FileReviewStepsEditor, hasSequentialManualReview } from "./FileReviewStepsEditor";
 import { FileReviewDialog } from "./FileReviewDialog";
 import { NodeModelSelector } from "./NodeModelSelector";
-import { MemoryReviewSettings } from "./MemoryReviewSettings";
 import { ManualReviewDialog } from "./ManualReviewDialog";
 import { FlowNodeIcon } from "./FlowNodeIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -72,6 +71,7 @@ import {
 } from "./answerSheetPublishPreflight";
 import { AnswerSheetEditor } from "./AnswerSheetEditor";
 import { AnnouncementEditor } from "./AnnouncementEditor";
+import { MarkdownEditor } from "./MarkdownEditor";
 import {
   createCurveGeometry,
   createCurvedEdgeGeometries,
@@ -2952,7 +2952,6 @@ function NodeInspector({
     });
   };
   const settingCapabilities = getNodeSettingCapabilities(node.kind);
-  const showsReviewPanel = node.kind === "file" || settingCapabilities.configuresConfirmationScan;
   const timeSettingsLabel = getTimeSettingsLabel(node);
   const fileTypeRestrictionPreset = getFileTypeRestrictionPreset(node.fileExtensions);
   const hasFileTypeRestriction = node.fileExtensions.trim().length > 0;
@@ -2970,7 +2969,7 @@ function NodeInspector({
       <ReviewSettingsPanelContext.Provider value={reviewPanel}>
       <aside
         aria-modal="true"
-        className={`flow-panel inspector-panel node-inspector-modal${showsReviewPanel ? " has-review-panel" : ""}`}
+        className="flow-panel inspector-panel node-inspector-modal has-review-panel"
         role="dialog"
       >
         <div className="node-inspector-mainpage">
@@ -2995,14 +2994,17 @@ function NodeInspector({
             ×
           </button>
         </header>
-        <MemoryReviewSettings
-          kind={node.kind}
-          templateName={memoryReviewNode?.templateAsset?.originalName}
-          review={memoryReviewNode?.consistencyReview}
-          published={nodeCoreLocked}
-          disabled={editingLocked}
-          onChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
-        />
+        {node.kind !== "file" && !settingCapabilities.configuresConfirmationScan ? <FileReviewStepsEditor
+          key={node.id}
+          disabled={coreSettingsDisabled}
+          memoryOnly
+          consistencyReview={memoryReviewNode?.consistencyReview}
+          memoryReviewAvailable={node.kind === "form"}
+          memoryReviewPublished={nodeCoreLocked}
+          node={node}
+          onChange={() => undefined}
+          onConsistencyReviewChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
+        /> : null}
         {node.kind === "announcement" ? (
           <AnnouncementEditor
             disabled={announcementEditingLocked || basicSaving || (hasPublishedBasic && !basicPolicy)}
@@ -3022,16 +3024,19 @@ function NodeInspector({
             value={node.requirement}
           />
         ) : (
-          <label className="node-basic-description-field" title={editingLocked ? undefined : "点击修改节点说明"}>
-            <textarea
-              aria-label="节点说明"
-              rows={2}
+          <div className="node-basic-description-field">
+            <MarkdownEditor
+              ariaLabel="节点说明 Markdown"
+              className="node-basic-description-editor"
               disabled={editingLocked}
+              label="节点说明"
+              onChange={(requirement) => onUpdateNode(node.id, { requirement })}
               placeholder="添加描述"
+              previewClassName="answer-sheet-markdown"
+              rows={3}
               value={node.requirement}
-              onChange={(event) => onUpdateNode(node.id, { requirement: event.target.value })}
             />
-          </label>
+          </div>
         )}
         {node.kind !== "branch" && node.kind !== "or_gate" ? <div className="node-basic-actions">
           <button
@@ -3125,6 +3130,10 @@ function NodeInspector({
             referenceReplaceOnly={false}
             publishedMaterialRevision={publishedRevision && nodeCoreLocked}
             node={auditControlsNode}
+            consistencyReview={memoryReviewNode?.consistencyReview}
+            memoryReviewAvailable={false}
+            memoryReviewPublished={nodeCoreLocked}
+            onConsistencyReviewChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
             onDeleteTemplate={onDeleteTemplate}
             onDeleteReference={onDeleteReference}
             onUploadReference={onUploadReference}
@@ -3269,11 +3278,14 @@ function NodeInspector({
               <NodeReferenceFiles previewContext={{ flowId, nodeKey }} assets={nodeReferences(node)} disabled={materialSettingsDisabled} replaceOnly={nodeCoreLocked && node.kind !== "file"}
                 onUpload={onUploadReference} onRemove={onDeleteReference} />
 
-              {node.kind === "file" && node.consistencyReview ? (
-                <small>记忆审核启用期间，本节点其他文件审核步骤暂停。</small>
-              ) : <FileReviewStepsEditor
+              <FileReviewStepsEditor
+                key={node.id}
                 disabled={coreSettingsDisabled}
                 node={auditControlsNode}
+                consistencyReview={memoryReviewNode?.consistencyReview}
+                memoryReviewAvailable={templateExtension === "xlsx"}
+                memoryReviewPublished={nodeCoreLocked}
+                onConsistencyReviewChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
                 onChange={(patch) => {
                   if (hasPublishedReviewStepPolicy) {
                     if (patch.fileReviewSteps?.every((step) => typeof step === "object")) {
@@ -3298,7 +3310,7 @@ function NodeInspector({
                   ? !reviewStepPolicy || auditPolicySaving
                   : hasPublishedAuditPolicy ? !auditPolicy || auditPolicySaving : coreSettingsDisabled}
                 parameters={hasPublishedAuditPolicy ? auditPolicy?.parameters : undefined}
-              />}
+              />
             </section>
           </>
         ) : null}
@@ -3357,10 +3369,10 @@ function NodeInspector({
           </button>
         </footer>
         </div>
-        {showsReviewPanel ? <section className="node-review-sidepage" aria-label="审核配置">
+        <section className="node-review-sidepage" aria-label="审核配置">
           <header><h2>审核配置</h2></header>
           <div className="node-review-sidepage-body" ref={setReviewPanel} />
-        </section> : null}
+        </section>
       </aside>
       </ReviewSettingsPanelContext.Provider>
       {timeSettingsOpen && node.kind !== "branch" && node.kind !== "or_gate" ? (
@@ -3472,6 +3484,10 @@ function ConfirmationScanSettings({
   referenceReplaceOnly,
   publishedMaterialRevision,
   node,
+  consistencyReview,
+  memoryReviewAvailable,
+  memoryReviewPublished,
+  onConsistencyReviewChange,
   onDeleteTemplate,
   onDeleteReference,
   onUpdate,
@@ -3487,6 +3503,10 @@ function ConfirmationScanSettings({
   referenceReplaceOnly: boolean;
   publishedMaterialRevision: boolean;
   node: AcademicFlowNode;
+  consistencyReview?: AcademicFlowNode["consistencyReview"];
+  memoryReviewAvailable: boolean;
+  memoryReviewPublished: boolean;
+  onConsistencyReviewChange: (review: AcademicFlowNode["consistencyReview"]) => void;
   onDeleteTemplate: () => void;
   onDeleteReference: (assetId: string) => void;
   onUpdate: (patch: Partial<AcademicFlowNode>) => void;
@@ -3515,7 +3535,10 @@ function ConfirmationScanSettings({
           <i aria-hidden="true">⇧</i>
           10 文件 · 20 页 · 10 MB/文件 · 30 MB/组 · JPG/JPEG/PNG/PDF
         </span></div>
-      <FileReviewStepsEditor node={node} disabled={disabled} parameterDisabled={parameterDisabled} onChange={onUpdate} />
+      <FileReviewStepsEditor node={node} consistencyReview={consistencyReview}
+        memoryReviewAvailable={memoryReviewAvailable} memoryReviewPublished={memoryReviewPublished}
+        onConsistencyReviewChange={onConsistencyReviewChange}
+        disabled={disabled} parameterDisabled={parameterDisabled} onChange={onUpdate} />
     </section>
   );
 }

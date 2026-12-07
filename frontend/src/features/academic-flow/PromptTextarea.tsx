@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type FocusEvent, type KeyboardEvent } from "react";
 
 type Snapshot = { value: string; start: number; end: number; direction: "forward" | "backward" | "none" };
 const snapshot = (element: HTMLTextAreaElement): Snapshot => ({
   value: element.value, start: element.selectionStart, end: element.selectionEnd, direction: element.selectionDirection,
 });
 
-export function PromptTextarea({ value, onChange, disabled, minLength, maxLength }: {
+export function PromptTextarea({ value, onChange, disabled, minLength, maxLength, ariaLabel, autoFocus, className, inputRef, onBlur, onKeyDown, placeholder, rows = 8 }: {
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
-  minLength: number;
-  maxLength: number;
+  minLength?: number;
+  maxLength?: number;
+  ariaLabel?: string;
+  autoFocus?: boolean;
+  className?: string;
+  inputRef?: (element: HTMLTextAreaElement | null) => void;
+  onBlur?: (event: FocusEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  placeholder?: string;
+  rows?: number;
 }) {
-  const elementRef = useRef<HTMLTextAreaElement>(null);
+  const elementRef = useRef<HTMLTextAreaElement | null>(null);
   const callback = useRef(onChange);
   callback.current = onChange;
   const current = useRef<Snapshot>({ value, start: 0, end: 0, direction: "none" });
@@ -59,9 +67,16 @@ export function PromptTextarea({ value, onChange, disabled, minLength, maxLength
     return () => element.removeEventListener("beforeinput", capture);
   }, [restore]);
 
-  return <textarea ref={elementRef} value={value} disabled={disabled} minLength={minLength} maxLength={maxLength}
+  return <textarea ref={(element) => {
+    elementRef.current = element;
+    inputRef?.(element);
+  }} value={value} disabled={disabled} minLength={minLength} maxLength={maxLength}
+    aria-label={ariaLabel}
+    autoFocus={autoFocus}
+    className={className}
+    placeholder={placeholder}
+    rows={rows}
     onPointerDown={() => { group.current = null; }}
-    onBlur={() => { group.current = null; }}
     onSelect={(event) => { current.current = snapshot(event.currentTarget); }}
     onCompositionStart={(event) => {
       composition.current = snapshot(event.currentTarget);
@@ -90,6 +105,11 @@ export function PromptTextarea({ value, onChange, disabled, minLength, maxLength
       } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
         group.current = null;
       }
+      onKeyDown?.(event);
+    }}
+    onBlur={(event) => {
+      group.current = null;
+      onBlur?.(event);
     }}
     onChange={(event) => {
       const after = snapshot(event.currentTarget);

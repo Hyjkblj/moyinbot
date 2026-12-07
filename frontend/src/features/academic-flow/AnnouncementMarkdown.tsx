@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import Markdown, { defaultUrlTransform } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { defaultUrlTransform } from "react-markdown";
 
 import { workflowApi } from "./api";
+import { MarkdownContent } from "./MarkdownContent";
+import type { MemoryFieldDescriptor } from "./contentTemplateVariableHighlight";
 
 const assetUrl = /^asset:\/\/([A-Za-z0-9-]+)$/;
 const imageReference = /!\[[^\]]*\]\(asset:\/\/([A-Za-z0-9-]+)\)/g;
@@ -87,11 +88,15 @@ export function AnnouncementMarkdown({
   flowId,
   instanceId,
   nodeId,
+  showTemplateVariables = false,
+  variableFields,
 }: {
   children: string;
   flowId?: string;
   instanceId?: string;
   nodeId: string;
+  showTemplateVariables?: boolean;
+  variableFields?: readonly MemoryFieldDescriptor[];
 }) {
   const imageKeys = useMemo(() => [...new Set([...children.matchAll(imageReference)].map((match) => match[1]))].sort().join(","), [children]);
   const fileKeys = useMemo(() => [...new Set([...children.matchAll(fileReference)].map((match) => match[1]))].sort().join(","), [children]);
@@ -146,8 +151,9 @@ export function AnnouncementMarkdown({
   }, [fileKeys, flowId, instanceId, nodeId]);
 
   return (
-    <div className="announcement-markdown">
-      <Markdown
+    <>
+      <MarkdownContent
+        className="announcement-markdown"
         components={{
           a: ({ href, children: label }) => {
             if (!href?.startsWith("asset://")) {
@@ -176,12 +182,12 @@ export function AnnouncementMarkdown({
             );
           },
         }}
-        remarkPlugins={[remarkGfm]}
-        skipHtml
         urlTransform={(url) => url.startsWith("asset://") ? url : defaultUrlTransform(url)}
+        showTemplateVariables={showTemplateVariables}
+        variableFields={variableFields}
       >
         {children}
-      </Markdown>
+      </MarkdownContent>
       <dialog
         aria-label="公告图片预览"
         className="announcement-image-dialog"
@@ -192,6 +198,6 @@ export function AnnouncementMarkdown({
         <button aria-label="关闭图片预览" onClick={() => imageDialogRef.current?.close()} type="button">×</button>
         {expanded ? <img alt={expanded.alt} src={expanded.url} /> : null}
       </dialog>
-    </div>
+    </>
   );
 }

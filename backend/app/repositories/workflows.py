@@ -1410,6 +1410,11 @@ def publish_flow(
             )
             validate_content_assets(connection, flow_id, config)
             validate_announcement_files(connection, flow_id, config)
+            from app.domain.content_templates import validate_publish_templates
+            try:
+                validate_publish_templates(connection, flow_id, config, flow["description"] or "")
+            except ValueError as exc:
+                raise FlowValidationError(str(exc)) from exc
         except (AnswerSheetConfigError, ContentAssetError, AnnouncementFileError) as exc:
             raise FlowValidationError(str(exc)) from exc
         set_answer_sheet_keys(config, current_keys, require_publishable=True)

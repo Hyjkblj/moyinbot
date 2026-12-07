@@ -5474,7 +5474,7 @@ button {
 }
 
 .node-basic-title-field input,
-.node-basic-description-field textarea {
+.node-basic-description-editor .markdown-editor-source {
   padding: 4px 6px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -5491,11 +5491,11 @@ button {
 }
 
 .node-basic-title-field input::placeholder,
-.node-basic-description-field textarea::placeholder {
+.node-basic-description-editor .markdown-editor-source::placeholder {
   color: #a8adb5;
 }
 
-.node-basic-description-field textarea {
+.node-basic-description-editor .markdown-editor-source {
   padding: 4px 6px;
   min-height: 48px;
   height: 48px;
@@ -5507,16 +5507,26 @@ button {
 }
 
 .node-basic-title-field input:enabled:hover,
-.node-basic-description-field textarea:enabled:hover {
+.node-basic-description-editor .markdown-editor-source:enabled:hover {
   background: #f8fafc;
 }
 
 .node-basic-title-field input:focus,
-.node-basic-description-field textarea:focus {
+.node-basic-description-editor .markdown-editor-source:focus {
   border-color: #93b8ff;
   box-shadow: 0 0 0 2px #eff6ff;
   outline: none;
 }
+
+.node-basic-description-editor.markdown-editor { border: 0; border-radius: 6px; overflow: visible; }
+.node-basic-description-editor .markdown-editor-toolbar { min-height: 28px; padding: 0 4px; border: 0; background: transparent; }
+.node-basic-description-editor .markdown-editor-toolbar > strong { color: #667085; font-size: 11px; }
+.node-basic-description-editor .markdown-editor-actions { gap: 2px; }
+.node-basic-description-editor .markdown-editor-actions > button { min-height: 24px; padding: 2px 6px; border-color: transparent; background: transparent; font-size: 11px; }
+.node-basic-description-editor .markdown-editor-actions > button[aria-pressed="true"] { border-color: #bdd4ff; background: #edf4ff; }
+.node-basic-description-editor .markdown-editor-source,
+.node-basic-description-editor .markdown-editor-preview { box-sizing: border-box; min-height: 48px; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; color: #475569; font-size: 14px; font-weight: 500; line-height: 1.4; }
+.node-basic-description-editor .markdown-editor-preview { overflow-wrap: anywhere; }
 
 .node-basic-actions {
   display: flex;
@@ -6639,13 +6649,68 @@ button {
   display: block;
 }
 
-.audit-script-long-text-input > textarea {
+.audit-script-long-text-input .markdown-editor-source {
   min-height: 120px;
   padding: 9px 11px 28px;
   line-height: 1.55;
   resize: vertical;
 }
 
+.markdown-editor {
+  min-width: 0;
+  border: 1px solid #d5deec;
+  border-radius: 7px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.markdown-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e4eaf3;
+  background: #f8faff;
+}
+
+.markdown-editor-toolbar > strong { color: #344054; font-size: 13px; }
+.markdown-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.markdown-editor-actions > button {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid #d5deec;
+  border-radius: 6px;
+  color: #53647e;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.markdown-editor-actions > button[aria-pressed="true"] { border-color: #b2ccff; color: #175cd3; background: #edf4ff; }
+.markdown-editor-actions > button:disabled { opacity: .5; cursor: not-allowed; }
+.markdown-editor-actions > .markdown-editor-resource-action { border-color: #c9d9f5; color: #175cd3; }
+.markdown-editor-source {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 0;
+  color: #344054;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.markdown-editor-source:focus { outline: 2px solid #94baff; outline-offset: -2px; }
+.markdown-editor-preview { min-height: 120px; padding: 9px 11px; background: #fff; }
+.markdown-editor-preview > .answer-sheet-markdown > :first-child { margin-top: 0; }
+.markdown-editor-preview > .answer-sheet-markdown > :last-child { margin-bottom: 0; }
+.markdown-editor-placeholder { color: #98a2b3; font-size: 13px; }
 .audit-script-long-text-input > small {
   position: absolute;
   right: 9px;
@@ -13798,7 +13863,7 @@ td {
 .node-script-config-body { padding: 24px 26px; overflow-y: auto; flex: 1; min-height: 0; }
 .node-script-config-body .audit-script-parameters { border: 0; padding: 0; gap: 20px; }
 .node-script-config-body .audit-script-parameter > span:first-child { font-size: 15px; font-weight: 600; }
-.node-script-config-body .audit-script-long-text-input > textarea { box-sizing: border-box; width: 100%; min-height: 400px; padding: 16px 16px 32px; font-size: 14px; line-height: 1.8; }
+.node-script-config-body .audit-script-long-text-input .markdown-editor-source { box-sizing: border-box; width: 100%; min-height: 400px; padding: 16px 16px 32px; font-size: 14px; line-height: 1.8; }
 .node-script-config-dialog > footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 26px; border-top: 1px solid #e5ebf3; background: #fafbfe; flex-shrink: 0; }
 .node-script-config-dialog footer small { color: #667085; font-size: 12px; max-width: 60%; }
 .node-script-config-dialog footer > div { display: flex; gap: 10px; }
@@ -13898,6 +13963,58 @@ td {
 
 .file-review-add-options small { color: #667085; font-size: 11px; }
 .file-review-add-options button:focus-visible { outline: 2px solid #2670ef; outline-offset: -2px; }
+
+.memory-review-settings-body { display: grid; gap: 12px; min-width: 0; }
+.memory-review-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.memory-review-settings-heading .file-review-step-title { min-width: 0; }
+.memory-review-settings-heading .file-review-step-title > div { min-width: 0; }
+.memory-review-settings-heading .file-review-step-title strong { display: block; color: #253044; font-size: 13px; }
+.memory-review-settings-heading .file-review-step-title small { color: #667085; font-size: 11px; }
+.memory-review-toggle { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 3px; border: 0; border-radius: 18px; background: transparent; color: #526174; cursor: pointer; font-size: 11px; }
+.memory-review-toggle > span:first-child { position: relative; width: 30px; height: 18px; border-radius: 12px; background: #cbd5e1; transition: background-color 140ms ease-out; }
+.memory-review-toggle > span:first-child::after { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #14223633; content: ""; transition: transform 140ms ease-out; }
+.memory-review-toggle.is-enabled > span:first-child { background: #2670ef; }
+.memory-review-toggle.is-enabled > span:first-child::after { transform: translateX(12px); }
+.memory-review-toggle:focus-visible, .memory-review-remove:focus-visible { outline: 2px solid #2670ef; outline-offset: 2px; }
+.memory-review-toggle:disabled { opacity: .55; cursor: default; }
+.memory-review-remove { display: grid; place-items: center; flex-shrink: 0; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: #f4f6fa; color: #64748b; cursor: pointer; }
+.memory-review-remove:hover:not(:disabled) { background: #e9effa; }
+.memory-review-remove:disabled { opacity: .5; cursor: default; }
+.memory-review-rule-button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #d7e1ee; border-radius: 7px; background: #fff; color: #344054; text-align: left; cursor: pointer; }
+.memory-review-rule-button > span:first-child { display: grid; gap: 4px; min-width: 0; }
+.memory-review-rule-button strong { font-size: 12px; }
+.memory-review-rule-button small { overflow: hidden; color: #667085; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.memory-review-rule-button:hover:not(:disabled) { border-color: #bad0ff; background: #f8fbff; }
+.memory-review-rule-button:focus-visible { outline: 2px solid #2670ef; outline-offset: 2px; }
+.memory-review-rule-button:disabled { background: #f8fafc; color: #667085; cursor: default; }
+.memory-review-rule-action { flex-shrink: 0; color: #175cd3; font-size: 12px; }
+.memory-review-cells { display: grid; gap: 5px; color: #344054; font-size: 12px; }
+.memory-review-cells small { color: #667085; font-size: 11px; }
+.memory-review-cells textarea { width: 100%; min-height: 68px; padding: 8px 10px; border: 1px solid #d7e1ee; border-radius: 6px; background: #fff; color: #253044; font: inherit; resize: vertical; }
+.memory-review-cells textarea:focus-visible { border-color: #2670ef; outline: 2px solid #2670ef33; }
+.memory-review-cells textarea:disabled { background: #f8fafc; color: #667085; }
+.memory-review-config-status { margin: 0; padding: 8px 9px; border-radius: 6px; background: #f3f6fa; color: #667085; font-size: 11px; line-height: 1.5; }
+.memory-review-rule-backdrop { position: fixed; inset: 0; z-index: 360; display: grid; place-items: center; padding: 20px; background: #10182866; }
+.memory-review-rule-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(900px, 100%); max-height: min(720px, calc(100dvh - 40px)); min-height: 0; overflow: hidden; border: 1px solid #d7e1ee; border-radius: 12px; background: #fff; box-shadow: 0 16px 44px #172d4d2b; }
+.memory-review-rule-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #e7ecf3; }
+.memory-review-rule-dialog > header h2 { margin: 0; color: #253044; font-size: 16px; }
+.memory-review-rule-dialog > header button { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid #d7e1ee; border-radius: 7px; background: #fff; color: #526174; font-size: 20px; cursor: pointer; }
+.memory-review-rule-dialog > header button:focus-visible { outline: 2px solid #2670ef; outline-offset: 2px; }
+.memory-review-rule-dialog-body { min-height: 0; overflow: auto; padding: 16px 20px; }
+.memory-review-rule-dialog-body .markdown-editor { min-height: 0; }
+.memory-review-rule-dialog-body .markdown-editor-source { box-sizing: border-box; min-height: 280px; }
+.memory-review-rule-dialog-body .markdown-editor-preview { box-sizing: border-box; max-height: 360px; overflow: auto; }
+.memory-review-rule-dialog > footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 20px; border-top: 1px solid #e7ecf3; color: #667085; font-size: 11px; }
+.memory-review-rule-dialog > footer > div { display: flex; gap: 8px; flex-shrink: 0; }
+.memory-review-rule-dialog > footer button:not(.primary-action) { min-height: 34px; padding: 6px 12px; border: 1px solid #d7e1ee; border-radius: 6px; background: #fff; color: #344054; cursor: pointer; }
+.memory-review-rule-dialog > footer button:focus-visible { outline: 2px solid #2670ef; outline-offset: 2px; }
+@media (max-width: 700px) {
+  .memory-review-rule-backdrop { padding: 12px; }
+  .memory-review-rule-dialog { max-height: calc(100dvh - 24px); }
+  .memory-review-rule-dialog-body { padding: 12px; }
+  .memory-review-rule-dialog-body .markdown-editor-source { min-height: 180px; }
+  .memory-review-rule-dialog > footer { align-items: flex-end; flex-direction: column; padding: 10px 12px; }
+}
 
 /* Keep template upload and selected-file content on the same columns. */
 .node-file-template-row { grid-template-columns: 48px minmax(0, 1fr); gap: 12px; padding: 8px 10px; }
@@ -14515,49 +14632,12 @@ html:has(.audit-test-dialog[open]), body:has(.audit-test-dialog[open]) { overflo
   overflow: hidden;
 }
 
-.announcement-editor-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid #e4eaf3;
-  background: #f8faff;
-}
-
-.announcement-editor-toolbar > strong { color: #344054; font-size: 13px; }
-.announcement-editor-toolbar > div { display: flex; gap: 5px; }
-.announcement-editor-toolbar button {
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: #475467;
-  font: inherit;
-  font-size: 12px;
-}
-.announcement-editor-toolbar button[aria-pressed="true"] { border-color: #bdd4ff; background: #edf4ff; color: #175cd3; }
-.announcement-editor-toolbar button:nth-last-child(-n+2) { border-color: #c9d9f5; background: #fff; color: #175cd3; }
-.announcement-editor-toolbar button:disabled { opacity: .5; cursor: not-allowed; }
-.announcement-editor textarea {
-  display: block;
-  width: 100%;
-  min-height: 160px;
-  padding: 12px;
-  border: 0;
-  border-radius: 0;
-  outline-offset: -2px;
-  color: #344054;
-  background: #fff;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.6;
-  resize: vertical;
-}
+.announcement-editor .markdown-editor { border: 0; border-radius: 0; }
+.announcement-editor .markdown-editor-toolbar { padding: 8px 10px; }
+.announcement-editor .markdown-editor-source { min-height: 160px; padding: 12px; line-height: 1.6; }
+.announcement-editor .markdown-editor-preview { min-height: 0; padding: 0; }
+.announcement-editor-help { display: block; padding: 8px 12px; border-top: 1px solid #e4eaf3; color: #667085; font-size: 12px; }
 .announcement-editor-preview { min-height: 160px; padding: 12px; }
-.announcement-editor > small { display: block; padding: 8px 12px; border-top: 1px solid #e4eaf3; color: #667085; font-size: 12px; }
 .announcement-editor-error { margin: 0; padding: 8px 12px; color: #b42318; background: #fff1f0; font-size: 12px; }
 .announcement-editor-uploading { margin: 0; padding: 8px 12px; color: #175cd3; background: #edf4ff; font-size: 12px; }
 
@@ -14591,8 +14671,8 @@ html:has(.audit-test-dialog[open]), body:has(.audit-test-dialog[open]) { overflo
 
 @media (max-width: 640px) {
   .runtime-announcement-body { margin: 14px 16px; }
-  .announcement-editor-toolbar { align-items: flex-start; flex-direction: column; }
-  .announcement-editor-toolbar > div { flex-wrap: wrap; }
+  .announcement-editor .markdown-editor-toolbar { align-items: flex-start; flex-direction: column; }
+  .announcement-editor .markdown-editor-actions { flex-wrap: wrap; }
   .announcement-file-details { max-width: 42vw; }
 }
 
@@ -15215,13 +15295,13 @@ html:has(.audit-test-dialog[open]), body:has(.audit-test-dialog[open]) { overflo
 .material-preview-sidebar .audit-script-parameter input:not([type="checkbox"]),
 .material-preview-sidebar .audit-script-parameter select,
 .material-preview-sidebar .audit-script-parameter textarea { box-sizing: border-box; width: 100%; border: 1px solid #ccd7e6; border-radius: 6px; padding: 9px 11px; color: inherit; font: inherit; }
-.material-preview-sidebar .audit-script-long-text-input > textarea { min-height: 320px; padding-bottom: 30px; line-height: 1.7; }
+.material-preview-sidebar .audit-script-long-text-input .markdown-editor-source { min-height: 320px; padding-bottom: 30px; line-height: 1.7; }
 
 .material-preview-sidebar > h3,
 .material-preview-sidebar > .audit-preview-actions { flex-shrink: 0; }
 .material-preview-sidebar .audit-script-parameter.is-long-text { display: flex; flex-direction: column; flex: 1; }
 .material-preview-sidebar .audit-script-long-text-input { display: flex; flex: 1; }
-.material-preview-sidebar .audit-script-long-text-input > textarea { flex: 1; }
+.material-preview-sidebar .audit-script-long-text-input .markdown-editor-source { flex: 1; }
 /* Keep the single prompt label accessible without repeating the panel heading. */
 .material-preview-sidebar .audit-script-parameter.is-long-text:only-child > span:first-child { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

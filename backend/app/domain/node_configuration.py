@@ -5,7 +5,7 @@ from app.domain.file_review_steps import structured_steps
 
 META_KEY = '_configMeta'
 ANSWER_KEY = 'answerSheetKey'
-BASE_FIELDS = ('title', 'requirement')
+BASE_FIELDS = ('title', 'requirement', 'contentTemplates')
 TIMED_FIELDS = (*BASE_FIELDS, 'startAt', 'deadlineAt')
 FIELDS = {
     'form': TIMED_FIELDS,

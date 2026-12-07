@@ -1,36 +1,23 @@
-import Markdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import rehypeKatex from "rehype-katex";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import "katex/dist/katex.min.css";
-
-import { normalizeStandardMathMarkdown } from "./answerSheetMarkdownUtils";
-import { remarkBasicAnswerSheetMarkdown } from "./basicAnswerSheetMarkdown";
+import type { MemoryFieldDescriptor } from "./contentTemplateVariableHighlight";
+import { MarkdownContent } from "./MarkdownContent";
 
 export function AnswerSheetMarkdown({
   children,
+  variableFields,
 }: {
   children: string;
   flowId?: string;
   instanceId?: string;
+  variableFields?: readonly MemoryFieldDescriptor[];
 }) {
   return (
-    <div className="answer-sheet-markdown">
-      <Markdown
-        components={{
-          table: ({ children }) => (
-            <div className="answer-sheet-table-scroll">
-              <table>{children}</table>
-            </div>
-          ),
-        }}
-        rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-        remarkPlugins={[remarkMath, remarkGfm, remarkBasicAnswerSheetMarkdown]}
-        skipHtml
-      >
-        {normalizeStandardMathMarkdown(children)}
-      </Markdown>
-    </div>
+    <MarkdownContent
+      className="answer-sheet-markdown"
+      policy="answer-sheet"
+      tableClassName="answer-sheet-table-scroll"
+      variableFields={variableFields}
+    >
+      {children}
+    </MarkdownContent>
   );
 }

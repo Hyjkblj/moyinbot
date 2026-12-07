@@ -1,0 +1,32 @@
+.content-template-variable {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.04em 0.52em;
+  border: 1px solid #b8cef5;
+  border-radius: 999px;
+  color: #174ea6;
+  background: #edf4ff;
+  font-size: 0.9em;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+}
+
+.content-template-variable-matched {
+  border-color: #a6d8ba;
+  background: #e8f7ee;
+  color: #17633b;
+}
+
+.content-template-variable-ambiguous {
+  border-color: #edcf82;
+  background: #fff7df;
+  color: #775400;
+}
+
+.content-template-variable-unavailable {
+  border-color: #d1d7df;
+  background: #f1f3f5;
+  color: #475467;
+}

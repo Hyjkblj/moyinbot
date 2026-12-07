@@ -6,6 +6,7 @@ from app.api.routes import (
     bot,
     bot_documents,
     bot_group_flows,
+    content_templates,
     database_admin,
     export_jobs,
     flow_imports,
@@ -55,8 +56,10 @@ api_router.include_router(
 api_router.include_router(flow_roster.router, prefix="/workflows", tags=["flow-roster"])
 api_router.include_router(student_flows.router, prefix="/student", tags=["student-flows"])
 api_router.include_router(student_memory_fill.router, prefix="/student", tags=["student-memory-fill"])
+api_router.include_router(content_templates.student_router, prefix="/student", tags=["student-content"])
 api_router.include_router(student_observations.router, prefix="/student", tags=["student-observations"])
 api_router.include_router(workflow_admin.router, prefix="/workflow-admin", tags=["workflow-admin"])
+api_router.include_router(content_templates.teacher_router, prefix="/workflow-admin", tags=["content-templates"])
 
 api_router.include_router(workflow_blueprints.router, prefix="/workflow-templates", tags=["workflow-templates"])
 

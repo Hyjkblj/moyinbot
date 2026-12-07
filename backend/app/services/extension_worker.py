@@ -45,6 +45,7 @@ async def run_extension_worker(stop: asyncio.Event):
     from app.services.memory_agent_fill_worker import run_memory_fill_worker
     from app.services.memory_fill_application_worker import run_memory_fill_application_worker
     from app.services.memory_prefill_worker import run_memory_prefill_worker
+    from app.services.content_template_worker import run_content_template_worker
 
     async def assessment_loop():
         while not stop.is_set():
@@ -65,6 +66,9 @@ async def run_extension_worker(stop: asyncio.Event):
     )
     memory_prefill_task = asyncio.create_task(
         run_memory_prefill_worker(stop), name="memory-prefill-worker",
+    )
+    content_template_task = asyncio.create_task(
+        run_content_template_worker(stop), name="content-template-worker",
     )
     try:
         while not stop.is_set():
@@ -98,6 +102,11 @@ async def run_extension_worker(stop: asyncio.Event):
         memory_prefill_task.cancel()
         try:
             await memory_prefill_task
+        except asyncio.CancelledError:
+            pass
+        content_template_task.cancel()
+        try:
+            await content_template_task
         except asyncio.CancelledError:
             pass
         assessment_task.cancel()

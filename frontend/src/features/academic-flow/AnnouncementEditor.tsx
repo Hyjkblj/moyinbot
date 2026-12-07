@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { AnnouncementMarkdown } from "./AnnouncementMarkdown";
+import { MarkdownEditor } from "./MarkdownEditor";
 
 export function AnnouncementEditor({
   disabled,
@@ -19,7 +20,7 @@ export function AnnouncementEditor({
   onUploadFile: (nodeId: string, file: File) => Promise<{ assetId: string }>;
   value: string;
 }) {
-  const [preview, setPreview] = useState(false);
+  const [editRequest, setEditRequest] = useState(0);
   const [uploading, setUploading] = useState(0);
   const [uploadError, setUploadError] = useState("");
   const nextUploadId = useRef(0);
@@ -35,7 +36,7 @@ export function AnnouncementEditor({
     const start = textareaRef.current?.selectionStart ?? value.length;
     const end = textareaRef.current?.selectionEnd ?? start;
     const marker = `⟦图片上传中 ${++nextUploadId.current}⟧`;
-    setPreview(false);
+    setEditRequest((request) => request + 1);
     onChange((current) => current.slice(0, start) + `\n${marker}\n` + current.slice(end));
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -69,7 +70,7 @@ export function AnnouncementEditor({
     const start = textareaRef.current?.selectionStart ?? value.length;
     const end = textareaRef.current?.selectionEnd ?? start;
     const marker = `⟦文件上传中 ${++nextUploadId.current}⟧`;
-    setPreview(false);
+    setEditRequest((request) => request + 1);
     onChange((current) => current.slice(0, start) + `\n${marker}\n` + current.slice(end));
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -94,19 +95,6 @@ export function AnnouncementEditor({
 
   return (
     <section className="announcement-editor" aria-label="公告正文">
-      <div className="announcement-editor-toolbar">
-        <strong>公告正文</strong>
-        <div>
-          <button aria-pressed={!preview} onClick={() => setPreview(false)} type="button">编辑</button>
-          <button aria-pressed={preview} disabled={uploading > 0} onClick={() => setPreview(true)} type="button">预览</button>
-          <button disabled={disabled} onClick={() => fileInputRef.current?.click()} type="button">
-            插入图片
-          </button>
-          <button disabled={disabled} onClick={() => attachmentInputRef.current?.click()} type="button">
-            插入文件
-          </button>
-        </div>
-      </div>
       <input
         accept="image/png,image/jpeg,image/webp"
         aria-label="选择公告图片"
@@ -133,24 +121,42 @@ export function AnnouncementEditor({
         ref={attachmentInputRef}
         type="file"
       />
-      {preview ? (
-        <div className="announcement-editor-preview">
-          <AnnouncementMarkdown flowId={flowId} nodeId={nodeId}>{value}</AnnouncementMarkdown>
-        </div>
-      ) : (
-        <textarea
-          aria-label="公告正文 Markdown"
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder="输入公告内容；可在光标位置插入图片或文件"
-          ref={textareaRef}
-          rows={6}
-          value={value}
-        />
-      )}
-      {uploadError ? <p className="announcement-editor-error" role="alert">{uploadError}</p> : null}
-      {uploading > 0 ? <p className="announcement-editor-uploading" role="status">正在上传 {uploading} 个资源，可继续编辑正文。</p> : null}
-      <small>图片和文件保存在私有 OSS；发布后学生可查看图片、下载文件。</small>
+      <MarkdownEditor
+        ariaLabel="公告正文 Markdown"
+        className="announcement-markdown-editor"
+        disabled={disabled}
+        editRequest={editRequest}
+        footer={(
+          <>
+            {uploadError ? <p className="announcement-editor-error" role="alert">{uploadError}</p> : null}
+            {uploading > 0 ? <p className="announcement-editor-uploading" role="status">正在上传 {uploading} 个资源，可继续编辑正文。</p> : null}
+            <small className="announcement-editor-help">图片和文件保存在私有 OSS；发布后学生可查看图片、下载文件。</small>
+          </>
+        )}
+        inputRef={(element) => { textareaRef.current = element; }}
+        label="公告正文"
+        onChange={(nextValue) => onChange(nextValue)}
+        placeholder="输入公告内容；可在光标位置插入图片或文件"
+        previewClassName=""
+        previewDisabled={uploading > 0}
+        previewRenderer={(source) => (
+          <div className="announcement-editor-preview">
+            <AnnouncementMarkdown flowId={flowId} nodeId={nodeId} showTemplateVariables>{source}</AnnouncementMarkdown>
+          </div>
+        )}
+        rows={6}
+        toolbarActions={(
+          <>
+            <button className="markdown-editor-resource-action" disabled={disabled} onClick={() => fileInputRef.current?.click()} type="button">
+              插入图片
+            </button>
+            <button className="markdown-editor-resource-action" disabled={disabled} onClick={() => attachmentInputRef.current?.click()} type="button">
+              插入文件
+            </button>
+          </>
+        )}
+        value={value}
+      />
     </section>
   );
 }

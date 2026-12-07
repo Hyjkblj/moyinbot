@@ -49,6 +49,7 @@ MODULES = frozenset({
     "app.repositories.student_assessment",
     "app.repositories.student_insight_timeline",
     "app.repositories.group_flow_tasks",
+    "app.repositories.content_template_jobs",
     "app.repositories.personal_filling",
 })
 _active: contextvars.ContextVar[Any] = contextvars.ContextVar("json_transaction", default=None)
@@ -148,20 +149,30 @@ class Transaction:
         previous = self.get(key)
         self.deleted.discard(key)
         self.changes[key] = copy.deepcopy(value)
-        if previous != value and (
-                (key.startswith("subjects/student:") and (
+        if previous != value:
+            if ((key.startswith("subjects/student:") and (
                     "/memories/" in key or key.endswith(("/profile", "/affect"))))
-                or key.startswith("reflections/")):
-            from app.repositories.cognitive_sequence import capture_extension_change
-            capture_extension_change(key, previous, value)
+                    or key.startswith("reflections/")):
+                from app.repositories.cognitive_sequence import capture_extension_change
+                capture_extension_change(key, previous, value)
+            if key.startswith("subjects/student:") and "/memories/" in key:
+                subject = key.split("/", 2)[1]
+                revision_key = f"subjects/{subject}/contentRendering/memoryRevision"
+                self.changes[revision_key] = int(self.get(revision_key, 0)) + 1
 
     def delete(self, key: str) -> None:
         if key.startswith("deletions/"):
             raise ValueError("删除墓碑不能随业务数据清理")
         if key.startswith("bindings/"):
             self.binding_reads.add(key[9:])
+        previous = self.get(key)
         self.changes.pop(key, None)
         self.deleted.add(key)
+        if previous is not None and key.startswith("subjects/student:") and "/memories/" in key:
+            subject = key.split("/", 2)[1]
+            revision_key = f"subjects/{subject}/contentRendering/memoryRevision"
+            self.changes[revision_key] = int(self.get(revision_key, 0)) + 1
+            self.deleted.discard(revision_key)
 
     def next_seq(self, name: str) -> int:
         key = "control/sequences/" + name
