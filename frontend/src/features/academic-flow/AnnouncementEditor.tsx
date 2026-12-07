@@ -134,6 +134,7 @@ export function AnnouncementEditor({
           </>
         )}
         inputRef={(element) => { textareaRef.current = element; }}
+        highlightTemplateVariables
         label="公告正文"
         onChange={(nextValue) => onChange(nextValue)}
         placeholder="输入公告内容；可在光标位置插入图片或文件"

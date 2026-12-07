@@ -146,7 +146,7 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
         </div>
 
         {ruleDialogOpen ? createPortal(
-          <div className="memory-review-rule-backdrop" onClick={(event) => {
+          <div className="memory-review-rule-backdrop" onPointerDown={(event) => {
             if (event.target === event.currentTarget) closeRuleEditor();
           }}>
             <section
@@ -165,12 +165,14 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
                   ariaLabel="审核规则 Markdown"
                   autoFocus
                   disabled={false}
+                  highlightTemplateVariables
                   label="Markdown 规则"
                   maxLength={3000}
                   onChange={setRuleDraft}
                   placeholder="核对本次填写的论文导师是否与 {{指导教师}} 一致"
                   policy="standard"
                   previewClassName="answer-sheet-markdown"
+                  previewOnBlur
                   rows={10}
                   value={ruleDraft}
                 />

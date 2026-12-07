@@ -22,6 +22,11 @@ export type ContentTemplateVariableHighlight = {
   candidates: MemoryFieldDescriptor[];
 };
 
+export type MarkdownSourceHighlightSegment = {
+  text: string;
+  highlight?: ContentTemplateVariableHighlight;
+};
+
 export function contentTemplateFieldsFromNodes(nodes: readonly AcademicFlowNode[]): MemoryFieldDescriptor[] {
   const fields = new Map<string, MemoryFieldDescriptor>();
   fields.set("identity:name", { key: "identity:name", label: "学生姓名", semanticKeys: ["姓名", "本人姓名"] });
@@ -160,4 +165,28 @@ export function findContentTemplateVariableHighlights(
     });
   }
   return result;
+}
+
+/** Splits source into exact, lossless text ranges for editor-only highlighting. */
+export function markdownSourceHighlightSegments(
+  source: string,
+  fields: readonly MemoryFieldDescriptor[],
+): MarkdownSourceHighlightSegment[] {
+  const highlights = findContentTemplateVariableHighlights(source, fields);
+  if (highlights.length === 0) return [{ text: source }];
+
+  const segments: MarkdownSourceHighlightSegment[] = [];
+  let cursor = 0;
+  for (const highlight of highlights) {
+    if (highlight.start > cursor) {
+      segments.push({ text: source.slice(cursor, highlight.start) });
+    }
+    segments.push({
+      text: source.slice(highlight.start, highlight.end),
+      highlight,
+    });
+    cursor = highlight.end;
+  }
+  if (cursor < source.length) segments.push({ text: source.slice(cursor) });
+  return segments;
 }

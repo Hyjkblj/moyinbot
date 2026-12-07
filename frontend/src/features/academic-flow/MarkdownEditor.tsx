@@ -1,7 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 
 import { MarkdownContent } from "./MarkdownContent";
-import type { MemoryFieldDescriptor } from "./contentTemplateVariableHighlight";
+import "./markdownSourceHighlight.css";
+import {
+  markdownSourceHighlightSegments,
+  type MemoryFieldDescriptor,
+} from "./contentTemplateVariableHighlight";
 import { resolveMarkdownEditorMode } from "./markdownBlurEditorState";
 import { PromptTextarea } from "./PromptTextarea";
 
@@ -25,7 +29,9 @@ export function MarkdownEditor({
   policy = "standard",
   previewClassName = "markdown-content",
   previewDisabled = false,
+  previewOnBlur = false,
   previewRenderer,
+  highlightTemplateVariables = false,
   presentation = "toggle",
   rows = 8,
   value,
@@ -48,7 +54,9 @@ export function MarkdownEditor({
   policy?: MarkdownPolicy;
   previewClassName?: string;
   previewDisabled?: boolean;
+  previewOnBlur?: boolean;
   previewRenderer?: (value: string) => ReactNode;
+  highlightTemplateVariables?: boolean;
   presentation?: MarkdownPresentation;
   rows?: number;
   value: string;
@@ -57,6 +65,12 @@ export function MarkdownEditor({
 }) {
   const [preview, setPreview] = useState(presentation === "click" || disabled);
   const previousEditRequest = useRef(0);
+  const sourceHighlightLayerRef = useRef<HTMLDivElement | null>(null);
+  const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const sourceSegments = highlightTemplateVariables
+    ? markdownSourceHighlightSegments(value, variableFields ?? [])
+    : [];
+  const hasSourceHighlights = sourceSegments.some((segment) => segment.highlight);
   const isPreview = presentation === "click"
     ? resolveMarkdownEditorMode({ disabled, focused: !preview }) === "preview"
     : disabled || preview;
@@ -67,6 +81,12 @@ export function MarkdownEditor({
     }
     previousEditRequest.current = editRequest;
   }, [disabled, editRequest, presentation]);
+
+  useLayoutEffect(() => {
+    if (!sourceTextareaRef.current || !sourceHighlightLayerRef.current) return;
+    sourceHighlightLayerRef.current.scrollTop = sourceTextareaRef.current.scrollTop;
+    sourceHighlightLayerRef.current.scrollLeft = sourceTextareaRef.current.scrollLeft;
+  }, [hasSourceHighlights, value]);
 
   useEffect(() => {
     if (disabled) setPreview(true);
@@ -94,6 +114,57 @@ export function MarkdownEditor({
     event.preventDefault();
     beginEditing();
   };
+
+  const sourceInput = (
+    <PromptTextarea
+      ariaLabel={ariaLabel ?? (presentation === "click" ? "Markdown 源码" : label ?? "Markdown 内容")}
+      autoFocus={presentation === "click" || autoFocus}
+      className={`markdown-editor-source${hasSourceHighlights ? " has-source-highlights" : ""}`}
+      disabled={disabled}
+      key="markdown-editor-source-input"
+      maxLength={maxLength}
+      minLength={minLength}
+      onBlur={() => { if (presentation === "click" || previewOnBlur) setPreview(true); }}
+      onChange={onChange}
+      onKeyDown={(event) => {
+        if (presentation === "click" && event.key === "Escape") event.currentTarget.blur();
+      }}
+      onScroll={(event) => {
+        if (sourceHighlightLayerRef.current) {
+          sourceHighlightLayerRef.current.scrollTop = event.currentTarget.scrollTop;
+          sourceHighlightLayerRef.current.scrollLeft = event.currentTarget.scrollLeft;
+        }
+      }}
+      placeholder={placeholder}
+      rows={rows}
+      value={value}
+      inputRef={(element) => {
+        sourceTextareaRef.current = element;
+        inputRef?.(element);
+      }}
+    />
+  );
+
+  const renderSourceInput = () => highlightTemplateVariables ? (
+    <div className={`markdown-editor-source-wrap${hasSourceHighlights ? " has-source-highlights" : ""}`}>
+      <div aria-hidden="true" className="markdown-editor-source-highlight-layer" ref={sourceHighlightLayerRef}>
+        {sourceSegments.map((segment, index) => {
+          const highlight = segment.highlight;
+          if (!highlight) return <span key={index}>{segment.text}</span>;
+          const hasFieldMetadata = Boolean(variableFields?.length);
+          return (
+            <span
+              className={`markdown-editor-source-variable${hasFieldMetadata ? ` markdown-editor-source-variable-${highlight.status}` : ""}`}
+              key={index}
+            >
+              {segment.text}
+            </span>
+          );
+        })}
+      </div>
+      {sourceInput}
+    </div>
+  ) : sourceInput;
 
   if (presentation === "click") {
     return isPreview ? (
@@ -138,18 +209,7 @@ export function MarkdownEditor({
           {value.trim() ? renderPreview(value) : <span className="markdown-editor-placeholder">{placeholder}</span>}
         </div>
       ) : (
-        <PromptTextarea
-          ariaLabel={ariaLabel ?? label ?? "Markdown 内容"}
-          autoFocus={autoFocus}
-          className="markdown-editor-source"
-          disabled={disabled}
-          maxLength={maxLength}
-          minLength={minLength}
-          onChange={onChange}
-          placeholder={placeholder}
-          rows={rows}
-          value={value}
-        />
+        renderSourceInput()
       )}
       {footer}
     </section>

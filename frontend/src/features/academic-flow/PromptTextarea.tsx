@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type FocusEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type FocusEvent, type KeyboardEvent, type UIEvent } from "react";
 
 type Snapshot = { value: string; start: number; end: number; direction: "forward" | "backward" | "none" };
 const snapshot = (element: HTMLTextAreaElement): Snapshot => ({
   value: element.value, start: element.selectionStart, end: element.selectionEnd, direction: element.selectionDirection,
 });
 
-export function PromptTextarea({ value, onChange, disabled, minLength, maxLength, ariaLabel, autoFocus, className, inputRef, onBlur, onKeyDown, placeholder, rows = 8 }: {
+export function PromptTextarea({ value, onChange, disabled, minLength, maxLength, ariaLabel, autoFocus, className, inputRef, onBlur, onKeyDown, onScroll, placeholder, rows = 8 }: {
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
@@ -17,6 +17,7 @@ export function PromptTextarea({ value, onChange, disabled, minLength, maxLength
   inputRef?: (element: HTMLTextAreaElement | null) => void;
   onBlur?: (event: FocusEvent<HTMLTextAreaElement>) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  onScroll?: (event: UIEvent<HTMLTextAreaElement>) => void;
   placeholder?: string;
   rows?: number;
 }) {
@@ -111,6 +112,7 @@ export function PromptTextarea({ value, onChange, disabled, minLength, maxLength
       group.current = null;
       onBlur?.(event);
     }}
+    onScroll={onScroll}
     onChange={(event) => {
       const after = snapshot(event.currentTarget);
       const previous = before.current ?? current.current;
