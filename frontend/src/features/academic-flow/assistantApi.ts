@@ -1,5 +1,5 @@
 import { ApiError } from "./api";
-import type { AssistantReply, ChatContext, TeacherAssistantFlows, TeacherAssistantSummary } from "./assistantProtocol";
+import type { AssistantReply, ChatContext, StuBuddyConversation, TeacherAssistantFlows, TeacherAssistantSummary } from "./assistantProtocol";
 
 async function assistantRequest<T>(path: string, init: RequestInit): Promise<T> {
   // This API never inherits a teacher's student-preview token from sessionStorage.
@@ -20,6 +20,8 @@ export function sendAssistantMessage(payload: {
   contextKey?: string;
   message: string;
   history: { role: "user" | "assistant"; content: string }[];
+  conversationId?: string;
+  conversationRevision?: number;
 }, signal: AbortSignal) {
   return assistantRequest<AssistantReply>("/api/ai/assist", {
     method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
@@ -32,4 +34,19 @@ export function getTeacherAssistantSummary(versionId: string, signal: AbortSigna
 
 export function getTeacherAssistantFlows(offset: number, signal: AbortSignal) {
   return assistantRequest<TeacherAssistantFlows>(`/api/workflow-admin/assistant-flows?offset=${offset}&limit=20`, { signal });
+}
+
+export function getStuBuddyConversation(signal?: AbortSignal) {
+  return assistantRequest<StuBuddyConversation>("/api/ai/assist/conversation", { signal });
+}
+
+export function controlStuBuddyConversation(payload: {
+  conversationId: string;
+  revision: number;
+  action: "new" | "clear" | "capture";
+  captureEnabled?: boolean;
+}, signal?: AbortSignal) {
+  return assistantRequest<StuBuddyConversation>("/api/ai/assist/conversation/control", {
+    method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
 }

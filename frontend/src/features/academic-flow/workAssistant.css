@@ -20,9 +20,9 @@
 .assistant-chat { min-height: 0; display: flex; flex-direction: column; flex: 1; }
 .assistant-chat-context { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; }
 .assistant-chat-context > div { min-width: 0; }
+.assistant-chat-context-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .assistant-chat-context strong { font-size: 13px; overflow-wrap: anywhere; }
 .assistant-chat-context small { display: block; margin-top: 4px; font-size: 11px; color: #596579; }
-.assistant-chat-context > button { flex-shrink: 0; }
 .assistant-chat-transcript { min-height: 40px; flex: 1; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .assistant-chat-turn { margin-bottom: 16px; }
 .assistant-chat-turn p { margin: 8px 0; line-height: 1.6; }
@@ -188,7 +188,8 @@
 .is-styled-assistant .assistant-chat-pane > .assistant-scope-options { margin-top: 0; }
 .is-styled-assistant .assistant-chat-context { gap: 8px; }
 .is-styled-assistant .assistant-chat-context strong { color: var(--assistant-ink); }
-.is-styled-assistant .assistant-chat-context > button { min-height: 30px; padding: 4px 6px; background: transparent; border-color: transparent; color: var(--assistant-muted); }
+.is-styled-assistant .assistant-chat-context-actions button { min-height: 30px; padding: 4px 6px; background: transparent; border-color: transparent; color: var(--assistant-muted); }
+.is-styled-assistant .assistant-chat-context-actions button[aria-pressed="true"] { background: #eaf2ff; color: #175cd3; }
 .is-styled-assistant .assistant-chat-context { margin-bottom: 12px; }
 .is-styled-assistant .assistant-chat-transcript { padding-right: 2px; }
 .is-styled-assistant .assistant-chat-welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(240px, 100%); padding: 20px 4px; box-sizing: border-box; }

@@ -149,7 +149,7 @@ export function parseMemoryInput(action, raw) {
         if (input.query !== undefined)
             parsed.query = text(input.query, 2000);
         if (input.sessionType !== undefined)
-            parsed.sessionType = enumeration(input.sessionType, ['moyin_flow_task', 'astrbot_chat']);
+            parsed.sessionType = enumeration(input.sessionType, ['moyin_flow_task', 'astrbot_chat', 'stubuddy_chat']);
         if (input.flowRef !== undefined)
             parsed.flowRef = ref(input.flowRef);
         for (const key of ['occurredFrom', 'occurredTo'])

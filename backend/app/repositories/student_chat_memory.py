@@ -77,6 +77,13 @@ def _record(subject, ref, row, at, source_budget):
             return None
         binding = None
         for session in sessions:
+            if session.startswith("stubuddy-"):
+                from app.repositories.stubuddy import source_records
+                meta, events, _ = source_records(subject, session)
+                source_budget[session] = len(queries.canonical([meta, events]))
+                if sum(source_budget.values()) > MAX_SOURCE_BYTES:
+                    raise queries.MemoryAccessError("limit_exceeded")
+                continue
             path = state_root() / "sessions" / "flow" / (session + ".jsonl")
             chat = not path.is_file()
             if chat:
@@ -169,7 +176,7 @@ def search(account_id: int, expected_subject: str, terms: list[str], memory_type
     ranked.sort(key=lambda hit: (-hit[0], hit[1]))
     partial |= len(ranked) > MAX_RESULTS
     results = []
-    source_budget: dict[Path, int] = {}
+    source_budget: dict[Path | str, int] = {}
     for _, ref, row in ranked[:MAX_RESULTS]:
         try:
             detail = _record(subject, ref, row, at, source_budget)
@@ -191,7 +198,7 @@ def identity(account_id: int):
 def revalidate(account_id: int, expected_subject: str, expected: dict[str, str]):
     subject = _subject(account_id, expected_subject)
     at = queries._time(queries.now())
-    source_budget: dict[Path, int] = {}
+    source_budget: dict[Path | str, int] = {}
     for ref, fingerprint in expected.items():
         if not queries._ref(ref):
             return False

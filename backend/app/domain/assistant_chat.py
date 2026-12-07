@@ -59,12 +59,17 @@ class AssistRequest(StrictModel):
     context: Annotated[GeneralContext | StudentNodeContext | TeacherFlowContext | TeacherExportContext,
                        Field(discriminator="kind")]
     contextKey: str | None = Field(default=None, min_length=1, max_length=100)
+    conversationId: Identifier | None = None
+    conversationRevision: int | None = Field(default=None, ge=1)
     message: str = Field(min_length=1, max_length=2000)
     selectedText: str = Field(default="", max_length=2000)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def valid_conversation(self):
+        if ((self.conversationId is None) != (self.conversationRevision is None)
+                or self.conversationId is not None and self.audience != "student"):
+            raise ValueError("StuBuddy 会话参数无效")
         if not self.message.strip():
             raise ValueError("请输入问题")
         if self.context.kind == "general" and (
@@ -81,4 +86,17 @@ class AssistRequest(StrictModel):
             for index, item in enumerate(self.history)
         ):
             raise ValueError("历史对话顺序无效")
+        return self
+
+
+class StuBuddyControl(StrictModel):
+    conversationId: Identifier
+    revision: int = Field(ge=1)
+    action: Literal["new", "clear", "capture"]
+    captureEnabled: bool | None = None
+
+    @model_validator(mode="after")
+    def valid_capture(self):
+        if (self.action == "capture") != (self.captureEnabled is not None):
+            raise ValueError("请明确记忆采集开关")
         return self

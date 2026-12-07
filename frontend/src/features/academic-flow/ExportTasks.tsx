@@ -49,7 +49,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
   const taskKey = currentSession ? JSON.stringify([currentSession.kind, currentSession.nodeInstanceId, currentSession.flowVersionId,
     currentSession.attemptNo, currentSession.status, currentSession.deadline, currentSession.textFieldIds]) : teacherSession?.key ?? "no-task";
   const [question, setQuestion] = useState<AssistantQuestion | null>(null);
-  const [chatScope, setChatScope] = useState<"general" | "task">("general");
+  const [chatScope, setChatScope] = useState<"general" | "task">(audience === "student" ? "task" : "general");
   const questionSequence = useRef(0);
   const [exportJobId, setExportJobId] = useState<string | null>(null);
   const [businessRevision, setBusinessRevision] = useState(0);
@@ -62,8 +62,8 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     setExportJobId(null);
     setChatScope("task");
     setQuestion({ id: ++questionSequence.current, message, fieldIds });
-    setTab("chat"); setOpen(true);
-  }, []);
+    setTab(audience === "student" ? "stubuddy" : "chat"); setOpen(true);
+  }, [audience]);
   const notifyBusinessChange = useCallback(() => setBusinessRevision((value) => value + 1), []);
   const workspaceValue = useMemo(() => ({ open, register, ask, notifyBusinessChange }), [open, register, ask, notifyBusinessChange]);
   useEffect(() => { setExportJobId(null); setQuestion(null); }, [pageKey, taskKey]);
@@ -260,13 +260,13 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           <strong>伙伴</strong>
           <span>暂未开放</span>
         </div>}
-        <div className="assistant-chat-pane" hidden={tab !== "chat"}>
+        <div className="assistant-chat-pane" hidden={tab !== "chat" && tab !== "stubuddy"}>
           {availableChatSession && <div className="assistant-scope-options" aria-label="对话范围">
             <button type="button" aria-pressed={!chatSession} onClick={() => { setChatScope("general"); setExportJobId(null); setQuestion(null); }}>通用对话</button>
             <button type="button" aria-pressed={!!chatSession} onClick={() => { setChatScope("task"); setQuestion(null); }}>当前任务</button>
           </div>}
           {selectedJob && teacherSession && chatScope === "task" && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
-          <AssistantChat key={chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}:${pageKey}`} session={chatSession} audience={audience} active={open && tab === "chat"} question={chatSession ? question : null} onAction={onAction} generalContext={homepageChatContext(audience, currentFlowId, currentInstanceId)} />
+          <AssistantChat key={audience === "student" ? "stubuddy:student" : chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}:${pageKey}`} session={chatSession} audience={audience} active={open && (tab === "chat" || tab === "stubuddy")} question={chatSession ? question : null} onAction={onAction} generalContext={homepageChatContext(audience, currentFlowId, currentInstanceId)} taskVersion={taskKey} businessRevision={businessRevision} />
         </div>
         {open && tab === "notifications" && (audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
           onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />

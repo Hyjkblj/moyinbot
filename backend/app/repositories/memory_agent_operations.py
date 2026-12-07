@@ -227,7 +227,7 @@ def _evaluate(patch, scope, subject):
                      "insufficient_evidence")
         # A chat-bound extraction can read chat even when the proposal only cites OA.
         from_chat = bool(scope.get("bindingRef")) or any(
-            evidence[ref]["event"].get("sessionType") == "astrbot_chat" for ref in candidate_refs
+            evidence[ref]["event"].get("sessionType") in {"astrbot_chat", "stubuddy_chat"} for ref in candidate_refs
         )
         record = None
         target = candidate.get("expectedMemoryRef")
@@ -352,6 +352,7 @@ def validate_patch(input_value, scope):
     patch_hash = digest(input_value)
     tx.put(_base(subject) + "validations/" + validation_ref, {
         "subjectKey": subject, "scopeHash": digest(scope), "patch": copy.deepcopy(input_value),
+        "sourceSessionRefs": sorted({item["sessionRef"] for item in evidence.values()}),
         "validationHash": patch_hash, "memoryStateHash": _memory_state(subject),
         "evidenceHashes": {ref: item["eventHash"] for ref, item in evidence.items()},
         "createdAt": now(), "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),

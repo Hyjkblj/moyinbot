@@ -1,19 +1,23 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { AssistantIcon } from "./AssistantIcon";
 
-export type AssistantTabId = "notifications" | "chat" | "companions";
-const defaults: AssistantTabId[] = ["notifications", "chat", "companions"];
-const labels = { notifications: "通知", chat: "Chat", companions: "伙伴" };
-const icons = { notifications: "bell", chat: "chat", companions: "companions" } as const;
+export type AssistantTabId = "notifications" | "chat" | "companions" | "stubuddy";
+const defaults = (audience: string): AssistantTabId[] => audience === "student"
+  ? ["notifications", "stubuddy"] : ["notifications", "chat", "companions"];
+const labels = { notifications: "通知", chat: "Chat", companions: "伙伴", stubuddy: "StuBuddy" };
+const icons = { notifications: "bell", chat: "chat", companions: "companions", stubuddy: "companions" } as const;
 
 function readOrder(audience: string): AssistantTabId[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(`moyin-assistant-tabs:${audience}`) ?? "null");
+    const available = defaults(audience);
     if (Array.isArray(saved)) {
-      return [...new Set([...saved.filter((id): id is AssistantTabId => defaults.includes(id)), ...defaults])];
+      const normalized = audience === "student"
+        ? saved.map((id) => id === "chat" || id === "companions" ? "stubuddy" : id) : saved;
+      return [...new Set([...normalized.filter((id): id is AssistantTabId => available.includes(id)), ...available])];
     }
   } catch { /* Use the default order when storage is unavailable. */ }
-  return defaults;
+  return defaults(audience);
 }
 
 export function AssistantTabs({ audience, active, unread, onChange }: {

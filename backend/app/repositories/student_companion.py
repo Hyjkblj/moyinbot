@@ -146,6 +146,10 @@ def set_memory_status(account_id: int, memory_id: str, status: str,
     old = tx.get(key)
     if old is None or old["status"] == "deleted":
         return None
+    if status == "active" and old.get("sourceSessionRefs"):
+        from app.repositories.stubuddy import can_confirm_memory
+        if not can_confirm_memory(subject, old):
+            return None
     now = _now()
     value = {**old, "status": status, "updatedAt": now, "version": int(old["version"]) + 1}
     if status == "active" and old.get("consentScope") == "memory_extraction":

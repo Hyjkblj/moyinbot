@@ -1,5 +1,6 @@
 """Real-session web assistance, independent from AstrBot."""
 import asyncio
+import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -7,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from app.core.extension_state import StateConflict, StateUnavailable
-from app.domain.assistant_chat import AssistRequest
+from app.domain.assistant_chat import AssistRequest, HistoryMessage, StuBuddyControl
 from app.repositories.assistant_context import (
     AssistantContextConflict,
     AssistantQueryUnavailable,
@@ -15,8 +16,11 @@ from app.repositories.assistant_context import (
     teacher_summary,
 )
 from app.repositories.personal_filling import FillingAccessDenied, FillingTargetUnavailable
-from app.services import assistant_chat, assistant_llm, student_memory_chat
+from app.repositories import stubuddy
+from app.services import assistant_chat, assistant_llm, student_memory_chat, stubuddy_chat
 from app.services.security import get_current_student, get_current_teacher
+
+logger = logging.getLogger(__name__)
 
 
 class PrivateAssistantRoute(APIRoute):
@@ -97,33 +101,94 @@ async def _with_disconnect(request: Request, coroutine):
 @router.post("/assist")
 async def ai_assist(payload: AssistRequest, request: Request):
     identity = await asyncio.to_thread(_identity, request, payload.audience)
-    if not assistant_llm.configured():
+    stu = payload.audience == "student" and payload.conversationId is not None
+    llm_configured = assistant_llm.configured()
+    if not stu and not llm_configured:
         raise HTTPException(503, "Chat 尚未配置或暂时关闭，请继续使用通知和原业务页面")
     context = payload.context.model_dump(exclude_none=True)
     account_id = int(identity["id"])
     history = [item.model_dump() for item in payload.history]
-    with assistant_chat.limits.reserve(payload.audience, account_id):
-        snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                           payload.message, history)
-        if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
-            raise AssistantContextConflict("任务版本已变化")
-        memory = None
-        if payload.audience == "student" and "workspaceAnswer" not in snapshot:
-            generated, memory = await _with_disconnect(
-                request, student_memory_chat.generate_reply(account_id, payload, snapshot))
-        else:
-            generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
-        # Network calls hold no SQL/JSON locks. Re-auth and re-read before returning facts.
-        current_identity = await asyncio.to_thread(_identity, request, payload.audience)
-        if int(current_identity["id"]) != account_id:
-            raise AssistantContextConflict("账号已变化")
-        current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                          payload.message, history)
-        if current["verificationKey"] != snapshot["verificationKey"]:
-            raise AssistantContextConflict("任务或来源已变化")
-        if memory is not None:
-            await memory.verify()
-        return assistant_chat.response(payload, snapshot, generated, memory=memory)
+    lease = None
+    stu_subject = None
+    completed = False
+    personalization_allowed = True
+    try:
+        with assistant_chat.limits.reserve(payload.audience, account_id):
+            if stu:
+                started = await asyncio.to_thread(
+                    stubuddy.begin_turn, account_id, payload.conversationId, payload.conversationRevision,
+                    payload.requestId, payload.message, context, payload.selectedText)
+                if "replay" in started:
+                    restored = await stubuddy_chat.read(account_id, expected_subject=started["subjectKey"])
+                    latest = restored["turns"][-1:]
+                    if (restored["conversationId"] != payload.conversationId or not latest
+                            or latest[0]["reply"]["requestId"] != payload.requestId):
+                        raise StateConflict("StuBuddy 对话已更新，请重新读取")
+                    return {**latest[0]["reply"], "conversationRevision": restored["revision"]}
+                lease = started["lease"]
+                stu_subject = started["subjectKey"]
+                personalization_allowed = started["personalizationAllowed"]
+                history = started["history"]
+                payload = payload.model_copy(update={"history": [HistoryMessage(**item) for item in history]})
+            snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
+                                               payload.message, history)
+            if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
+                raise AssistantContextConflict("任务版本已变化")
+            memory = None
+            if "workspaceAnswer" in snapshot:
+                generated = None
+            elif not llm_configured:
+                if payload.context.kind == "general":
+                    raise HTTPException(503, "StuBuddy 模型暂不可用，请稍后重试")
+                generated = None
+            elif payload.audience == "student" and personalization_allowed:
+                generated, memory = await _with_disconnect(
+                    request, student_memory_chat.generate_reply(account_id, payload, snapshot))
+            else:
+                generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
+            current_identity = await asyncio.to_thread(_identity, request, payload.audience)
+            if int(current_identity["id"]) != account_id:
+                raise AssistantContextConflict("账号已变化")
+            current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
+                                              payload.message, history)
+            if current["verificationKey"] != snapshot["verificationKey"]:
+                raise AssistantContextConflict("任务或来源已变化")
+            if memory is not None:
+                await memory.verify()
+            reply = assistant_chat.response(payload, snapshot, generated, memory=memory)
+            if payload.audience == "student":
+                fingerprints = memory.fingerprints() if memory else {}
+                reply = stubuddy_chat.public_reply(
+                    reply, personal=bool(fingerprints), task=payload.context.kind != "general")
+            if stu:
+                saved = await asyncio.to_thread(
+                    stubuddy.finish_turn, account_id, stu_subject, payload.conversationId,
+                    payload.conversationRevision, lease, reply, current["verificationKey"],
+                    fingerprints)
+                completed = True
+                return saved
+            return reply
+    finally:
+        if stu and lease and not completed and stu_subject:
+            try:
+                await asyncio.to_thread(stubuddy.cancel_turn, account_id, stu_subject, payload.conversationId, lease)
+            except (StateConflict, StateUnavailable, ValueError, KeyError):
+                logger.info("StuBuddy lease cleanup deferred to expiration")
+
+
+@router.get("/assist/conversation")
+async def stu_buddy_conversation(request: Request):
+    identity = await asyncio.to_thread(_identity, request, "student")
+    return await stubuddy_chat.read(int(identity["id"]))
+
+
+@router.post("/assist/conversation/control")
+async def stu_buddy_control(payload: StuBuddyControl, request: Request):
+    identity = await asyncio.to_thread(_identity, request, "student")
+    subject = await asyncio.to_thread(
+        stubuddy.reset_conversation, int(identity["id"]), payload.conversationId, payload.revision,
+        payload.action, payload.captureEnabled)
+    return await stubuddy_chat.read(int(identity["id"]), expected_subject=subject)
 
 
 @teacher_router.get("/versions/{version_id}/assistant-summary")

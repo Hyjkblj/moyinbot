@@ -116,6 +116,9 @@ def authorize_scope(scope, *, connection=None) -> str:
         raise MemoryAccessError("invalid_request")
     if current_state().get("deletions/" + identity) is not None:
         raise MemoryAccessError("forbidden")
+    job = current_state().get(f"subjects/{identity}/memoryAgent/jobs/" + scope["taskId"])
+    if isinstance(job, dict) and job.get("status") == "cancelled":
+        raise MemoryAccessError("forbidden")
     binding = scope.get("bindingRef")
     if binding is not None:
         if (not isinstance(binding, dict) or set(binding) != {"bindingId", "bindingGeneration"}
@@ -195,13 +198,18 @@ def _chat_authorize(scope, subject, meta, path):
     return row, chat
 
 
-def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dict[str, Any]:
+def load_session(scope, session_ref, *, connection=None, flow_only=False, retained_web_evidence=False) -> dict[str, Any]:
     subject = authorize_scope(scope, connection=connection)
     if not _ref(session_ref) or session_ref not in scope["authorizedSessionRefs"]:
         raise MemoryAccessError("forbidden")
     flow_path = state_root() / "sessions" / "flow" / (session_ref + ".jsonl")
-    path = flow_path if flow_only or flow_path.is_file() else _chat_path(session_ref)
-    meta, events, partial = _read_records(path)
+    if not flow_only and session_ref.startswith("stubuddy-"):
+        from app.repositories.stubuddy import source_records
+        meta, events, partial = source_records(subject, session_ref)
+        path = None
+    else:
+        path = flow_path if flow_only or flow_path.is_file() else _chat_path(session_ref)
+        meta, events, partial = _read_records(path)
     if (meta.get("recordType") != "session_meta" or meta.get("schemaVersion") != 1
             or meta.get("sessionId") != session_ref or meta.get("subject") != scope["subject"]
             or meta.get("purpose") != "student_assistant" or meta.get("status") != "active"):
@@ -231,6 +239,24 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dic
             raise MemoryAccessError("forbidden")
         for sequence, event in enumerate(events, 1):
             if not memory_flow_sessions._valid_event(event, meta, sequence, version_ids=version_ids):
+                raise MemoryAccessError("unavailable")
+    elif session_type == "stubuddy_chat":
+        from app.repositories.stubuddy import authorize_source
+        chat = meta.get("chat")
+        if not isinstance(chat, dict) or not _ref(chat.get("conversationId")):
+            raise MemoryAccessError("forbidden")
+        authorize_source(subject, chat, retained_web_evidence=retained_web_evidence)
+        for sequence, event in enumerate(events, 1):
+            source = event.get("sourceRef", {})
+            if (event.get("recordType") != "session_event" or event.get("schemaVersion") != 1
+                    or event.get("sessionId") != session_ref or event.get("sessionType") != session_type
+                    or type(event.get("sessionSeq")) is not int or event["sessionSeq"] != sequence
+                    or not _ref(event.get("eventId")) or not isinstance(source, dict)
+                    or source.get("system") != "moyin_stubuddy"
+                    or source.get("conversationId") != chat["conversationId"]
+                    or event.get("actor") not in {"student", "assistant"}
+                    or event.get("eventType") != ("chat.user_message" if event["actor"] == "student" else "chat.assistant_reply")
+                    or not isinstance(event.get("payload"), dict)):
                 raise MemoryAccessError("unavailable")
     elif session_type == "astrbot_chat":
         binding, chat = _chat_authorize(scope, subject, meta, path)
@@ -270,6 +296,8 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dic
             from app.repositories.memory_document_sources import approved_event
             if not approved_event(event, connection=connection):
                 continue
+        if session_type == "stubuddy_chat" and (event["actor"] != "student" or not event.get("allowedUses")):
+            continue
         if scope["purpose"] not in event.get("allowedUses", []):
             partial = True
             continue
@@ -278,6 +306,9 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False) -> dic
             partial = True
             continue
         if event["eventType"] == "chat.message_edited" and latest_edits.get(target) != event:
+            partial = True
+            continue
+        if session_type == "stubuddy_chat" and cutoff and _time(event.get("occurredAt")) <= _time(cutoff):
             partial = True
             continue
         if session_type == "astrbot_chat" and (cutoff or binding.get("boundAt")):
@@ -314,7 +345,7 @@ def _eligible(event):
             and event.get("quality", {}).get("time") == "source")
 
 
-def collect_evidence(scope, refs, source_sessions=None):
+def collect_evidence(scope, refs, source_sessions=None, *, retained_web_evidence=False):
     authorize_scope(scope)
     if not isinstance(refs, (list, tuple)) or len(refs) > 64 or not all(_ref(r) for r in refs):
         raise MemoryAccessError("invalid_request")
@@ -324,7 +355,7 @@ def collect_evidence(scope, refs, source_sessions=None):
     found = {}
     snapshots = {}
     for sid in sessions:
-        snapshot = load_session(scope, sid)
+        snapshot = load_session(scope, sid, retained_web_evidence=retained_web_evidence)
         snapshots[sid] = snapshot
         for event in snapshot["events"]:
             if event["eventId"] not in refs:
@@ -364,7 +395,7 @@ def memory_record(scope, memory_ref):
         raise MemoryAccessError("stale_reference")
     evidence_refs, session_refs = value.get("evidenceRefs"), value.get("sourceSessionRefs")
     if evidence_refs and session_refs:
-        evidence = collect_evidence(scope, evidence_refs, session_refs)
+        evidence = collect_evidence(scope, evidence_refs, session_refs, retained_web_evidence=value.get("status") == "active")
         stored = value.get("evidenceDigests", {})
         watermarks = value.get("sourceWatermarks", {})
         for ref, item in evidence.items():
@@ -519,7 +550,7 @@ def _query(action, input, scope):
         response["evidenceRefs"] = [ref for ref in evidence if ref in visible_ids]
         return response
     if action == "search_sessions":
-        if input.get("sessionType") not in {None, "astrbot_chat", "moyin_flow_task"}:
+        if input.get("sessionType") not in {None, "astrbot_chat", "moyin_flow_task", "stubuddy_chat"}:
             raise MemoryAccessError("invalid_request")
         rows, versions, issues = [], [], [{"code": "semantic_index_unavailable"}]
         snapshots = []

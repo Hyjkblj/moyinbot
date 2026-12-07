@@ -18,12 +18,16 @@ export type ChatContext =
 export type AssistantReply = {
   requestId: string;
   contextKey: string;
+  conversationId?: string;
+  conversationRevision?: number;
+  sourceCapacityReached?: boolean;
   asOf: string;
   answer: string;
   facts: { id: string; label: string; value: string | number | null; unit?: string; basis: string }[];
   citations: { id: string; label: string; excerpt: string }[];
   actions: AssistantAction[];
   degraded: boolean;
+  historyMode?: "ordinary" | "refresh";
 };
 
 export type TeacherAssistantSummary = {
@@ -59,6 +63,15 @@ export type TeacherAssistantFlows = {
 };
 
 export type ChatTurn = { message: string; reply: AssistantReply };
+
+export type StuBuddyConversation = {
+  conversationId: string;
+  revision: number;
+  captureEnabled: boolean;
+  captureAllowed: boolean;
+  sourceCapacityReached: boolean;
+  turns: ChatTurn[];
+};
 
 export function homepageChatContext(audience: "student" | "teacher", flowId?: string | null, instanceId?: string | null): Extract<ChatContext, { kind: "general" }> {
   return audience === "teacher" && flowId ? { kind: "general", currentFlowId: flowId }

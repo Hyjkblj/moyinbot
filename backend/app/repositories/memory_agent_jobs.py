@@ -146,7 +146,8 @@ def _session_candidates(started_after: str, connection):
                                        "path": path, "identityHash": identity_hash})
                 except Exception as error:
                     logger.info("MemoryAgent Session discovery skipped (%s)", type(error).__name__)
-    return candidates
+    from app.repositories.stubuddy import source_candidates
+    return [*candidates, *source_candidates(started_after)]
 
 
 def _source_groups(candidates):
@@ -159,8 +160,11 @@ def _source_groups(candidates):
     for items in by_subject.values():
         flows = [item for item in items if item["sessionType"] == "moyin_flow_task"]
         chats = [item for item in items if item["sessionType"] == "astrbot_chat"]
+        web_chats = [item for item in items if item["sessionType"] == "stubuddy_chat"]
         for primary in flows:
             groups.append((primary, flows, None))
+        for primary in web_chats:
+            groups.append((primary, [primary], None))
         bindings = {}
         for item in chats:
             chat = item["meta"]["chat"]
@@ -255,7 +259,7 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
         job = {
             "subjectKey": subject_key, "jobId": job_id, "operationId": scope["operationId"],
             "sourceSessionRef": primary["sessionRef"], "sourceVersion": primary_snapshot["sourceVersion"],
-            "chatSessionRefs": [row["sessionRef"] for row in chosen if row["sessionType"] == "astrbot_chat"],
+            "chatSessionRefs": [row["sessionRef"] for row in chosen if row["sessionType"] in {"astrbot_chat", "stubuddy_chat"}],
             "sourceFingerprint": fingerprint, "scope": scope, "status": "queued", "attempts": 0,
             "createdAt": now, "nextAttemptAt": now,
         }
@@ -405,7 +409,7 @@ def cancel_erased_chat_jobs(subject: str) -> int:
         tx.put(key, job)
         canceled += 1
     for key, cursor in tx.scan(_base_prefix(subject) + "sessionCursors/"):
-        if cursor.get("sessionType") == "astrbot_chat":
+        if cursor.get("sessionType") in {"astrbot_chat", "stubuddy_chat"}:
             tx.delete(key)
     return canceled
 

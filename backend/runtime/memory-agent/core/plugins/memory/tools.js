@@ -13,7 +13,7 @@ const schema = (properties, required = []) => ({
 });
 const SCHEMAS = {
     get_session_events: schema({ sessionRef: opaque, fromSeq: seq, throughSeq: seq, cursor }, ['sessionRef']),
-    search_sessions: schema({ query, sessionType: { type: 'string', enum: ['moyin_flow_task', 'astrbot_chat'] },
+    search_sessions: schema({ query, sessionType: { type: 'string', enum: ['moyin_flow_task', 'astrbot_chat', 'stubuddy_chat'] },
         occurredFrom: date, occurredTo: date, flowRef: opaque, cursor }),
     search_memories: schema({ query, memoryType, statuses: { type: 'array', minItems: 1, maxItems: 3, uniqueItems: true,
             items: { type: 'string', enum: ['active', 'proposed', 'superseded'] } }, validAt: date, sourceSessionRef: opaque, cursor }),

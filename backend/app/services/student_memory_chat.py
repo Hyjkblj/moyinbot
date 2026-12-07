@@ -129,6 +129,9 @@ class Conversation:
                 raise ValueError("Invalid student chat references")
         return value
 
+    def fingerprints(self):
+        return dict(self.disclosed)
+
 
 async def generate(account_id, payload, snapshot, material):
     config = model_config()

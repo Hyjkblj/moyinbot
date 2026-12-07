@@ -44,6 +44,7 @@ MODULES = frozenset({
     "app.repositories.memory_document_sources",
     "app.repositories.memory_agent_fill",
     "app.repositories.student_chat_memory",
+    "app.repositories.stubuddy",
     "app.repositories.memory_consistency",
     "app.services.memory_agent_gateway",
     "app.repositories.student_assessment",
@@ -114,7 +115,7 @@ class Transaction:
         return copy.deepcopy(self.changes.get(key, self.owner.data.get(key, default)))
 
     def scan(self, prefix: str, *, after: str | None = None, limit: int | None = None,
-             reverse: bool = False) -> list[tuple[str, Any]]:
+             reverse: bool = False, key_segment: str | None = None) -> list[tuple[str, Any]]:
         # Read a prefix through the in-memory key directory without sorting all
         # students' metadata for each page. Domain transactions remain COW.
         directory = self.owner.key_index
@@ -133,6 +134,8 @@ class Transaction:
         result, seen = [], set()
         for key in heapq.merge(existing, changed, reverse=reverse):
             if key in seen or key in self.deleted:
+                continue
+            if key_segment is not None and key_segment not in key:
                 continue
             seen.add(key)
             result.append((key, self.get(key)))

@@ -418,6 +418,8 @@ def record_private_erasure(subject, memory_key):
 
 def _remove_old_private_copies(subject, cutoff, memory_keys):
     tx = current_state()
+    from app.repositories.stubuddy import erase_private
+    erase_private(subject, cutoff)
     # Existing memory deletion already discards source turns. Also retire old
     # reflection evidence and replay receipts so a restored backup cannot revive it.
     for key in memory_keys:
