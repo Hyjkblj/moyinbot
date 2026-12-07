@@ -25,7 +25,7 @@ def display_text(value: Any, limit: int = 300) -> str:
 def display_flow_title(value: Any, limit: int = 300) -> str:
     """Hide the generated task suffix from group-flow titles in chat."""
     title = display_text(value, limit)
-    return re.sub(r"（[^（）]{1,128}）-[a-f0-9]{8}$", r"\1", title, flags=re.I)
+    return re.sub(r"(（[^（）]{1,128}）)-[a-f0-9]{8}$", r"\1", title, flags=re.I)
 
 
 def display_state(value: Any) -> str:
