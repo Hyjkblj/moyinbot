@@ -1,6 +1,6 @@
 import { nodeReferences } from "./nodeReferences";
 import type { NodeTemplateAsset } from "../../types";
-import { saveStudentFile } from "./saveStudentFile";
+import { saveExcelMemoryFile, saveStudentFile } from "./saveStudentFile";
 import { FileReviewDialog } from "./FileReviewDialog";
 import { hasSequentialManualReview } from "./FileReviewStepsEditor";
 import { ManualFeedbackList } from "./ManualFeedbackList";
@@ -24,6 +24,7 @@ import {
   ScanUploadWorkspace,
 } from "./ScanUploadWorkspace";
 import type {
+  ExcelMemoryState,
   MemoryFillPreviewResponse,
   MemoryFillPreviewPayload,
   RuntimeFlowInstance,
@@ -777,7 +778,57 @@ function RuntimeNodeDialog({
   );
   const templateRequired = Boolean(runtime.template);
   const referenceFiles = nodeReferences(node);
-  const uploadUnlocked = !templateRequired || runtime.templateDownloaded;
+  const automaticExcel = Boolean(runtime.automaticExcelMemory);
+  const [excelState, setExcelState] = useState<ExcelMemoryState | null>(null);
+  const [excelAction, setExcelAction] = useState(false);
+  const [excelError, setExcelError] = useState("");
+  const excelRequest = useRef(0);
+  useEffect(() => {
+    if (!automaticExcel || !effectivelyWritable) return;
+    let disposed = false;
+    let timer: number;
+    const refresh = async () => {
+      const sequence = ++excelRequest.current;
+      try {
+        const state = await workflowApi.excelMemoryState(runtime.id);
+        if (!disposed && sequence === excelRequest.current) {
+          setExcelState(state);
+        }
+      } catch (reason) {
+        if (!disposed && sequence === excelRequest.current) {
+          setExcelState(null);
+        }
+      } finally {
+        if (!disposed) timer = window.setTimeout(refresh, 3500);
+      }
+    };
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [automaticExcel, effectivelyWritable, runtime.id]);
+  const updateExcel = async (operation: () => Promise<ExcelMemoryState>) => {
+    ++excelRequest.current;
+    setExcelAction(true);
+    setExcelError("");
+    try {
+      const state = await operation();
+      ++excelRequest.current;
+      setExcelState(state);
+    } catch (reason) {
+      setExcelError(reason instanceof Error ? reason.message : "Excel 操作失败，请重试");
+    } finally {
+      setExcelAction(false);
+    }
+  };
+  const templateDownloaded = automaticExcel ? Boolean(excelState?.originalDownloaded) : runtime.templateDownloaded;
+  const excelCopy = excelState?.copy;
+  const excelSubmitBlocked = automaticExcel && (
+    !excelState || ["queued", "running"].includes(excelState.status)
+    || (excelState.status === "ready" && !excelCopy?.confirmed) || excelAction
+  );
+  const uploadUnlocked = !templateRequired || templateDownloaded;
   const fileBusy = busy || applyingMemoryFill || applicationUncertain || isUploadingFile || !uploadUnlocked;
   const scanRequired = node.kind === "confirmation" && (
     Boolean(runtime.template) || node.scanAuditEnabled === true || Boolean(node.fileReviewSteps?.length)
@@ -803,7 +854,7 @@ function RuntimeNodeDialog({
     : 0;
   const submitDisabled = busy || applyingMemoryFill || applicationUncertain
     || (node.kind === "branch" && !node.branches?.some((option) => option.id === draft.branchId))
-    || (node.kind === "file" && (!uploadUnlocked || !fileReady || isUploadingFile))
+    || (node.kind === "file" && (!uploadUnlocked || !fileReady || isUploadingFile || excelSubmitBlocked))
     || Boolean(scanBlocker);
   const clientFieldErrors = node.kind === "form"
     ? validateFormAnswers(node.infoFields, draft)
@@ -822,7 +873,7 @@ function RuntimeNodeDialog({
   const memoryFillFieldIds = normalizedFormFields
     .filter((field) => configuredFieldIds.has(field.id) && isEmptyFormValue(draft[field.answerKey]))
     .map((field) => field.id);
-  const workbookMemoryFill = node.kind === "file" && Boolean(node.memoryFill?.cells?.length)
+  const workbookMemoryFill = !automaticExcel && node.kind === "file" && Boolean(node.memoryFill?.cells?.length)
     && Boolean(runtime.template && runtime.templateDownloaded);
   const memoryFillEnabled = !preview && writableStatuses.has(runtime.status) && !deadlinePassed
     && (workbookMemoryFill || (node.kind === "form" && configuredFieldIds.size > 0));
@@ -1170,14 +1221,46 @@ function RuntimeNodeDialog({
           <span className="runtime-template-cue" role="img" aria-label="请使用此模板" title="请使用此模板"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 15 9 22 12 15 15 12 22 9 15 2 12 9 9Z" /></svg></span>
           <FileFormatIcon filename={runtime.template.originalName} />
           <div className="runtime-material-copy">
-            <strong>{node.kind === "confirmation" ? "签署模板" : "填写模板"}</strong>
+            <strong>{automaticExcel ? "教师原始模板" : node.kind === "confirmation" ? "签署模板" : "填写模板"}</strong>
             <p title={`${runtime.template.originalName} · ${formatFileSize(runtime.template.sizeBytes)}`}>{runtime.template.originalName}</p>
           </div>
-          <small aria-live="polite" className={`runtime-material-status${runtime.templateDownloaded ? " is-downloaded" : ""}`}>{runtime.templateDownloaded ? "已下载" : templateDownloadAttention ? "请先下载" : "待下载"}</small>
-          <button className={`runtime-material-download${runtime.templateDownloaded ? "" : " is-template-pending"}`} aria-label={runtime.templateDownloaded ? "重新下载模板" : "下载模板"} title={runtime.templateDownloaded ? "重新下载模板" : "下载模板"} disabled={busy} onClick={onDownloadTemplate} ref={templateDownloadButtonRef} type="button">
+          <small aria-live="polite" className={`runtime-material-status${templateDownloaded ? " is-downloaded" : ""}`}>{templateDownloaded ? "已下载" : templateDownloadAttention ? "请先下载" : "待下载"}</small>
+          <button className={`runtime-material-download${templateDownloaded ? "" : " is-template-pending"}`} aria-label={templateDownloaded ? "重新下载模板" : "下载模板"} title={templateDownloaded ? "重新下载模板" : "下载模板"} disabled={busy || excelAction} onClick={() => {
+            if (automaticExcel && runtime.template) {
+              const filename = runtime.template.originalName;
+              void updateExcel(() => saveExcelMemoryFile(runtime.id, "original", filename));
+            } else onDownloadTemplate();
+          }} ref={templateDownloadButtonRef} type="button">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>
           </button>
         </section> : null}
+        {automaticExcel ? <>
+          {excelCopy ? <>
+            <section className="runtime-material-row" aria-label="Moyin 记忆填写副本">
+              <FileFormatIcon filename={excelCopy.fileName} />
+              <div className="runtime-material-copy">
+                <strong>Moyin 记忆填写副本</strong>
+                <p title={excelCopy.fileName}>{excelCopy.fileName}</p>
+              </div>
+              <small className="runtime-material-status">{excelCopy.downloaded ? "已下载" : "待下载"}</small>
+              <button className="runtime-material-download" type="button" title="下载记忆填写副本" aria-label="下载记忆填写副本"
+                disabled={busy || excelAction} onClick={() => void updateExcel(() => saveExcelMemoryFile(runtime.id, "copy", excelCopy.fileName))}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>
+              </button>
+            </section>
+            <label className="runtime-material-note">
+              <input type="checkbox" checked={excelCopy.confirmed} disabled={!excelCopy.downloaded || excelCopy.confirmed || excelAction || busy}
+                onChange={() => void updateExcel(() => workflowApi.confirmExcelCopy(runtime.id, excelCopy.fileId))} />
+              我已核对记忆填写副本
+            </label>
+          </> : <small className="runtime-material-note" role="status">
+            {excelState?.status === "empty" ? "暂无可自动填写的内容，可下载原始模板手工填写。"
+              : excelState?.status === "failed" ? "副本生成失败，可下载原始模板手工填写。"
+                : excelState ? "正在准备记忆填写副本。你可以先下载原始模板并上传最终稿。"
+                  : "正在获取副本状态。"}
+          </small>}
+          {excelError ? <small className="runtime-material-note" role="alert">{excelError}</small> : null}
+        </> : null}
       </section>
     ) : null}
     {referenceFiles.length ? <small className="runtime-material-note">填写参考为可选资料，不影响材料提交。</small> : null}

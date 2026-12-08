@@ -8,6 +8,7 @@ from app.repositories.branch_state import node_is_ready
 from app.core.database import get_connection
 from app.repositories.flow_assets import get_node_template
 from app.domain.workflow import confirmation_requires_scans
+from app.domain.excel_memory import automatic_excel
 from app.domain.workflow_runtime import pending_node_status
 from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.flow_runtime_state import effective_deadline, is_preview_instance, version_config
@@ -76,9 +77,17 @@ def get_upload_context(node_instance_id: str, student_id: int) -> FileUploadCont
             template = get_node_template(connection, row['flow_id'], config_node)
         except KeyError as exc:
             raise FileContextError("当前节点模板配置异常，请联系教师") from exc
-        if template and not template_downloaded(
-            connection, row["id"], template['id'], student_id
-        ):
+        strict_version = automatic_excel(config, config_node)
+        if template and not strict_version and not template_downloaded(connection, row["id"], template["id"], student_id):
+            raise FileContextError("请先下载当前节点模板")
+    if strict_version:
+        from app.core.extension_state import StateConflict, StateUnavailable
+        from app.repositories.excel_memory_jobs import original_downloaded
+        try:
+            downloaded = original_downloaded(node_instance_id, student_id, row["flow_version_id"], row["node_key"])
+        except (StateConflict, StateUnavailable, ValueError) as exc:
+            raise FileContextError("模板下载状态暂不可用，请刷新后重试") from exc
+        if not downloaded:
             raise FileContextError("请先下载当前节点模板")
     return FileUploadContext(
         node_instance_id=row["id"],

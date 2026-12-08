@@ -1,0 +1,384 @@
+"""Student-scoped Excel jobs, private artifact access, and version-bound receipts."""
+import hashlib
+import hmac
+import secrets
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+
+from app.core.database import get_connection
+from app.core.extension_state import StateConflict, command, current_state, subject_key
+from app.domain.excel_memory import POLICY, automatic_excel
+from app.domain.sequence_contract import digest
+from app.domain.workflow_runtime import node_by_key
+from app.repositories.flow_assets import get_node_template
+from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
+from app.repositories.flow_runtime_state import version_config
+from app.repositories.flow_templates import get_student_template
+from app.repositories.memory_consistency_sources import read_global_variable_collection
+from app.services.security import utc_now_iso
+
+_CLOSED = {"approved", "reviewing", "skipped"}
+
+
+def _later(seconds):
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+
+
+def _target(connection, account_id, version_id, node, version=None):
+    if version is None:
+        version = connection.execute(
+            """SELECT v.flow_id,f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+               WHERE v.id=? AND v.status='published' AND f.status='published' AND f.kind='normal'""",
+            (version_id,),
+        ).fetchone()
+    if version is None:
+        raise KeyError(version_id)
+    assert_student_roster_access(connection, version["flow_id"], account_id)
+    subject = subject_key("student", account_id, connection)
+    instance = connection.execute(
+        """SELECT n.id,n.status,i.id AS flow_instance_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id
+           WHERE i.flow_version_id=? AND i.student_account_id=? AND n.node_key=?""",
+        (version_id, account_id, node["id"]),
+    ).fetchone()
+    template = node["templateAsset"]
+    asset = get_node_template(connection, version["flow_id"], node)
+    if asset is None:
+        raise KeyError(node["id"])
+    row = connection.execute("SELECT sha256 FROM flow_assets WHERE id=?", (asset["id"],)).fetchone()
+    if row is None:
+        raise KeyError(asset["id"])
+    if (asset["original_name"], asset["size_bytes"], row["sha256"]) != (
+        template["originalName"], template["sizeBytes"], template["sha256"]
+    ):
+        raise StateConflict("发布模板已变化")
+    scope = digest([version_id, node["id"]])
+    artifact_scope = f"pending-{digest([version_id, node['id'], account_id])[:32]}"
+    return {
+        "key": f"subjects/{subject}/excelMemory/jobs/{scope}",
+        "receiptPrefix": f"subjects/{subject}/excelMemory/receipts/{scope}/",
+        "subject": subject, "accountId": account_id, "versionId": version_id, "nodeKey": node["id"],
+        "instanceNodeId": instance["id"] if instance else "",
+        "artifactNodeId": instance["id"] if instance else artifact_scope,
+        "flowInstanceId": instance["flow_instance_id"] if instance else artifact_scope,
+        "nodeStatus": instance["status"] if instance else "",
+        "flowId": version["flow_id"], "ownerId": version["owner_id"], "node": node,
+        "template": {"fileId": asset["id"], "fileName": asset["original_name"],
+                     "sizeBytes": asset["size_bytes"], "sha256": row["sha256"], "storageKey": asset["storage_key"]},
+        "templateFingerprint": digest([template, node.get("memoryFill")]),
+    }
+
+
+def _node_target(connection, account_id, version_id, node_key, version=None):
+    config = version_config(connection, version_id)
+    node = node_by_key(config, node_key)
+    if not automatic_excel(config, node):
+        raise KeyError(node_key)
+    return _target(connection, account_id, version_id, node, version)
+
+
+def _epoch(target):
+    return current_state().get(f"subjects/{target['subject']}/contentRendering/memoryRevision", 0)
+
+
+def _collection(connection, target):
+    return read_global_variable_collection(connection, target["subject"], {
+        "student_account_id": target["accountId"], "owner_id": target["ownerId"],
+        "flow_id": target["flowId"], "node_instance_id": target["instanceNodeId"], "submission_id": "",
+    }, purpose="workbook_prefill")
+
+
+def _discard_later(job):
+    if job and job.get("artifact"):
+        key = job["artifact"]["storageKey"]
+        current_state().put("excelMemory/cleanup/" + digest(key), {"storageKey": key, "after": _later(300)})
+
+
+def _queue(target, previous=None):
+    _discard_later(previous)
+    job = {key: target[key] for key in ("key", "accountId", "versionId", "nodeKey", "templateFingerprint")}
+    job.update(status="queued", attempts=0, epoch=_epoch(target), nextAt=utc_now_iso())
+    current_state().put(job["key"], job)
+    return job
+
+
+def _ensure(target):
+    old = current_state().get(target["key"])
+    if old and old["epoch"] == _epoch(target) and old["templateFingerprint"] == target["templateFingerprint"]:
+        return old
+    return _queue(target, old)
+
+
+@command
+def discover_jobs(limit=32):
+    tx = current_state()
+    cursor = tx.get("control/excelMemoryDiscoveryCursor", [0, ""])
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        rows = connection.execute(
+            """SELECT DISTINCT a.id AS account_id,v.id AS version_id,v.flow_id,f.owner_id
+               FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+               JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
+               JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+               WHERE v.status='published' AND f.status='published' AND f.kind='normal'
+                 AND a.account_kind='normal' AND a.status='active'
+                 AND v.config_snapshot LIKE ?
+                 AND (v.version_no=(SELECT MAX(p.version_no) FROM flow_versions p
+                                    WHERE p.flow_id=f.id AND p.status='published')
+                      OR EXISTS (SELECT 1 FROM flow_instances i
+                                 WHERE i.flow_version_id=v.id AND i.student_account_id=a.id))
+                 AND (a.id,v.id)>(?,?)
+               ORDER BY a.id,v.id LIMIT ?""",
+            (f'%"{POLICY}"%', *cursor, limit),
+        ).fetchall()
+        for row in rows:
+            config = version_config(connection, row["version_id"])
+            for node in config["nodes"]:
+                if not automatic_excel(config, node):
+                    continue
+                try:
+                    target = _target(connection, row["account_id"], row["version_id"], node, row)
+                except (KeyError, ValueError, RosterAccessError):
+                    continue
+                if target["nodeStatus"] not in _CLOSED:
+                    _ensure(target)
+    last = rows[-1] if len(rows) == limit else None
+    tx.put("control/excelMemoryDiscoveryCursor", [last["account_id"], last["version_id"]] if last else [0, ""])
+
+
+@command
+def claim_job():
+    tx = current_state()
+    now = utc_now_iso()
+    ready = [job for key, job in tx.scan("subjects/") if "/excelMemory/jobs/" in key and (
+        job["status"] == "queued" and job["nextAt"] <= now
+        or job["status"] == "running" and job["leaseUntil"] <= now
+    )]
+    for job in sorted(ready, key=lambda item: item["nextAt"]):
+        with closing(get_connection()) as connection, connection:
+            connection.execute("BEGIN")
+            try:
+                target = _node_target(connection, job["accountId"], job["versionId"], job["nodeKey"])
+            except (KeyError, ValueError, RosterAccessError):
+                tx.delete(job["key"])
+                continue
+            if target["key"] != job["key"] or target["nodeStatus"] in _CLOSED:
+                tx.delete(job["key"])
+                continue
+            job = _ensure(target)
+            if job["attempts"] >= 3:
+                tx.put(job["key"], {**job, "status": "failed"})
+                continue
+            collection = _collection(connection, target)
+        token = secrets.token_hex(16)
+        job = {**job, "status": "running", "attempts": job["attempts"] + 1,
+               "lease": token, "leaseUntil": _later(180)}
+        tx.put(job["key"], job)
+        return {"target": target, "token": token, "memory": collection}
+    return None
+
+
+@command
+def finish_job(key, token, fingerprint, artifact=None):
+    tx = current_state()
+    job = tx.get(key)
+    if not job or job["status"] != "running" or job["lease"] != token or job["leaseUntil"] <= utc_now_iso():
+        if artifact:
+            _discard_later({"artifact": artifact})
+        return False
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        try:
+            target = _node_target(connection, job["accountId"], job["versionId"], job["nodeKey"])
+        except (KeyError, ValueError, RosterAccessError):
+            target = None
+        if target is None or target["key"] != key or target["nodeStatus"] in _CLOSED:
+            tx.delete(key)
+        elif (job["templateFingerprint"] != target["templateFingerprint"]
+              or job["epoch"] != _epoch(target) or fingerprint != _collection(connection, target)["fingerprint"]):
+            _queue(target, job)
+        else:
+            tx.put(key, {**job, "status": "ready" if artifact else "empty", "artifact": artifact,
+                         "collectionFingerprint": fingerprint, "recheckAt": _later(30)})
+            return True
+    if artifact:
+        _discard_later({"artifact": artifact})
+    return False
+
+
+@command
+def fail_job(key, token):
+    tx = current_state()
+    job = tx.get(key)
+    if job and job["status"] == "running" and job["lease"] == token:
+        attempts = job["attempts"]
+        tx.put(key, {**job, "status": "failed" if attempts >= 3 else "queued", "nextAt": _later(15 * attempts)})
+
+
+@command(read_only=True)
+def due_cleanup():
+    now = utc_now_iso()
+    return next(({"key": key, **item} for key, item in current_state().scan("excelMemory/cleanup/")
+                 if item["after"] <= now), None)
+
+
+@command
+def finish_cleanup(key):
+    if key.startswith("excelMemory/cleanup/"):
+        current_state().delete(key)
+
+
+def _current(connection, target, *, recheck=False):
+    job = _ensure(target)
+    if job["status"] in {"ready", "empty"} and (recheck or job["recheckAt"] <= utc_now_iso()):
+        if job["collectionFingerprint"] != _collection(connection, target)["fingerprint"]:
+            return _queue(target, job)
+        if not recheck:
+            job = {**job, "recheckAt": _later(30)}
+            current_state().put(job["key"], job)
+    return job
+
+
+def _open_target(connection, node_id, account_id):
+    record = get_student_template(node_id, account_id)
+    return _node_target(connection, account_id, record["flow_version_id"], record["node_key"])
+
+
+def _receipt_key(target, file, kind):
+    return target["receiptPrefix"] + digest([target["instanceNodeId"], kind, file["fileId"], file["sha256"]])
+
+
+def _view(target, job):
+    tx = current_state()
+    original = tx.get(_receipt_key(target, target["template"], "original"))
+    artifact = job.get("artifact") if job["status"] == "ready" else None
+    receipt = tx.get(_receipt_key(target, artifact, "copy")) if artifact else None
+    return {"status": job["status"], "originalDownloaded": original is not None, "copy": (
+        {**{key: artifact[key] for key in ("fileId", "fileName", "sizeBytes")},
+         "downloaded": receipt is not None, "confirmed": bool(receipt and receipt.get("confirmedAt"))}
+        if artifact else None
+    )}
+
+
+@command
+def read_state(node_id, account_id):
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _open_target(connection, node_id, account_id)
+        return _view(target, _current(connection, target))
+
+
+def _file(target, job, kind):
+    if kind == "original":
+        return target["template"]
+    if kind == "copy" and job["status"] == "ready":
+        return job["artifact"]
+    raise StateConflict("记忆填写副本已变化，请刷新节点")
+
+
+def _ticket(key, file_key, expiration):
+    return hmac.new(bytes.fromhex(key), f"{file_key}:{expiration}".encode(), hashlib.sha256).hexdigest()
+
+
+@command
+def prepare_download(node_id, account_id, kind):
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _open_target(connection, node_id, account_id)
+        job = _current(connection, target, recheck=kind == "copy")
+        file = _file(target, job, kind)
+        tx = current_state()
+        secret = tx.get("control/excelMemoryDownloadKey")
+        if not secret:
+            secret = secrets.token_hex(32)
+            tx.put("control/excelMemoryDownloadKey", secret)
+        expiration = _later(900)
+        token = expiration + "|" + _ticket(secret, _receipt_key(target, file, kind), expiration)
+        return {**file, "token": token}
+
+
+@command
+def acknowledge(node_id, account_id, kind, token=None, file_id=None):
+    tx = current_state()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        target = _open_target(connection, node_id, account_id)
+        job = _current(connection, target, recheck=kind == "copy")
+        file = _file(target, job, kind)
+        key = _receipt_key(target, file, kind)
+        existing = tx.get(key)
+        if file_id is not None:
+            if kind != "copy" or file["fileId"] != file_id or not existing:
+                raise StateConflict("请下载并核对当前版本的记忆填写副本")
+            tx.put(key, {**existing, "confirmedAt": utc_now_iso()})
+        else:
+            expiration, _, signature = (token or "").partition("|")
+            secret = tx.get("control/excelMemoryDownloadKey")
+            if (not secret or expiration <= utc_now_iso() or not signature.isascii()
+                    or not hmac.compare_digest(signature, _ticket(secret, key, expiration))):
+                raise StateConflict("下载回执已失效，请重新下载")
+            tx.put(key, existing or {"downloadedAt": utc_now_iso()})
+            if kind == "original":
+                connection.execute("""INSERT INTO node_template_download_events
+                    (node_instance_id,template_asset_id,student_account_id,downloaded_at)
+                    VALUES (?,?,?,?) ON CONFLICT(node_instance_id,template_asset_id)
+                    DO UPDATE SET downloaded_at=excluded.downloaded_at""",
+                    (node_id, file["fileId"], account_id, utc_now_iso()))
+        return _view(target, job)
+
+
+@command(read_only=True)
+def original_downloaded(node_id, account_id, version_id, node_key):
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _node_target(connection, account_id, version_id, node_key)
+        return (target["instanceNodeId"] == node_id
+                and current_state().get(_receipt_key(target, target["template"], "original")) is not None)
+
+
+def submit_gate(connection, node_id, account_id, version_id, node):
+    """Runs in the owner's serialized command and the attachment transaction."""
+    target = _target(connection, account_id, version_id, node)
+    if target["instanceNodeId"] != node_id:
+        return "当前节点不可提交"
+    job = _current(connection, target, recheck=True)
+    view = _view(target, job)
+    if not view["originalDownloaded"]:
+        return "请先下载当前节点模板"
+    if job["status"] in {"queued", "running"}:
+        return "记忆填写副本正在准备，请稍后提交"
+    if view["copy"] and not view["copy"]["confirmed"]:
+        return "请下载并核对当前版本的记忆填写副本"
+    return None
+
+
+@command
+def submit_excel_node(node_id, account_id, payload, idempotency_key, expected_draft_revision):
+    from app.repositories.flow_instances import (
+        _submit_node_transaction, ExcelSubmissionGate, RuntimeConflictError, RuntimeDeadlineError,
+    )
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        row = connection.execute(
+            """SELECT i.flow_version_id,n.node_key FROM node_instances n
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               WHERE n.id=? AND i.student_account_id=? AND v.status='published'""",
+            (node_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise StateConflict("当前节点不存在")
+        config = version_config(connection, row["flow_version_id"])
+        node = node_by_key(config, row["node_key"])
+        gate = submit_gate(connection, node_id, account_id, row["flow_version_id"], node)
+    if gate:
+        return {"gate": gate}
+    try:
+        instance, automatic_id = _submit_node_transaction(
+            node_id, account_id, payload, idempotency_key,
+            expected_draft_revision=expected_draft_revision, excel_owner=True,
+        )
+        return {"instance": instance, "automaticId": automatic_id}
+    except ExcelSubmissionGate as exc:
+        return {"gate": str(exc)}
+    except (RuntimeConflictError, RuntimeDeadlineError) as exc:
+        raise StateConflict(str(exc)) from exc

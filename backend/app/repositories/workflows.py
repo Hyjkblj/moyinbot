@@ -1418,7 +1418,13 @@ def publish_flow(
         except (AnswerSheetConfigError, ContentAssetError, AnnouncementFileError) as exc:
             raise FlowValidationError(str(exc)) from exc
         set_answer_sheet_keys(config, current_keys, require_publishable=True)
-        snapshot = canonical_json(public_config(config))
+        from app.domain.excel_memory import POLICY, fixed_excel_node
+        if any(fixed_excel_node(node) for node in config["nodes"]):
+            config[POLICY] = 1
+        else:
+            config.pop(POLICY, None)
+        published_config = public_config(config)
+        snapshot = canonical_json(published_config)
         config_hash = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
         draft_hash = composite_draft_hash(config, current_keys)
         from app.repositories.flow_imports import require_approved, mark_published

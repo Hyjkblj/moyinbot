@@ -51,6 +51,7 @@ MODULES = frozenset({
     "app.repositories.student_insight_timeline",
     "app.repositories.group_flow_tasks",
     "app.repositories.content_template_jobs",
+    "app.repositories.excel_memory_jobs",
     "app.repositories.personal_filling",
 })
 _active: contextvars.ContextVar[Any] = contextvars.ContextVar("json_transaction", default=None)

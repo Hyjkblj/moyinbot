@@ -38,9 +38,9 @@ def compile_consistency(node: dict) -> dict | None:
         template = node.get("templateAsset")
         if (
             not isinstance(template, dict) or not str(template.get("originalName", "")).lower().endswith(".xlsx")
-            or not isinstance(cells, list) or not 1 <= len(cells) <= 20
+            or not isinstance(cells, list) or len(cells) > 20
         ):
-            raise ValueError("文件一致性审核需要固定 XLSX 模板及校验单元格")
+            raise ValueError("文件一致性审核需要固定 XLSX 模板，最多登记 20 个校验单元格")
         normalized = []
         for cell in cells:
             if (

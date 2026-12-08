@@ -46,6 +46,7 @@ async def run_extension_worker(stop: asyncio.Event):
     from app.services.memory_fill_application_worker import run_memory_fill_application_worker
     from app.services.memory_prefill_worker import run_memory_prefill_worker
     from app.services.content_template_worker import run_content_template_worker
+    from app.services.excel_memory_worker import run_excel_memory_worker
 
     async def assessment_loop():
         while not stop.is_set():
@@ -70,6 +71,7 @@ async def run_extension_worker(stop: asyncio.Event):
     content_template_task = asyncio.create_task(
         run_content_template_worker(stop), name="content-template-worker",
     )
+    excel_memory_task = asyncio.create_task(run_excel_memory_worker(stop), name="excel-memory-worker")
     try:
         while not stop.is_set():
             for operation in (ingest_business_events, maintenance, ingest_task_audits,
@@ -84,6 +86,8 @@ async def run_extension_worker(stop: asyncio.Event):
             except TimeoutError:
                 pass
     finally:
+        excel_memory_task.cancel()
+        await asyncio.gather(excel_memory_task, return_exceptions=True)
         memory_task.cancel()
         try:
             await memory_task

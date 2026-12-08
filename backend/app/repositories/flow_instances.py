@@ -27,6 +27,7 @@ from app.domain.workflow_runtime import (
 )
 from app.repositories.audit_jobs import create_audit_job
 from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID, compile_consistency, private_submission
+from app.domain.excel_memory import automatic_excel
 from app.domain.file_review_steps import structured_steps, step_kind
 from app.repositories.manual_review_state import review_evidence
 from app.repositories.branch_state import sync_branch_states
@@ -63,6 +64,10 @@ from app.services.security import utc_now_iso
 
 
 class RuntimeConflictError(ValueError):
+    pass
+
+
+class ExcelSubmissionGate(RuntimeConflictError):
     pass
 
 
@@ -434,6 +439,9 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                         "sizeBytes": template["size_bytes"],
                     } if template else None,
                     "templateDownloaded": bool(downloaded),
+                    "automaticExcelMemory": bool(student_id is not None and not preview
+                                                 and instance["flow_kind"] == "normal"
+                                                 and automatic_excel(config, config_node)),
                     "submittedAt": row["submitted_at"],
                     "approvedAt": row["approved_at"],
                     "manualReview": None,
@@ -678,6 +686,44 @@ def submit_node(
     *,
     expected_draft_revision: int | None = None,
 ) -> dict[str, object]:
+    from contextlib import closing
+    from app.core.extension_state import StateConflict, StateUnavailable
+    from app.repositories.excel_memory_jobs import submit_excel_node
+
+    with closing(get_connection()) as connection:
+        row = connection.execute(
+            """SELECT i.flow_version_id, n.node_key FROM node_instances n
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               WHERE n.id=? AND i.student_account_id=? AND v.status='published'""",
+            (node_instance_id, student_id),
+        ).fetchone()
+        strict_excel = False
+        if row:
+            config = version_config(connection, row["flow_version_id"])
+            strict_excel = automatic_excel(config, node_by_key(config, row["node_key"]))
+    if strict_excel:
+        try:
+            result = submit_excel_node(node_instance_id, student_id, payload, idempotency_key, expected_draft_revision)
+        except (StateConflict, StateUnavailable) as exc:
+            raise RuntimeConflictError(str(exc)) from exc
+        if result.get("gate"):
+            raise RuntimeConflictError(result["gate"])
+        instance, approved = result["instance"], result["automaticId"]
+    else:
+        instance, approved = _submit_node_transaction(
+            node_instance_id, student_id, payload, idempotency_key,
+            expected_draft_revision=expected_draft_revision,
+        )
+    if approved:
+        note_automatic_approval(approved)
+    return get_instance(instance, student_id)
+
+
+def _submit_node_transaction(
+    node_instance_id, student_id, payload, idempotency_key, *,
+    expected_draft_revision=None, excel_owner=False,
+):
     now = utc_now_iso()
     auto_approved_submission = None
     with get_connection() as connection:
@@ -719,6 +765,9 @@ def submit_node(
             config = version_config(connection, row["flow_version_id"])
             preview = is_preview_instance(connection, row["flow_instance_id"])
             node = node_by_key(config, row["node_key"])
+            if not preview and automatic_excel(config, node):
+                if not excel_owner:
+                    raise RuntimeConflictError("发布版本已变化，请刷新后重试")
             max_attempts = (
                 node.get("answerSheet", {}).get("gradingPolicy", {}).get("maxAttempts")
                 if node.get("kind") == "answer_sheet"
@@ -782,6 +831,8 @@ def submit_node(
                 )
                 if uploaded_file is None:
                     raise RuntimeConflictError("文件不存在、已提交或不属于当前节点")
+                if not preview and automatic_excel(config, node) and not uploaded_file["original_name"].lower().endswith(".xlsx"):
+                    raise RuntimeConflictError("请上传填写后的 XLSX 文件")
                 submission_payload = dict(payload)
                 submission_payload["file"] = {
                     "fileId": uploaded_file["id"],
@@ -958,9 +1009,7 @@ def submit_node(
                 if not preview:
                     auto_approved_submission = submission_id
             complete_flow_if_ready(connection, row["flow_instance_id"], now)
-    if auto_approved_submission is not None:
-        note_automatic_approval(auto_approved_submission)
-    return get_instance(row["flow_instance_id"], student_id)
+    return row["flow_instance_id"], auto_approved_submission
 
 
 def _file_step_audit(connection, row, status):

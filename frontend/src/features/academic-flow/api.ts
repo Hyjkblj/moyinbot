@@ -8,6 +8,7 @@ import type {
   AuditScriptManagementSummary,
 } from "./auditScriptConfig";
 import type {
+  ExcelMemoryState,
   ManualFeedbackDraft,
   ManualReviewQueue,
   ManualReviewDetail,
@@ -632,6 +633,19 @@ export const workflowApi = {
       `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/template/download`,
       { method: "POST" },
     );
+  },
+  excelMemoryState(nodeId: string) {
+    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory`);
+  },
+  acknowledgeExcelDownload(nodeId: string, kind: "original" | "copy", token: string) {
+    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/receipt`, {
+      method: "POST", body: JSON.stringify({ token }),
+    });
+  },
+  confirmExcelCopy(nodeId: string, fileId: string) {
+    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/confirm`, {
+      method: "POST", body: JSON.stringify({ fileId }),
+    });
   },
   listAuditScripts() {
     return request<AuditScriptSummary[]>("/api/workflow-admin/audit-scripts");

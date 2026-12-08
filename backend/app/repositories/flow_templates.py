@@ -316,7 +316,8 @@ def get_student_template(node_instance_id: str, student_id: int) -> dict[str, ob
         asset = get_node_template(connection, row['flow_id'], node)
         if asset is None:
             raise KeyError(node_instance_id)
-        return {**dict(row), 'asset_id': asset['id'],
+        from app.domain.excel_memory import automatic_excel
+        return {**dict(row), 'asset_id': asset['id'], 'automatic_excel': automatic_excel(config, node),
                 **{key: asset[key] for key in ('storage_key', 'original_name', 'content_type', 'size_bytes')}}
 
 

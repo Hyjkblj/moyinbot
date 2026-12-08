@@ -120,7 +120,7 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
 
           {isFile ? (
             <label className="memory-review-cells">
-              <span>审核单元格</span>
+              <span>审核单元格（选填，留空时按模板识别）</span>
               <small>每行填写「工作表!单元格 字段名」</small>
               <textarea
                 disabled={disabled || published}
@@ -248,7 +248,7 @@ export function MemoryReviewSettings({ kind, templateName, review, published, di
         </label>
         {isFile ? (
           <label>
-            <span>审核单元格（每行一个，格式为「工作表!单元格 字段名」）</span>
+            <span>审核单元格（选填，每行一个，格式为「工作表!单元格 字段名」）</span>
             <textarea
               disabled={disabled}
               placeholder="Sheet1!B2 实习单位"

@@ -204,7 +204,7 @@ def _artifact_identity(
     operation_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()
     storage_key = object_key(
         settings.oss_prefix,
-        "submissions",
+        "memory-copies" if target.get("privateMemoryCopy") else "submissions",
         target["flowId"],
         target["flowInstanceId"],
         f"memory-fill-{operation_key}.xlsx",

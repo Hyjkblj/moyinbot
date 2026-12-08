@@ -30,6 +30,7 @@ from app.repositories.flow_files import (
     replace_uploaded_file,
 )
 from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job
+from app.repositories import excel_memory_jobs
 from app.repositories.flow_instances import (
     RuntimeConflictError,
     RuntimeDeadlineError,
@@ -122,6 +123,14 @@ class ScanOrderRequest(BaseModel):
     fileIds: list[str] = Field(min_length=1, max_length=10)
 
 
+class ExcelDownloadReceipt(BaseModel):
+    token: str = Field(min_length=1, max_length=150)
+
+
+class ExcelCopyConfirmation(BaseModel):
+    fileId: str = Field(min_length=1, max_length=64)
+
+
 def runtime_error(exc: Exception) -> HTTPException:
     if isinstance(exc, AnswerSheetSubmissionError):
         return HTTPException(
@@ -169,6 +178,8 @@ def download_node_template(
 ) -> dict[str, object]:
     try:
         record = get_student_template(node_instance_id, int(student["id"]))
+        if record["automatic_excel"]:
+            raise HTTPException(409, "请从当前节点下载模板并完成下载回执")
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
         )
@@ -177,6 +188,8 @@ def download_node_template(
         raise HTTPException(status_code=404, detail="当前节点未配置模板") from exc
     except (RosterAccessError, TemplateDownloadError) as exc:
         raise runtime_error(exc) from exc
+    except HTTPException:
+        raise
     except ObjectStorageNotConfigured as exc:
         raise HTTPException(status_code=503, detail="模板存储服务未配置，请联系管理员") from exc
     except Exception as exc:
@@ -585,6 +598,53 @@ def post_audit_retry(
         return get_instance(instance_id, student_id)
     except (KeyError, RosterAccessError, AuditJobConflictError) as exc:
         raise runtime_error(exc) from exc
+
+
+def _excel_error(exc):
+    if isinstance(exc, (StateUnavailable, ObjectStorageError)):
+        return HTTPException(503, "Excel 文件暂不可用，请稍后重试")
+    return runtime_error(exc)
+
+
+@router.get("/node-instances/{node_id}/excel-memory")
+def excel_memory_state(node_id: str, response: Response, student=Depends(get_current_student)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return excel_memory_jobs.read_state(node_id, int(student["id"]))
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+        raise _excel_error(exc) from exc
+
+
+@router.get("/node-instances/{node_id}/excel-memory/{kind}/file")
+def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_current_student)):
+    from urllib.parse import quote
+    from app.services.memory_fill_artifacts import _verified_template
+
+    try:
+        file = excel_memory_jobs.prepare_download(node_id, int(student["id"]), kind)
+        data = _verified_template(get_object_storage(), file["storageKey"], file)
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError, ObjectStorageError) as exc:
+        raise _excel_error(exc) from exc
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Cache-Control": "no-store", "X-Excel-Download-Receipt": file["token"],
+                             "Content-Disposition": "attachment; filename*=UTF-8''" + quote(file["fileName"])})
+
+
+@router.post("/node-instances/{node_id}/excel-memory/{kind}/receipt")
+def acknowledge_excel_download(node_id: str, kind: str, payload: ExcelDownloadReceipt,
+                               student=Depends(get_current_student)):
+    try:
+        return excel_memory_jobs.acknowledge(node_id, int(student["id"]), kind, token=payload.token)
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+        raise _excel_error(exc) from exc
+
+
+@router.post("/node-instances/{node_id}/excel-memory/confirm")
+def confirm_excel_memory_copy(node_id: str, payload: ExcelCopyConfirmation, student=Depends(get_current_student)):
+    try:
+        return excel_memory_jobs.acknowledge(node_id, int(student["id"]), "copy", file_id=payload.fileId)
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+        raise _excel_error(exc) from exc
 
 
 @router.get('/downloads/{kind}/{resource_id}')

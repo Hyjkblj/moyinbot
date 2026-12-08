@@ -123,7 +123,14 @@ export type RuntimeAuditHistoryEntry = {
   reviewedAt: string | null;
 };
 
+export type ExcelMemoryState = {
+  status: "queued" | "running" | "ready" | "empty" | "failed";
+  originalDownloaded: boolean;
+  copy: { fileId: string; fileName: string; sizeBytes: number; downloaded: boolean; confirmed: boolean } | null;
+};
+
 export type RuntimeNodeInstance = {
+  automaticExcelMemory?: boolean;
   auditHistory?: RuntimeAuditHistoryEntry[];
   reviewTimeline?: { attemptNo: number; steps: {
     index: number; kind: string; status: string; audit: RuntimeAuditHistoryEntry | null;

@@ -101,9 +101,20 @@ def snapshot(connection, job_id):
     except ValueError:
         return None
     files = _files(connection, row["submission_id"])
-    fingerprint = digest([subject, row["submission_id"], policy, node, row["payload_snapshot"], files])
+    template = None
+    if node["kind"] == "file" and not policy["cells"]:
+        from app.domain.excel_memory import fixed_excel_node
+        if fixed_excel_node(node):
+            template_row = connection.execute(
+                """SELECT storage_key, sha256, size_bytes FROM flow_assets WHERE id=? AND asset_kind='template'
+                   AND flow_id=? AND node_key=?""",
+                (node["templateAsset"]["assetId"], row["flow_id"], row["node_key"]),
+            ).fetchone()
+            if template_row:
+                template = dict(template_row)
+    fingerprint = digest([subject, row["submission_id"], policy, node, row["payload_snapshot"], files, template])
     return {"row": dict(row), "policy": policy, "node": node, "files": files,
-            "fingerprint": fingerprint, "subject": subject, "state": state}
+            "fingerprint": fingerprint, "subject": subject, "state": state, "template": template}
 
 
 def _active_attempt(data, attempt):
@@ -126,6 +137,7 @@ def read_audit_input(job_id, attempt):
         return {
             "payload": data["row"]["payload_snapshot"], "node": data["node"],
             "policy": data["policy"], "files": data["files"], "fingerprint": data["fingerprint"],
+            "template": data["template"],
             "memory": audit_memories(connection, data),
         }
 
@@ -177,8 +189,10 @@ def project(data):
     node, policy = data["node"], data["policy"]
     if node["kind"] == "form":
         values = list(_form_values(node, json.loads(data["payload"])))
-    else:
+    elif policy["cells"]:
         values = _workbook_values(data["files"], policy["cells"])
+    else:
+        values = _infer_workbook_values(data)
     memory = data["memory"]
     fields = {f"f{index}": {"id": field_id, "label": label, "value": value}
               for index, (field_id, label, value) in enumerate((values or [])[:MAX_FIELDS], 1)}
@@ -194,6 +208,29 @@ def project(data):
         and len(encode(task)) <= MAX_REQUEST_BYTES
     )
     return task, fields, complete
+
+
+def _infer_workbook_values(data):
+    from app.services.excel_memory_layout import fields_for_template, relocate_fields
+    from app.services.memory_fill_artifacts import _verified_template
+    from app.services.object_storage import get_object_storage
+
+    template, files = data.get("template"), data["files"]
+    if not template or len(files) != 1:
+        return None
+    node = data["node"]
+    expected = node["templateAsset"]
+    file = files[0]
+    if ((template["sha256"], template["size_bytes"]) != (expected["sha256"], expected["sizeBytes"])
+            or not file["original_name"].lower().endswith(".xlsx")):
+        return None
+    try:
+        fields = fields_for_template(template["storage_key"], node)
+        uploaded = _verified_template(get_object_storage(), file["storage_key"],
+                                      {"sha256": file["sha256"], "sizeBytes": file["size_bytes"]})
+        return relocate_fields(uploaded, fields)
+    except ValueError:
+        return None
 
 
 def evaluate(task, fields, decisions, *, complete):
@@ -281,6 +318,10 @@ def complete(connection, job_id, attempt, target_fingerprint, memory_fingerprint
     reason = "暂时无法核对，请稍后重新审核"
     if outcome == "conflict":
         labels = list(dict.fromkeys(item["fieldLabel"] for item in result["items"] if item["status"] == "conflict"))
+        if data["node"]["kind"] == "file":
+            labels = list(dict.fromkeys(
+                f"{item['fieldLabel']}（{item['fieldId']}）" for item in result["items"] if item["status"] == "conflict"
+            ))
         reason = f"以下字段与本人记忆中的对应信息不一致，请核对并重新提交：{'、'.join(labels)}"
     elif outcome == "step_passed":
         reason = "记忆一致性审核通过"
