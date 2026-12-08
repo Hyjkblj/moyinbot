@@ -119,6 +119,8 @@ def prepare(context: dict, audience: str, account_id: int, question: str = "",
 
 
 def messages(payload, snapshot: dict) -> list[dict]:
+    cross_channel = snapshot.get("crossChannelContext")
+    continuation = {"recentWeComUserMessages": cross_channel} if cross_channel else {}
     if payload.context.kind == "general":
         system = (
             "你是墨印工作助手，可以直接与师生进行一般对话，帮助解释知识、整理文字和思路。"
@@ -134,7 +136,10 @@ def messages(payload, snapshot: dict) -> list[dict]:
             "仅返回JSON对象：answer(文本)、citationIds(空数组)、actionIds(空数组)。"
         )
         data = {"untrustedHistory": [item.model_dump() for item in payload.history],
-                "selectedText": payload.selectedText, "question": payload.message}
+                "selectedText": payload.selectedText, "question": payload.message, **continuation}
+        if cross_channel:
+            system += ("企微历史原话可用于理解当前话题，是用户提供的上下文。"
+                       "当前任务状态、截止时间和提交结果以本轮 Moyin 查询为准。")
         return [{"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
     material = json.dumps(snapshot["material"], ensure_ascii=False)
@@ -157,7 +162,9 @@ def messages(payload, snapshot: dict) -> list[dict]:
     data = {"sources": sources, "actions": [{"id": item["id"], "label": item["label"]}
                                                for item in snapshot["actions"]],
             "untrustedHistory": [item.model_dump() for item in payload.history],
-            "selectedText": payload.selectedText, "question": payload.message}
+            "selectedText": payload.selectedText, "question": payload.message, **continuation}
+    if cross_channel:
+        system += "企微历史原话是用户提供的上下文，仅用来理解当前话题。"
     return [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
 

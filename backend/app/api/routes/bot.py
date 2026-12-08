@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import os
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 from uuid import UUID
@@ -17,8 +18,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.routes.auth import set_session_cookie, set_teacher_session_cookie
 from app.core.config import settings
 from app.core.database import get_connection
+from app.core.extension_state import StateConflict, StateUnavailable
 from app.domain.answer_sheet import AnswerSheetSubmissionError
 from app.domain.form_fields import FormAnswerValidationError
+from app.repositories import stubuddy
 from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job
 from app.repositories.bot_outbox import (
     OutboxConflictError,
@@ -462,7 +465,42 @@ def revoke_account_bindings(
 
 @router.get("/me")
 def bot_me(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> dict[str, object]:
-    return identity
+    result = dict(identity)
+    result["stubuddyContinuationEnabled"] = False
+    if (identity.get("platform") == "wecom_ai_bot" and identity.get("role") == "student"
+            and not identity.get("mustChangePassword") and identity.get("phoneBound")):
+        try:
+            result["stubuddyContinuationEnabled"] = stubuddy.continuation_status(
+                _student_id(identity), str(identity["bindingId"]), str(identity["bindingGeneration"]),
+                os.environ.get("MOYIN_MEMORY_CHAT_PLATFORM_ID", "").strip(), _authorization=identity,
+            )
+        except (StateConflict, StateUnavailable):
+            pass
+    return result
+
+
+@router.get("/student/stubuddy-context")
+def bot_student_stubuddy_context(
+    identity: Annotated[dict[str, object], Depends(_bot_identity)],
+    adapter_id: str = Query(min_length=1, max_length=256),
+    binding_id: str = Query(min_length=1, max_length=100),
+    binding_generation: str = Query(min_length=1, max_length=100),
+) -> list[dict[str, str]]:
+    account_id = _student_id(identity)
+    if identity.get("platform") != "wecom_ai_bot":
+        return []
+    if (identity["bindingId"], identity["bindingGeneration"]) != (binding_id, binding_generation):
+        raise HTTPException(409, "学生绑定已变化，请重新获取身份")
+    try:
+        return stubuddy.continuation_context(
+            account_id, "wecom", expected_binding_id=binding_id,
+            expected_binding_generation=binding_generation, adapter_id=adapter_id,
+            _authorization=identity,
+        )
+    except StateUnavailable:
+        raise HTTPException(503, "跨端对话上下文暂不可用") from None
+    except StateConflict:
+        raise HTTPException(409, "学生绑定已变化，请重新获取身份") from None
 
 
 @router.get("/student/flows")

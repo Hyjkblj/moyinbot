@@ -42,8 +42,10 @@ async def read(account_id, *, expected_subject=None):
                      "facts": [], "actions": [], "historyMode": "refresh"}
         turns.append({"message": turn["message"], "reply": reply})
     current = await asyncio.to_thread(stubuddy.read_conversation, account_id)
-    if any(current[key] != row[key] for key in ("subjectKey", "conversationId", "revision", "captureAllowed")):
+    if any(current[key] != row[key] for key in ("subjectKey", "conversationId", "revision", "captureAllowed",
+                                                "continuationAllowed", "continuationEnabled")):
         raise StateConflict("StuBuddy 对话已变化，请重新读取")
     return {key: row[key] for key in (
         "conversationId", "revision", "captureEnabled", "captureAllowed", "sourceCapacityReached",
+        "continuationAllowed", "continuationEnabled",
     )} | {"turns": turns}

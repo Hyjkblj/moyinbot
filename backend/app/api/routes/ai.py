@@ -112,6 +112,7 @@ async def ai_assist(payload: AssistRequest, request: Request):
     stu_subject = None
     completed = False
     personalization_allowed = True
+    cross_channel = []
     try:
         with assistant_chat.limits.reserve(payload.audience, account_id):
             if stu:
@@ -130,8 +131,15 @@ async def ai_assist(payload: AssistRequest, request: Request):
                 personalization_allowed = started["personalizationAllowed"]
                 history = started["history"]
                 payload = payload.model_copy(update={"history": [HistoryMessage(**item) for item in history]})
+                if started["continuationBefore"]:
+                    cross_channel = await asyncio.to_thread(
+                        stubuddy.continuation_context, account_id, "web", stu_subject,
+                        before=started["continuationBefore"])
+            query_history = [{"role": "user", "content": item["text"]} for item in cross_channel] + history
             snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                               payload.message, history)
+                                               payload.message, query_history)
+            if cross_channel:
+                snapshot["crossChannelContext"] = [item["text"] for item in cross_channel]
             if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
                 raise AssistantContextConflict("任务版本已变化")
             memory = None
@@ -150,7 +158,7 @@ async def ai_assist(payload: AssistRequest, request: Request):
             if int(current_identity["id"]) != account_id:
                 raise AssistantContextConflict("账号已变化")
             current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                              payload.message, history)
+                                              payload.message, query_history)
             if current["verificationKey"] != snapshot["verificationKey"]:
                 raise AssistantContextConflict("任务或来源已变化")
             if memory is not None:
@@ -164,7 +172,7 @@ async def ai_assist(payload: AssistRequest, request: Request):
                 saved = await asyncio.to_thread(
                     stubuddy.finish_turn, account_id, stu_subject, payload.conversationId,
                     payload.conversationRevision, lease, reply, current["verificationKey"],
-                    fingerprints)
+                    fingerprints, cross_channel)
                 completed = True
                 return saved
             return reply
@@ -187,7 +195,7 @@ async def stu_buddy_control(payload: StuBuddyControl, request: Request):
     identity = await asyncio.to_thread(_identity, request, "student")
     subject = await asyncio.to_thread(
         stubuddy.reset_conversation, int(identity["id"]), payload.conversationId, payload.revision,
-        payload.action, payload.captureEnabled)
+        payload.action, payload.captureEnabled, payload.continuationEnabled)
     return await stubuddy_chat.read(int(identity["id"]), expected_subject=subject)
 
 

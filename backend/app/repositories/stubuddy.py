@@ -1,8 +1,11 @@
 """Student web conversations and Memory Session sources in the JSON owner."""
 from __future__ import annotations
 
+import os
+import re
 import secrets
 import uuid
+import logging
 from datetime import UTC, datetime, timedelta
 
 from app.core.extension_state import StateConflict, command, current_state, subject_key
@@ -14,6 +17,8 @@ MAX_EPISODES = 64
 MAX_EPISODE_TURNS = 32
 IDLE_SECONDS = 1800
 LEASE_SECONDS = 120
+_COMMAND_OR_LINK = re.compile(r"^\s*(?:[/／]|moyin\b)|https?://|绑定码|配对码|\b(?:bind|pair)\s*code\b", re.I)
+logger = logging.getLogger(__name__)
 
 
 def _base(subject):
@@ -36,6 +41,155 @@ def _capture_allowed(subject):
 
 def _capture_enabled(subject):
     return _capture_allowed(subject) and current_state().get(_base(subject) + "settings", {}).get("captureEnabled", True)
+
+
+def _wecom_binding(subject):
+    matches = [
+        (key.removeprefix("bindings/"), binding)
+        for key, binding in current_state().scan("bindings/")
+        if binding.get("subjectKey") == subject and binding.get("status") == "active"
+        and binding.get("platform") == "wecom_ai_bot"
+    ]
+    return matches[0] if len(matches) == 1 else (None, {})
+
+
+def _continuation(subject):
+    if not _capture_allowed(subject):
+        return False, None, {}
+    binding_id, binding = _wecom_binding(subject)
+    adapter_id = binding.get("platformId") or os.environ.get("MOYIN_MEMORY_CHAT_PLATFORM_ID", "").strip()
+    allowed = bool(binding_id and adapter_id and binding.get("generation"))
+    consent = current_state().get(_base(subject) + "settings", {}).get("continuation")
+    active = (allowed and isinstance(consent, dict)
+              and consent.get("bindingId") == binding_id
+              and consent.get("bindingGeneration") == binding["generation"]
+              and consent.get("adapterId") == adapter_id)
+    return allowed, consent if active else None, binding
+
+
+def _astrbot_events(subject, consent, binding):
+    _, user, generation = subject.split(":", 2)
+    owner = {"userId": user, "accountGeneration": generation}
+    adapter_id = consent["adapterId"]
+    chat = {"bindingId": consent["bindingId"], "bindingGeneration": consent["bindingGeneration"],
+            "platformId": adapter_id, "messageType": "FriendMessage",
+            "peerKey": queries.chat_peer(adapter_id, binding["externalUserId"])}
+    root = queries.chat_root()
+    directory = root / queries.chat_directory_key(owner, chat)
+    if root.is_symlink() or directory.is_symlink() or not directory.is_dir():
+        return []
+    events = []
+    recent = datetime.now(UTC).timestamp() - IDLE_SECONDS
+    files = []
+    for index, path in enumerate(directory.iterdir()):
+        if index >= 4096:
+            return []
+        if (re.fullmatch(r"[a-f0-9]{64}\.jsonl", path.name)
+                and not path.is_symlink() and path.is_file()):
+            stat = path.stat()
+            if stat.st_mtime >= recent:
+                files.append((stat.st_mtime_ns, path))
+    if len(files) > 8:
+        return []
+    for _, path in files:
+        meta, rows, partial = queries._read_records(path, max_bytes=256 * 1024)
+        if (partial or meta.get("recordType") != "session_meta" or meta.get("schemaVersion") != 1
+                or meta.get("sessionId") != path.stem or meta.get("sessionType") != "astrbot_chat"
+                or meta.get("subject") != owner or meta.get("purpose") != "student_assistant"
+                or meta.get("status") != "active" or not isinstance(meta.get("chat"), dict)
+                or any(meta["chat"].get(key) != value for key, value in chat.items())):
+            return []
+        for sequence, event in enumerate(rows, 1):
+            source = event.get("sourceRef")
+            if (event.get("recordType") != "session_event" or event.get("schemaVersion") != 1
+                    or event.get("sessionId") != path.stem or event.get("sessionType") != "astrbot_chat"
+                    or event.get("sessionSeq") != sequence or not queries._ref(event.get("eventId"))
+                    or not isinstance(event.get("payload"), dict) or not isinstance(source, dict)
+                    or source.get("system") != "astrbot"
+                    or any(source.get(key) != value for key, value in chat.items())):
+                return []
+        events.extend(rows)
+    return events
+
+
+@command(read_only=True)
+def continuation_context(account_id, direction, expected_subject=None, expected_binding_id=None,
+                         before=None, expected_binding_generation=None, adapter_id=None):
+    subject = _identity(account_id, expected_subject)
+    _, consent, binding = _continuation(subject)
+    if not consent:
+        logger.warning("StuBuddy cross-channel context unavailable because consent is inactive")
+        return []
+    tx = current_state()
+    row = tx.get(_base(subject) + "conversation")
+    if not row:
+        logger.warning("StuBuddy cross-channel context unavailable because there is no active conversation")
+        return []
+    try:
+        ceiling = min(queries._time(before), datetime.now(UTC)) if before else datetime.now(UTC)
+        bounds = [ceiling - timedelta(seconds=IDLE_SECONDS)]
+        for value in (consent["enabledAt"], binding["boundAt"], row["createdAt"],
+                      tx.get(f"subjects/{subject}/sequence/privateErasureAt")):
+            if value:
+                bounds.append(queries._time(value))
+        floor = max(bounds)
+        if direction == "web":
+            events = _astrbot_events(subject, consent, binding)
+        elif (direction == "wecom" and expected_binding_id == consent["bindingId"]
+                and expected_binding_generation == consent["bindingGeneration"]
+                and adapter_id == consent["adapterId"]):
+            eligible = {}
+            for turn in row.get("turns", []):
+                if not turn.get("crossChannelEnabled"):
+                    continue
+                at = queries._time(turn["receivedAt"])
+                message = turn.get("message")
+                if (floor < at < ceiling and isinstance(message, str) and message.strip()
+                        and not _COMMAND_OR_LINK.search(message)
+                        and not SENSITIVE.search(message) and not DIAGNOSTIC.search(message)):
+                    request_id = turn["reply"].get("requestId")
+                    if isinstance(request_id, str):
+                        eligible[request_id] = (at, request_id, message.strip()[:500])
+            return [{"id": event_id, "text": message}
+                    for _, event_id, message in sorted(eligible.values())[-4:]]
+        else:
+            return []
+        withdrawn = {
+            event["payload"].get("targetEventId")
+            for event in events
+            if event["eventType"] in {"chat.message_retracted", "chat.message_deleted", "chat.message_edited"}
+        }
+        eligible = {}
+        for event in events:
+            if (event["eventType"] != "chat.user_message" or event["actor"] != "student"
+                    or event["eventId"] in withdrawn or not event["quality"]["sourceConfirmed"]
+                    or event["quality"]["time"] != "source"
+                    or "student_assistant" not in event.get("allowedUses", [])):
+                continue
+            at = queries._time(event["occurredAt"])
+            if not floor < at < ceiling:
+                continue
+            message = event["payload"].get("text")
+            if (not isinstance(message, str) or not message.strip()
+                    or _COMMAND_OR_LINK.search(message) or SENSITIVE.search(message) or DIAGNOSTIC.search(message)):
+                continue
+            event_id = event["eventId"]
+            original_id = event["sourceRef"].get("messageId", event_id)
+            if isinstance(original_id, str):
+                eligible[original_id] = (at, event_id, message.strip()[:500])
+        return [{"id": event_id, "text": message} for _, event_id, message in sorted(eligible.values())[-4:]]
+    except (OSError, ValueError, KeyError, TypeError, queries.MemoryAccessError) as error:
+        logger.warning("StuBuddy cross-channel context read skipped (%s)", type(error).__name__)
+        return []
+
+
+@command(read_only=True)
+def continuation_status(account_id, expected_binding_id=None, expected_binding_generation=None, adapter_id=None):
+    subject = _identity(account_id)
+    _, consent, _ = _continuation(subject)
+    return bool(consent and consent.get("bindingId") == expected_binding_id
+                and consent.get("bindingGeneration") == expected_binding_generation
+                and consent.get("adapterId") == adapter_id)
 
 
 def _new():
@@ -85,8 +239,10 @@ def _history(turns, context):
 def read_conversation(account_id):
     subject = _identity(account_id)
     row = _conversation(subject)
+    allowed, consent, _ = _continuation(subject)
     return {**row, "pending": None, "subjectKey": subject, "captureEnabled": _capture_enabled(subject),
-            "captureAllowed": _capture_allowed(subject)}
+            "captureAllowed": _capture_allowed(subject), "continuationAllowed": allowed,
+            "continuationEnabled": consent is not None}
 
 
 @command
@@ -109,10 +265,12 @@ def begin_turn(account_id, conversation_id, revision, request_id, message, conte
     history = _history(row["turns"], context)
     row["pending"] = {"requestId": request_id, "fingerprint": fingerprint, "lease": lease, "history": history,
                       "expiresAt": (datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)).isoformat(),
-                      "message": message, "context": context, "receivedAt": queries.now()}
+                      "message": message, "context": context, "receivedAt": queries.now(),
+                      "crossChannelEnabled": _continuation(subject)[1] is not None}
     current_state().put(_base(subject) + "conversation", row)
     return {"lease": lease, "subjectKey": subject, "history": history, "conversationId": conversation_id,
-            "personalizationAllowed": _capture_allowed(subject)}
+            "personalizationAllowed": _capture_allowed(subject),
+            "continuationBefore": row["pending"]["receivedAt"] if row["pending"]["crossChannelEnabled"] else None}
 
 
 def _close_episode(subject, row):
@@ -171,13 +329,17 @@ def _capture(subject, row, pending):
 
 
 @command
-def finish_turn(account_id, expected_subject, conversation_id, revision, lease, reply, verification_key, memories):
+def finish_turn(account_id, expected_subject, conversation_id, revision, lease, reply, verification_key, memories,
+                cross_channel=None):
     subject = _identity(account_id, expected_subject)
     row = _conversation(subject)
     _check(row, conversation_id, revision)
     pending = row.get("pending")
     if pending is None or pending["lease"] != lease or pending["expiresAt"] <= queries.now():
         raise StateConflict("StuBuddy 请求已过期，请重新读取对话")
+    if (cross_channel
+            and continuation_context(account_id, "web", subject, before=pending["receivedAt"]) != cross_channel):
+        raise StateConflict("跨端对话来源已变化，请重新提问")
     if memories:
         from app.repositories.student_chat_memory import revalidate
         if not _capture_allowed(subject) or not revalidate(account_id, subject, memories):
@@ -189,7 +351,8 @@ def finish_turn(account_id, expected_subject, conversation_id, revision, lease, 
     row["turns"] = [*row["turns"][-(MAX_TURNS - 1):], {"message": pending["message"], "reply": public,
         "context": pending["context"], "verificationKey": verification_key,
         "memoryFingerprints": memories, "requestFingerprint": pending["fingerprint"],
-        "history": [item for item in pending["history"] if item["role"] == "user"][-2:]}]
+        "history": [item for item in pending["history"] if item["role"] == "user"][-2:],
+        "receivedAt": pending["receivedAt"], "crossChannelEnabled": pending.get("crossChannelEnabled", False)}]
     row["recentRequestIds"] = [*row.get("recentRequestIds", [])[-(MAX_EPISODES * MAX_EPISODE_TURNS - 1):],
                                pending["requestId"]]
     row["pending"] = None
@@ -240,12 +403,31 @@ def _invalidate_sources(subject, references):
 
 
 @command
-def reset_conversation(account_id, conversation_id, revision, action, capture_enabled=None):
+def reset_conversation(account_id, conversation_id, revision, action, capture_enabled=None, continuation_enabled=None):
     subject = _identity(account_id)
     row = _conversation(subject)
     _check(row, conversation_id, revision)
-    if action not in {"new", "clear", "capture"}:
+    if action not in {"new", "clear", "capture", "continuation"}:
         raise ValueError("无效的 StuBuddy 操作")
+    settings_key = _base(subject) + "settings"
+    if action == "continuation":
+        allowed, consent, binding = _continuation(subject)
+        if type(continuation_enabled) is not bool or continuation_enabled and not allowed:
+            raise StateConflict("请先绑定企业微信并启用个人化")
+        settings = current_state().get(settings_key, {})
+        if continuation_enabled and consent is None:
+            binding_id, _ = _wecom_binding(subject)
+            settings["continuation"] = {
+                "bindingId": binding_id, "bindingGeneration": binding["generation"],
+                "adapterId": binding.get("platformId") or os.environ["MOYIN_MEMORY_CHAT_PLATFORM_ID"].strip(),
+                "enabledAt": queries.now(),
+            }
+        if not continuation_enabled:
+            settings.pop("continuation", None)
+        current_state().put(settings_key, settings)
+        row.update(revision=row["revision"] + 1, pending=None)
+        current_state().put(_base(subject) + "conversation", row)
+        return subject
     if action == "capture":
         if type(capture_enabled) is not bool or capture_enabled and not _capture_allowed(subject):
             raise StateConflict("当前个人化设置不允许采集")
@@ -264,7 +446,7 @@ def reset_conversation(account_id, conversation_id, revision, action, capture_en
             if subject in receipt.get("subjects", []) and isinstance(result, dict) and result.get("conversationId") == conversation_id:
                 tx.delete(key)
     if action == "capture":
-        current_state().put(_base(subject) + "settings", {"captureEnabled": capture_enabled})
+        current_state().put(settings_key, {**current_state().get(settings_key, {}), "captureEnabled": capture_enabled})
         row.update(revision=row["revision"] + 1, pending=None, episodeId=None, sourceCapacityReached=False)
     else:
         row = _new()

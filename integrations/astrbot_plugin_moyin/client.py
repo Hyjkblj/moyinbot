@@ -365,6 +365,14 @@ class MoyinClient:
     async def companion_context(self, sender: SenderContext) -> dict[str, Any]:
         return await self._request("GET", "/api/bot/student/companion", sender)
 
+    async def stubuddy_context(
+        self, sender: SenderContext, binding_id: str, binding_generation: str,
+    ) -> list[dict[str, Any]]:
+        payload = await self._request("GET", "/api/bot/student/stubuddy-context", sender, params={
+            "adapter_id": self.adapter_id, "binding_id": binding_id, "binding_generation": binding_generation,
+        })
+        return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
     async def record_companion_turn(
         self, sender: SenderContext, *, source_ref: str, user_text: str,
         assistant_text: str, binding_id: str, bound_at: str,
