@@ -108,6 +108,30 @@ def test_wecom_ai_client_uses_legacy_v1_identity_headers():
     asyncio.run(scenario())
 
 
+def test_wecom_client_reads_stubuddy_context_for_bound_student():
+    async def scenario():
+        client = MoyinClient(WECOM_CONFIG)
+        await client.close()
+
+        def handle(request):
+            assert request.url.path == "/api/bot/student/stubuddy-context"
+            assert request.url.params["binding_id"] == "binding-1"
+            assert request.url.params["binding_generation"] == "generation-1"
+            return httpx.Response(200, json=[{"id": "event-1", "text": "网页中的问题"}])
+
+        client._client = httpx.AsyncClient(
+            base_url=WECOM_CONFIG["moyin_base_url"], transport=httpx.MockTransport(handle)
+        )
+        try:
+            assert await client.stubuddy_context(SENDER, "binding-1", "generation-1") == [
+                {"id": "event-1", "text": "网页中的问题"}
+            ]
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
 def test_network_error_is_safe_and_writes_are_not_retried():
     async def scenario():
         client = MoyinClient(CONFIG)

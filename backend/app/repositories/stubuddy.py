@@ -1,15 +1,13 @@
 """Student web conversations and Memory Session sources in the JSON owner."""
 from __future__ import annotations
 
-import os
-import re
 import secrets
 import uuid
 import logging
 from datetime import UTC, datetime, timedelta
 
-from app.core.extension_state import StateConflict, command, current_state, subject_key
-from app.repositories import memory_agent_queries as queries
+from app.core.extension_state import StateConflict, StateUnavailable, command, current_state, subject_key
+from app.repositories import cognitive_sequence, memory_agent_queries as queries
 from app.repositories.student_reflection import DIAGNOSTIC, SENSITIVE
 
 MAX_TURNS = 24
@@ -17,7 +15,7 @@ MAX_EPISODES = 64
 MAX_EPISODE_TURNS = 32
 IDLE_SECONDS = 1800
 LEASE_SECONDS = 120
-_COMMAND_OR_LINK = re.compile(r"^\s*(?:[/／]|moyin\b)|https?://|绑定码|配对码|\b(?:bind|pair)\s*code\b", re.I)
+_COMMAND_OR_LINK = cognitive_sequence.CHAT_COMMAND_OR_LINK
 logger = logging.getLogger(__name__)
 
 
@@ -57,68 +55,24 @@ def _continuation(subject):
     if not _capture_allowed(subject):
         return False, None, {}
     binding_id, binding = _wecom_binding(subject)
-    adapter_id = binding.get("platformId") or os.environ.get("MOYIN_MEMORY_CHAT_PLATFORM_ID", "").strip()
-    allowed = bool(binding_id and adapter_id and binding.get("generation"))
-    consent = current_state().get(_base(subject) + "settings", {}).get("continuation")
-    active = (allowed and isinstance(consent, dict)
-              and consent.get("bindingId") == binding_id
-              and consent.get("bindingGeneration") == binding["generation"]
-              and consent.get("adapterId") == adapter_id)
-    return allowed, consent if active else None, binding
-
-
-def _astrbot_events(subject, consent, binding):
-    _, user, generation = subject.split(":", 2)
-    owner = {"userId": user, "accountGeneration": generation}
-    adapter_id = consent["adapterId"]
-    chat = {"bindingId": consent["bindingId"], "bindingGeneration": consent["bindingGeneration"],
-            "platformId": adapter_id, "messageType": "FriendMessage",
-            "peerKey": queries.chat_peer(adapter_id, binding["externalUserId"])}
-    root = queries.chat_root()
-    directory = root / queries.chat_directory_key(owner, chat)
-    if root.is_symlink() or directory.is_symlink() or not directory.is_dir():
-        return []
-    events = []
-    recent = datetime.now(UTC).timestamp() - IDLE_SECONDS
-    files = []
-    for index, path in enumerate(directory.iterdir()):
-        if index >= 4096:
-            return []
-        if (re.fullmatch(r"[a-f0-9]{64}\.jsonl", path.name)
-                and not path.is_symlink() and path.is_file()):
-            stat = path.stat()
-            if stat.st_mtime >= recent:
-                files.append((stat.st_mtime_ns, path))
-    if len(files) > 8:
-        return []
-    for _, path in files:
-        meta, rows, partial = queries._read_records(path, max_bytes=256 * 1024)
-        if (partial or meta.get("recordType") != "session_meta" or meta.get("schemaVersion") != 1
-                or meta.get("sessionId") != path.stem or meta.get("sessionType") != "astrbot_chat"
-                or meta.get("subject") != owner or meta.get("purpose") != "student_assistant"
-                or meta.get("status") != "active" or not isinstance(meta.get("chat"), dict)
-                or any(meta["chat"].get(key) != value for key, value in chat.items())):
-            return []
-        for sequence, event in enumerate(rows, 1):
-            source = event.get("sourceRef")
-            if (event.get("recordType") != "session_event" or event.get("schemaVersion") != 1
-                    or event.get("sessionId") != path.stem or event.get("sessionType") != "astrbot_chat"
-                    or event.get("sessionSeq") != sequence or not queries._ref(event.get("eventId"))
-                    or not isinstance(event.get("payload"), dict) or not isinstance(source, dict)
-                    or source.get("system") != "astrbot"
-                    or any(source.get(key) != value for key, value in chat.items())):
-                return []
-        events.extend(rows)
-    return events
+    if not binding_id or not binding.get("generation"):
+        return False, None, {}
+    preference = current_state().get(_base(subject) + "settings", {}).get("continuation")
+    if preference is False:
+        return True, None, binding
+    if (isinstance(preference, dict) and preference.get("bindingId") == binding_id
+            and preference.get("bindingGeneration") == binding["generation"]):
+        return True, preference, binding
+    return True, {"bindingId": binding_id, "bindingGeneration": binding["generation"],
+                  "enabledAt": binding["boundAt"]}, binding
 
 
 @command(read_only=True)
 def continuation_context(account_id, direction, expected_subject=None, expected_binding_id=None,
-                         before=None, expected_binding_generation=None, adapter_id=None):
+                         before=None, expected_binding_generation=None):
     subject = _identity(account_id, expected_subject)
     _, consent, binding = _continuation(subject)
     if not consent:
-        logger.warning("StuBuddy cross-channel context unavailable because consent is inactive")
         return []
     tx = current_state()
     row = tx.get(_base(subject) + "conversation")
@@ -134,10 +88,11 @@ def continuation_context(account_id, direction, expected_subject=None, expected_
                 bounds.append(queries._time(value))
         floor = max(bounds)
         if direction == "web":
-            events = _astrbot_events(subject, consent, binding)
+            return cognitive_sequence.recent_wecom_student_messages(
+                subject, binding, since=floor.isoformat(), before=ceiling.isoformat(), limit=4,
+            )
         elif (direction == "wecom" and expected_binding_id == consent["bindingId"]
-                and expected_binding_generation == consent["bindingGeneration"]
-                and adapter_id == consent["adapterId"]):
+                and expected_binding_generation == consent["bindingGeneration"]):
             eligible = {}
             for turn in row.get("turns", []):
                 if not turn.get("crossChannelEnabled"):
@@ -154,42 +109,17 @@ def continuation_context(account_id, direction, expected_subject=None, expected_
                     for _, event_id, message in sorted(eligible.values())[-4:]]
         else:
             return []
-        withdrawn = {
-            event["payload"].get("targetEventId")
-            for event in events
-            if event["eventType"] in {"chat.message_retracted", "chat.message_deleted", "chat.message_edited"}
-        }
-        eligible = {}
-        for event in events:
-            if (event["eventType"] != "chat.user_message" or event["actor"] != "student"
-                    or event["eventId"] in withdrawn or not event["quality"]["sourceConfirmed"]
-                    or event["quality"]["time"] != "source"
-                    or "student_assistant" not in event.get("allowedUses", [])):
-                continue
-            at = queries._time(event["occurredAt"])
-            if not floor < at < ceiling:
-                continue
-            message = event["payload"].get("text")
-            if (not isinstance(message, str) or not message.strip()
-                    or _COMMAND_OR_LINK.search(message) or SENSITIVE.search(message) or DIAGNOSTIC.search(message)):
-                continue
-            event_id = event["eventId"]
-            original_id = event["sourceRef"].get("messageId", event_id)
-            if isinstance(original_id, str):
-                eligible[original_id] = (at, event_id, message.strip()[:500])
-        return [{"id": event_id, "text": message} for _, event_id, message in sorted(eligible.values())[-4:]]
-    except (OSError, ValueError, KeyError, TypeError, queries.MemoryAccessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, StateUnavailable, queries.MemoryAccessError) as error:
         logger.warning("StuBuddy cross-channel context read skipped (%s)", type(error).__name__)
         return []
 
 
 @command(read_only=True)
-def continuation_status(account_id, expected_binding_id=None, expected_binding_generation=None, adapter_id=None):
+def continuation_status(account_id, expected_binding_id=None, expected_binding_generation=None):
     subject = _identity(account_id)
     _, consent, _ = _continuation(subject)
     return bool(consent and consent.get("bindingId") == expected_binding_id
-                and consent.get("bindingGeneration") == expected_binding_generation
-                and consent.get("adapterId") == adapter_id)
+                and consent.get("bindingGeneration") == expected_binding_generation)
 
 
 def _new():
@@ -419,11 +349,10 @@ def reset_conversation(account_id, conversation_id, revision, action, capture_en
             binding_id, _ = _wecom_binding(subject)
             settings["continuation"] = {
                 "bindingId": binding_id, "bindingGeneration": binding["generation"],
-                "adapterId": binding.get("platformId") or os.environ["MOYIN_MEMORY_CHAT_PLATFORM_ID"].strip(),
                 "enabledAt": queries.now(),
             }
         if not continuation_enabled:
-            settings.pop("continuation", None)
+            settings["continuation"] = False
         current_state().put(settings_key, settings)
         row.update(revision=row["revision"] + 1, pending=None)
         current_state().put(_base(subject) + "conversation", row)

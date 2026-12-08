@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import os
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 from uuid import UUID
@@ -472,7 +471,7 @@ def bot_me(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> di
         try:
             result["stubuddyContinuationEnabled"] = stubuddy.continuation_status(
                 _student_id(identity), str(identity["bindingId"]), str(identity["bindingGeneration"]),
-                os.environ.get("MOYIN_MEMORY_CHAT_PLATFORM_ID", "").strip(), _authorization=identity,
+                _authorization=identity,
             )
         except (StateConflict, StateUnavailable):
             pass
@@ -482,7 +481,6 @@ def bot_me(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> di
 @router.get("/student/stubuddy-context")
 def bot_student_stubuddy_context(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
-    adapter_id: str = Query(min_length=1, max_length=256),
     binding_id: str = Query(min_length=1, max_length=100),
     binding_generation: str = Query(min_length=1, max_length=100),
 ) -> list[dict[str, str]]:
@@ -494,7 +492,7 @@ def bot_student_stubuddy_context(
     try:
         return stubuddy.continuation_context(
             account_id, "wecom", expected_binding_id=binding_id,
-            expected_binding_generation=binding_generation, adapter_id=adapter_id,
+            expected_binding_generation=binding_generation,
             _authorization=identity,
         )
     except StateUnavailable:

@@ -97,19 +97,26 @@ export function AssistantChat({ session, audience, active, question, onAction, g
   }, [question]);
   useEffect(() => { if (active) bottomRef.current?.scrollIntoView({ block: "nearest" }); }, [active, turns.length]);
 
-  const applyConversationControl = async (action: "new" | "clear" | "capture", captureEnabled?: boolean) => {
+  const applyConversationControl = async (
+    action: "new" | "clear" | "capture" | "continuation",
+    captureEnabled?: boolean,
+    continuationEnabled?: boolean,
+  ) => {
     if (!stuBuddy || loading || controller.current || control.current) return;
     const abort = new AbortController();
     control.current = abort;
     setControlling(true);
     setError("");
     try {
-      const next = await controlStuBuddyConversation({ conversationId: stuBuddy.conversationId, revision: stuBuddy.revision, action, captureEnabled }, abort.signal);
+      const next = await controlStuBuddyConversation({
+        conversationId: stuBuddy.conversationId, revision: stuBuddy.revision, action,
+        captureEnabled, continuationEnabled,
+      }, abort.signal);
       if (abort.signal.aborted) return;
       setStuBuddy(next);
       setTurns(next.turns);
       retry.current = undefined;
-      if (action !== "capture") { setMessage(""); setFieldIds(undefined); }
+      if (action === "new" || action === "clear") { setMessage(""); setFieldIds(undefined); }
     } catch (reason) {
       if (abort.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "StuBuddy 操作失败");
@@ -190,6 +197,9 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       <div className="assistant-chat-context-actions">
         {isStuBuddy && stuBuddy && <button type="button" aria-pressed={stuBuddy.captureEnabled} onClick={() => void applyConversationControl("capture", !stuBuddy.captureEnabled)} disabled={busy || !stuBuddy.captureAllowed}>
           记忆采集{stuBuddy.captureEnabled ? "开启" : "关闭"}
+        </button>}
+        {isStuBuddy && stuBuddy?.continuationAllowed && <button type="button" aria-pressed={stuBuddy.continuationEnabled} onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy.continuationEnabled)} disabled={busy}>
+          跨端续聊{stuBuddy.continuationEnabled ? "开启" : "关闭"}
         </button>}
         {isStuBuddy && <button type="button" onClick={() => void applyConversationControl("new")} disabled={studentUnavailable}>新对话</button>}
         <button type="button" onClick={clear} disabled={isStuBuddy ? studentUnavailable : !turns.length && !sending && !message}><AssistantIcon name="clear" size={14} />清空对话</button>

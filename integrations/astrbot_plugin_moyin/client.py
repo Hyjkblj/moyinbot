@@ -369,7 +369,7 @@ class MoyinClient:
         self, sender: SenderContext, binding_id: str, binding_generation: str,
     ) -> list[dict[str, Any]]:
         payload = await self._request("GET", "/api/bot/student/stubuddy-context", sender, params={
-            "adapter_id": self.adapter_id, "binding_id": binding_id, "binding_generation": binding_generation,
+            "binding_id": binding_id, "binding_generation": binding_generation,
         })
         return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
 

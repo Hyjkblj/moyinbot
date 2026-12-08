@@ -92,11 +92,14 @@ class AssistRequest(StrictModel):
 class StuBuddyControl(StrictModel):
     conversationId: Identifier
     revision: int = Field(ge=1)
-    action: Literal["new", "clear", "capture"]
+    action: Literal["new", "clear", "capture", "continuation"]
     captureEnabled: bool | None = None
+    continuationEnabled: bool | None = None
 
     @model_validator(mode="after")
     def valid_capture(self):
         if (self.action == "capture") != (self.captureEnabled is not None):
             raise ValueError("请明确记忆采集开关")
+        if (self.action == "continuation") != (self.continuationEnabled is not None):
+            raise ValueError("请明确跨端续聊开关")
         return self

@@ -70,6 +70,8 @@ export type StuBuddyConversation = {
   captureEnabled: boolean;
   captureAllowed: boolean;
   sourceCapacityReached: boolean;
+  continuationAllowed: boolean;
+  continuationEnabled: boolean;
   turns: ChatTurn[];
 };
 

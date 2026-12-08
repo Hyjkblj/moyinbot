@@ -43,8 +43,9 @@ export function getStuBuddyConversation(signal?: AbortSignal) {
 export function controlStuBuddyConversation(payload: {
   conversationId: string;
   revision: number;
-  action: "new" | "clear" | "capture";
+  action: "new" | "clear" | "capture" | "continuation";
   captureEnabled?: boolean;
+  continuationEnabled?: boolean;
 }, signal?: AbortSignal) {
   return assistantRequest<StuBuddyConversation>("/api/ai/assist/conversation/control", {
     method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),

@@ -147,6 +147,46 @@ def test_psychology_context_only_decorates_bound_private_student(plugin):
     assert not request.extra_user_content_parts
 
 
+def test_stubuddy_context_is_temporary_and_bound_to_the_wecom_private_chat(plugin):
+    plugin.client.platform = "wecom_ai_bot"
+    plugin.config = {}
+    plugin.client.me = AsyncMock(return_value={
+        "role": "student", "accountId": 1, "bindingId": "binding-a", "bindingGeneration": "generation-a",
+        "stubuddyContinuationEnabled": True,
+    })
+    plugin.client.stubuddy_context = AsyncMock(return_value=[
+        {"id": "event-a", "text": "网页里的实验报告问题"},
+    ])
+    plugin.client.memories = AsyncMock(return_value=[])
+    plugin.client.affect_state = AsyncMock(return_value={"mode": "steady"})
+    plugin.client.companion_context = AsyncMock(return_value={
+        "bindingId": "binding-a", "profile": {"enabled": False}, "memories": [],
+    })
+    request = SimpleNamespace(extra_user_content_parts=[])
+    event = FakeEvent("接着说", platform="wecom_ai_bot", platform_id="test-adapter")
+
+    asyncio.run(plugin.decorate_moyin_context(event, request))
+
+    from integrations.astrbot_plugin_moyin.client import SenderContext
+    plugin.client.stubuddy_context.assert_awaited_once_with(
+        SenderContext("student-user", "test-channel"), "binding-a", "generation-a",
+    )
+    context_part = request.extra_user_content_parts[0]
+    assert "网页里的实验报告问题" in context_part.text
+    assert context_part._no_save is True
+    assert event._moyin_stubuddy_context is context_part
+
+    group_request = SimpleNamespace(extra_user_content_parts=[])
+    group_event = FakeEvent("接着说", private=False, platform="wecom_ai_bot", platform_id="test-adapter")
+    asyncio.run(plugin.decorate_moyin_context(group_event, group_request))
+    plugin.client.stubuddy_context.assert_awaited_once()
+    assert not group_request.extra_user_content_parts
+
+    command_request = SimpleNamespace(extra_user_content_parts=[])
+    asyncio.run(plugin.decorate_moyin_context(FakeEvent("/moyin flows", platform="wecom_ai_bot"), command_request))
+    assert len(plugin.client.stubuddy_context.await_args_list) == 1
+
+
 def test_file_metadata_is_added_to_bound_llm_context(plugin, tmp_path):
     from astrbot.core.message.components import File
     from test_nl_entry_pipeline import _event

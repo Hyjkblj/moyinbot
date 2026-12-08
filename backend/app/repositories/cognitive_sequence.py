@@ -14,10 +14,13 @@ from pathlib import Path
 from app.core.extension_state import (
     StateConflict, StateUnavailable, _atomic_file, _sync_directory, command, current_state, subject_key,
 )
-from app.domain.sequence_contract import digest, encode, normalize, now
+from app.domain.sequence_contract import digest, encode, normalize, now, timestamp
 
 MAX_BATCH = 1024 * 1024
 MAX_REASSEMBLED = 64 * 1024 * 1024
+CHAT_COMMAND_OR_LINK = re.compile(
+    r"^\s*(?:[/／]|moyin\b)|https?://|绑定码|配对码|\b(?:bind|pair)\s*code\b", re.I,
+)
 
 
 def prefix(subject):
@@ -273,6 +276,85 @@ def _event(subject, entry):
     if digest(content) != entry["contentHash"]:
         raise StateUnavailable("事件索引校验失败")
     return event
+
+
+def recent_wecom_student_messages(subject, binding, *, since, before, limit=4):
+    """Read a small, consent-bounded slice from the existing chat event index."""
+    from app.repositories.student_reflection import DIAGNOSTIC, SENSITIVE
+
+    def has_attachment(value):
+        if isinstance(value, dict):
+            kind = str(value.get("type", "")).casefold()
+            if kind in {"file", "image", "record", "audio", "video"}:
+                return True
+            return any(has_attachment(value.get(key)) for key in ("message", "components"))
+        if isinstance(value, list):
+            return any(has_attachment(item) for item in value)
+        return False
+
+    tx = current_state()
+    base = prefix(subject)
+    lower = timestamp(since)
+    ceiling = timestamp(before)
+    time_prefix = base + "time/"
+    entries = tx.scan(time_prefix, after=time_prefix + ceiling + "/\uffff", limit=1024, reverse=True)
+    receipts = {}
+    for _, index in entries:
+        occurred_at = index.get("occurredAt")
+        if not isinstance(occurred_at, str) or occurred_at < lower or occurred_at > ceiling:
+            continue
+        event_id = index.get("eventId")
+        if not isinstance(event_id, str):
+            continue
+        stored = tx.get(base + "events/" + hashlib.sha256(event_id.encode()).hexdigest())
+        if not isinstance(stored, dict):
+            continue
+        event = _event(subject, stored)
+        event_type = event.get("eventType")
+        actor = event.get("actor", {})
+        source = event.get("source", {})
+        source_metadata = event.get("sourceMetadata", {})
+        if (event_type not in {"chat.received", "chat.preprocessed"}
+                or actor.get("role") != "student" or source.get("system") != "astrbot"
+                or source_metadata.get("platform") != "wecom_ai_bot"
+                or source_metadata.get("channelId") != binding.get("channelId")):
+            continue
+        context = event.get("context", {})
+        receipt_id = context.get("receiptId")
+        message_id = context.get("messageId")
+        payload = event.get("payload", {})
+        if not isinstance(receipt_id, str) or not receipt_id:
+            receipt_id = message_id if isinstance(message_id, str) and message_id else event_id
+        receipt = receipts.setdefault(receipt_id, {"messageId": message_id})
+        received_at = context.get("receivedAt")
+        if isinstance(received_at, str):
+            receipt["receivedAt"] = timestamp(received_at)
+        if event_type == "chat.received":
+            original = payload.get("original", {})
+            receipt["receivedAt"] = occurred_at
+            receipt["hasAttachment"] = receipt.get("hasAttachment", False) or (
+                has_attachment(original.get("message")) if isinstance(original, dict) else False
+            )
+            receipt["receivedText"] = original.get("message_str") if isinstance(original, dict) else None
+        elif isinstance(payload.get("message_str"), str):
+            receipt["hasAttachment"] = receipt.get("hasAttachment", False) or has_attachment(payload.get("message"))
+            receipt["preprocessedText"] = payload["message_str"]
+
+    eligible = {}
+    for receipt_id, receipt in receipts.items():
+        received_at = receipt.get("receivedAt")
+        message = receipt.get("preprocessedText") or receipt.get("receivedText")
+        if (receipt.get("hasAttachment") or not isinstance(received_at, str) or not lower <= received_at <= ceiling
+                or not isinstance(message, str) or not message.strip()
+                or re.search(r"\[(?:文件|图片|音频|视频)(?:[:：]|接收失败)", message)
+                or CHAT_COMMAND_OR_LINK.search(message) or SENSITIVE.search(message)
+                or DIAGNOSTIC.search(message)):
+            continue
+        message_id = receipt.get("messageId")
+        key = message_id if isinstance(message_id, str) and message_id else receipt_id
+        eligible[key] = (received_at, key, message.strip()[:500])
+    return [{"id": event_id, "text": message}
+            for _, event_id, message in sorted(eligible.values())[-max(1, min(int(limit), 4)):]]
 
 
 TASK_LABELS = {"task.flow.snapshot": "流程状态更新", "task.node.snapshot": "节点状态更新",

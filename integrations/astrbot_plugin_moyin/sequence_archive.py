@@ -365,6 +365,7 @@ class ChatSequenceObserver:
             return False
         context = {
             "receiptId": event._moyin_archive_receipt_id,
+            "receivedAt": receipt_at,
             "messageId": str(getattr(getattr(event, "message_obj", None), "message_id", "") or ""),
             "umo": str(getattr(event, "unified_msg_origin", "") or ""),
             "adapterId": event.get_platform_id(),
