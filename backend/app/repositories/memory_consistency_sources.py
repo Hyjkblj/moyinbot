@@ -1,8 +1,9 @@
-"""Read a student's OA-backed Memory values inside the JSONL owner."""
+"""Build authorized student variable collections inside the JSONL owner."""
 
 import json
+from typing import Literal, TypedDict
 
-from app.core.extension_state import current_state
+from app.core.extension_state import current_state, subject_key
 from app.domain.form_fields import normalize_form_fields
 from app.domain.sequence_contract import digest
 from app.repositories import memory_agent_queries as queries
@@ -14,6 +15,19 @@ MAX_CANDIDATES = 48
 MAX_SESSIONS = 48
 MAX_SESSION_BYTES = 32 * 1024 * 1024
 _EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered", "flow.document_fragment"}
+_VALUE_TYPES = {str: "text", int: "number", float: "number", bool: "boolean", list: "text[]"}
+VariablePurpose = Literal["audit", "form_prefill"]
+
+
+class GlobalVariableCollection(TypedDict):
+    collectionType: Literal["student_global_variables"]
+    schemaVersion: Literal[1]
+    purpose: VariablePurpose
+    items: list[dict]
+    coverage: Literal["complete", "partial"]
+    snapshotFingerprint: str
+    complete: bool
+    fingerprint: str
 
 
 def _approved_source(connection, target, source):
@@ -153,7 +167,19 @@ def _document_source(content, evidence, source):
             "documentSource": "；".join(dict.fromkeys(source_description(event) for event in fragments))}
 
 
-def _read_oa_memories(connection, subject, target, *, for_prefill):
+def read_global_variable_collection(
+    connection, subject, target, *, purpose: VariablePurpose,
+) -> GlobalVariableCollection:
+    """Read one snapshot for a server-authorized OA target and purpose."""
+    if purpose not in {"audit", "form_prefill"}:
+        raise ValueError("Unsupported global variable collection purpose")
+    try:
+        current_subject = subject_key("student", target["student_account_id"], connection)
+    except ValueError as exc:
+        raise queries.MemoryAccessError("forbidden") from exc
+    if subject != current_subject:
+        raise queries.MemoryAccessError("forbidden")
+    for_prefill = purpose == "form_prefill"
     records = current_state().scan(f"subjects/{subject}/memories/")
     complete = True
     checked_at = queries._time(queries.now())
@@ -272,9 +298,10 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
                 item = _form_source(connection, content, next(iter(evidence.values())), authorized_sources[0],
                                     ledgers[(session, watermarks[session])][1], submissions)
             if item is not None:
-                item.update(memoryRef=key.rsplit("/", 1)[-1], revision=record.get("version", 1),
-                            status=record["status"], sourceRefs=sessions, sourceVersions=versions,
-                            validFrom=record.get("validFrom"), validUntil=record.get("validUntil"))
+                if isinstance(content.get("qualifiers"), dict) and content["qualifiers"]:
+                    item["qualifiers"] = content["qualifiers"]
+                if isinstance(content.get("aliases"), list):
+                    item["aliases"] = [alias for alias in content["aliases"] if isinstance(alias, str)]
         else:
             item = _project(content, authorized_sources[0][0])
         if item is None:
@@ -282,12 +309,18 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
         if len(eligible) == MAX_CANDIDATES:
             complete = False
             break
-        item.update({field: record[field] for field in ("validFrom", "validUntil") if record.get(field)})
-        item["ref"] = f"m{len(eligible) + 1}"
+        item.update(
+            ref=f"m{len(eligible) + 1}", memoryRef=key.rsplit("/", 1)[-1],
+            revision=record.get("version", 1), status=record["status"],
+            memoryType=record.get("memoryType"), memoryKind=content["category"],
+            valueType=_VALUE_TYPES[type(item["value"])],
+            validFrom=record.get("validFrom"), validUntil=record.get("validUntil"),
+            sourceRefs=sessions, sourceVersions=versions, evidenceRefs=refs,
+        )
         eligible.append(item)
         if not for_prefill:
             if content["category"] == "entity":
-                entity_refs[key.rsplit("/", 1)[-1]] = item["ref"]
+                entity_refs[item["memoryRef"]] = item["ref"]
             elif isinstance(content.get("subjectMemoryRef"), str):
                 fact_subjects.append((item, content["subjectMemoryRef"]))
         provenance.append([key, record.get("version"), record["status"], content, hashes, versions])
@@ -295,13 +328,18 @@ def _read_oa_memories(connection, subject, target, *, for_prefill):
     for item, subject_memory_ref in fact_subjects:
         if subject_memory_ref in entity_refs:
             item["subjectRef"] = entity_refs[subject_memory_ref]
-    return {"items": eligible, "complete": complete, "fingerprint": digest([eligible, provenance, complete])}
+    fingerprint = digest([subject, purpose, eligible, provenance, complete])
+    return {
+        "collectionType": "student_global_variables", "schemaVersion": 1, "purpose": purpose,
+        "items": eligible, "coverage": "complete" if complete else "partial",
+        "snapshotFingerprint": fingerprint, "complete": complete, "fingerprint": fingerprint,
+    }
 
 
 def audit_memories(connection, audit):
     """Resolve Memory content from the owner. Use SQL only to authorize its cited events."""
-    return _read_oa_memories(connection, audit["subject"], audit["row"], for_prefill=False)
+    return read_global_variable_collection(connection, audit["subject"], audit["row"], purpose="audit")
 
 
 def form_prefill_memories(connection, subject, target):
-    return _read_oa_memories(connection, subject, target, for_prefill=True)
+    return read_global_variable_collection(connection, subject, target, purpose="form_prefill")

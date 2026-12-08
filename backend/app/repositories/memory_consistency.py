@@ -23,6 +23,10 @@ from app.services.security import utc_now_iso
 
 MAX_FIELDS = 100
 MAX_REQUEST_BYTES = 65_536
+_AUDIT_CANDIDATE_FIELDS = (
+    "ref", "label", "value", "fieldLabel", "entityType", "subjectRef", "aliases",
+    "context", "qualifiers", "validFrom", "validUntil",
+)
 
 
 def enqueue(connection, *, submission_id, node_instance_id, flow_id, node_key, now, policy):
@@ -182,10 +186,11 @@ def project(data):
         "ruleText": policy["ruleText"], "variables": policy["variables"], "context": node["title"],
         "fields": [{"ref": ref, "label": field["label"], "value": field["value"]}
                    for ref, field in fields.items()],
-        "memories": memory["items"],
+        "memories": [{key: item[key] for key in _AUDIT_CANDIDATE_FIELDS if key in item and item[key] is not None}
+                     for item in memory["items"]],
     }
     complete = (
-        values is not None and len(values) <= MAX_FIELDS and memory["complete"]
+        values is not None and len(values) <= MAX_FIELDS and memory["coverage"] == "complete"
         and len(encode(task)) <= MAX_REQUEST_BYTES
     )
     return task, fields, complete
@@ -247,7 +252,7 @@ def complete(connection, job_id, attempt, target_fingerprint, memory_fingerprint
         return None
     row = data["row"]
     if (data["fingerprint"] != target_fingerprint
-            or audit_memories(connection, data)["fingerprint"] != memory_fingerprint):
+            or audit_memories(connection, data)["snapshotFingerprint"] != memory_fingerprint):
         attempts = row["attempt_count"] - data["state"].get("retryFromAttempt", 0)
         if attempts >= row["max_retries"] + 1:
             connection.execute(

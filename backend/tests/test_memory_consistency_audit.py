@@ -23,6 +23,7 @@ from app.repositories.flow_templates import record_template_download, remove_tem
 from app.repositories.manual_reviews import get_manual_review
 from app.repositories.memory_agent_queries import digest
 from app.repositories.memory_consistency import evaluate
+from app.repositories.memory_consistency_sources import MAX_CANDIDATES
 from app.repositories.flow_runtime_state import advance_downstream
 from app.repositories.student_companion import set_memory_status, update_memory
 from app.repositories.workflows import create_flow, get_flow, save_draft
@@ -398,6 +399,55 @@ def test_private_memory_does_not_reduce_oa_audit_coverage(audit_flows):
     data = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
     assert data["memory"]["complete"]
     assert [item["value"] for item in data["memory"]["items"]] == [audit_flows.values[1]]
+
+
+def test_audit_reads_one_versioned_student_memory_collection(audit_flows):
+    submit_node("target-1", 1, {"本次课题": "海岬科技研发项目"}, "submit")
+    job = _claim(1)
+    data = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+    collection = data["memory"]
+
+    assert collection["collectionType"] == "student_global_variables"
+    assert collection["schemaVersion"] == 1
+    assert collection["purpose"] == "audit"
+    assert collection["coverage"] == "complete"
+    assert collection["complete"] is True
+    assert collection["snapshotFingerprint"] == collection["fingerprint"]
+    assert len(collection["snapshotFingerprint"]) == 64
+
+    item = collection["items"][0]
+    assert item["ref"] == "m1"
+    assert item["memoryRef"] == "typed-memory"
+    assert item["revision"] == 1
+    assert item["memoryType"] == "fact"
+    assert item["memoryKind"] == "fact"
+    assert item["valueType"] == "text"
+    assert item["sourceRefs"]
+    assert item["evidenceRefs"]
+    assert item["sourceVersions"]
+
+    task, _, complete = memory_consistency.project(data)
+    task_json = json.dumps(task)
+    assert complete
+    assert "typed-memory" not in task_json
+    assert item["sourceRefs"][0] not in task_json
+    assert item["evidenceRefs"][0] not in task_json
+
+
+def test_audit_marks_incomplete_variable_collection_when_candidate_limit_is_exceeded(audit_flows):
+    subject = extension_state.subject_key("student", 1)
+    prefix = f"subjects/{subject}/memories/"
+    record = audit_flows.owner.offline()[prefix + "typed-memory"]
+    audit_flows.owner.offline({prefix + f"copy-{index}": record for index in range(MAX_CANDIDATES)})
+    audit_flows.owner.start()
+    submit_node("target-1", 1, {"本次课题": audit_flows.values[1]}, "submit")
+    job = _claim(1)
+    data = memory_consistency.read_audit_input(job.id, job.context["claimAttempt"])
+
+    assert len(data["memory"]["items"]) == MAX_CANDIDATES
+    assert data["memory"]["coverage"] == "partial"
+    assert data["memory"]["complete"] is False
+    assert memory_consistency.project(data)[2] is False
 
 
 def test_ordinary_memory_edits_do_not_reuse_oa_approval(audit_flows):
