@@ -38,7 +38,11 @@ def _capture_allowed(subject):
 
 
 def _capture_enabled(subject):
-    return _capture_allowed(subject) and current_state().get(_base(subject) + "settings", {}).get("captureEnabled", True)
+    # Capture is always on for a personalised subject. The per-student
+    # "captureEnabled" switch has no UI any more, so a stored False would be
+    # an unreachable state that silently stops memory capture forever.
+    # The personalisation gate (_capture_allowed) still governs.
+    return _capture_allowed(subject)
 
 
 def _wecom_binding(subject):

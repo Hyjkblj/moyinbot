@@ -195,10 +195,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       <div><strong>{isStuBuddy ? "StuBuddy" : session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
       <div className="assistant-chat-context-actions">
-        {isStuBuddy && stuBuddy && <button type="button" aria-pressed={stuBuddy.captureEnabled} onClick={() => void applyConversationControl("capture", !stuBuddy.captureEnabled)} disabled={busy || !stuBuddy.captureAllowed}>
-          记忆采集{stuBuddy.captureEnabled ? "开启" : "关闭"}
-        </button>}
-        {isStuBuddy && stuBuddy?.continuationAllowed && <button type="button" aria-pressed={stuBuddy.continuationEnabled} onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy.continuationEnabled)} disabled={busy}>
+{isStuBuddy && stuBuddy?.continuationAllowed && <button type="button" aria-pressed={stuBuddy.continuationEnabled} onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy.continuationEnabled)} disabled={busy}>
           跨端续聊{stuBuddy.continuationEnabled ? "开启" : "关闭"}
         </button>}
         {isStuBuddy && <button type="button" onClick={() => void applyConversationControl("new")} disabled={studentUnavailable}>新对话</button>}
@@ -209,7 +206,6 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       {!turns.length && !loading && <div className="assistant-chat-welcome">
         <span className="assistant-empty-mark"><AssistantIcon name="assistant" size={30} /></span>
         <h3>{audience === "student" ? "今天有什么需要帮忙？" : "今天需要处理什么？"}</h3>
-        {audience === "student" && <p className="assistant-muted">{stuBuddy?.captureEnabled === false ? "记忆采集已关闭，本次对话不会进入记忆整理。" : "涉及个人记忆的问题会按当前授权范围处理。"}</p>}
         <div className="assistant-question-shortcuts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={sending || studentUnavailable} onClick={() => { setMessage(prompt); setFieldIds(undefined); setError(""); inputRef.current?.focus(); }}><AssistantIcon name="chat" size={15} /><span>{prompt}</span></button>)}</div>
       </div>}
       {!loading && turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>
