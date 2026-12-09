@@ -80,7 +80,10 @@
 .workspace-sidebar-layout[data-sidebar-resizing="true"] .workspace-sidebar-resize::after { background: #3973c9; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-resize { display: none; }
 
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] > .workspace-sidebar { align-items: center; padding-inline: 10px; }
+/* Inline padding matches the expanded rail (16px) so the mark's left edge is
+   the same distance from the rail in both states. Centring the items instead
+   would make the offset depend on the rail width. */
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] > .workspace-sidebar { align-items: center; padding-inline: 16px; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header { grid-template-columns: 1fr; justify-items: center; width: 100%; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand { justify-content: center; }
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-label,
@@ -211,19 +214,24 @@
    No stacking, no z-index, nothing for the media queries to fight. */
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header {
   grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
+  justify-items: start;
 }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand {
   display: none;
 }
 
+/* The rail keeps the same 16px inline padding in both states, so the mark
+   needs the same 8px lead to land on the expanded baseline. Centring is
+   deliberately not used here: it would drift with the rail width and defeat
+   the alignment. */
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
   display: inline-flex;
   width: 44px;
   min-width: 44px;
   height: 44px;
   min-height: 44px;
+  margin-left: 8px;
   padding: 0;
   border-radius: var(--ui-radius-control);
 }
