@@ -164,8 +164,7 @@ export function useWorkspaceSidebar() {
   return context;
 }
 
-export function WorkspaceSidebar({ brandMark, brandLabel, ariaLabel, children, className = "" }: {
-  brandMark: string;
+export function WorkspaceSidebar({ brandLabel, ariaLabel, children, className = "" }: {
   brandLabel: string;
   ariaLabel: string;
   children: ReactNode;
@@ -191,7 +190,7 @@ export function WorkspaceSidebar({ brandMark, brandLabel, ariaLabel, children, c
       }}>
       <div className="workspace-sidebar-header">
         <div className="drive-logo workspace-sidebar-brand">
-          <span className="logo-mark">{brandMark}</span>
+          <img className="logo-mark" src="/moyin-logo-mark.png" alt="" />
           <strong className="workspace-sidebar-label">{brandLabel}</strong>
         </div>
         <WorkspaceSidebarCollapseButton />
@@ -277,7 +276,7 @@ export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemp
   disabled?: boolean;
 }) {
   const { isMobile, closeMobile } = useWorkspaceSidebar();
-  return <WorkspaceSidebar brandMark="T" brandLabel="材料收集" ariaLabel="教师主导航">
+  return <WorkspaceSidebar brandLabel="材料收集" ariaLabel="教师主导航">
     <div className="workspace-sidebar-actions">
       <button className="drive-primary" disabled={disabled} onClick={() => { if (isMobile) closeMobile(false); onCreateFlow(); }} type="button" title="新建流程" aria-label="新建流程">
         <SidebarActionIcon kind="plus" /><span className="workspace-sidebar-label">新建</span>

@@ -1,4 +1,5 @@
 import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
+import { WorkflowIcon } from "./WorkflowIcon";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -186,8 +187,9 @@ export function OssMaterialLibraryView({
         <header className="drive-topbar">
           <WorkspaceSidebarTrigger />
           <label className="drive-search">
-            <span>⌕</span>
+            <WorkflowIcon name="search" />
             <input
+              aria-label="搜索当前目录"
               disabled={!library}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="搜索当前目录"

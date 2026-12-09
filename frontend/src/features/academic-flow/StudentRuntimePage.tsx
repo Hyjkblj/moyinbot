@@ -1255,7 +1255,11 @@ function RuntimeNodeDialog({
             </label>
           </> : <small className="runtime-material-note" role="status">
             {excelState?.status === "empty" ? "暂无可自动填写的内容，可下载原始模板手工填写。"
-              : excelState?.status === "failed" ? "副本生成失败，可下载原始模板手工填写。"
+              : excelState?.status === "failed" ? <>
+                副本生成失败，可下载原始模板手工填写。
+                <button className="runtime-material-retry" type="button" disabled={excelAction || busy}
+                  onClick={() => void updateExcel(() => workflowApi.retryExcelMemory(runtime.id))}>重新生成</button>
+              </>
                 : excelState ? "正在准备记忆填写副本。你可以先下载原始模板并上传最终稿。"
                   : "正在获取副本状态。"}
           </small>}

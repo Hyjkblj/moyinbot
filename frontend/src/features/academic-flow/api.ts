@@ -637,6 +637,11 @@ export const workflowApi = {
   excelMemoryState(nodeId: string) {
     return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory`);
   },
+  retryExcelMemory(nodeId: string) {
+    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/retry`, {
+      method: "POST",
+    });
+  },
   acknowledgeExcelDownload(nodeId: string, kind: "original" | "copy", token: string) {
     return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/receipt`, {
       method: "POST", body: JSON.stringify({ token }),

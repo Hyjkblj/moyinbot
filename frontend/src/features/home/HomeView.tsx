@@ -334,7 +334,7 @@ export function AcademicFlowView({
       <section className="drive-main">
         <header className="drive-topbar">
           <WorkspaceSidebarTrigger />
-          <label className="drive-search"><span>⌕</span><input disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
+          <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索教务流程" disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
           <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
         </header>
         {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="教务流程">
