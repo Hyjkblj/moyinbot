@@ -195,9 +195,6 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       <div><strong>{isStuBuddy ? "StuBuddy" : session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>
       <div className="assistant-chat-context-actions">
-{isStuBuddy && stuBuddy?.continuationAllowed && <button type="button" aria-pressed={stuBuddy.continuationEnabled} onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy.continuationEnabled)} disabled={busy}>
-          跨端续聊{stuBuddy.continuationEnabled ? "开启" : "关闭"}
-        </button>}
         {isStuBuddy && <button type="button" onClick={() => void applyConversationControl("new")} disabled={studentUnavailable}>新对话</button>}
         <button type="button" onClick={clear} disabled={isStuBuddy ? studentUnavailable : !turns.length && !sending && !message}><AssistantIcon name="clear" size={14} />清空对话</button>
       </div>
