@@ -80,7 +80,7 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
 
   return (
     <WorkspaceSidebarProvider scope="student" className="student-account-page student-workspace">
-      <WorkspaceSidebar brandMark="OA" brandLabel="墨印学生中心" ariaLabel="学生中心导航" className="student-account-sidebar">
+      <WorkspaceSidebar brandLabel="墨印" ariaLabel="学生中心导航" className="student-account-sidebar">
         <div className="drive-nav student-account-tabs" role="tablist" aria-label="学生中心导航" aria-orientation="vertical">
           {sections.map((section, index) => (
             <button key={section.id} type="button" role="tab" id={`student-tab-${section.id}`}

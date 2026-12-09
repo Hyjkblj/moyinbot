@@ -123,9 +123,19 @@
   height: 18px;
 }
 
+/* Focus rings the whole field, not the bare input: an outline on the input
+   paints a rectangle that ignores the field's radius and reads as a second,
+   misaligned box. The ring lives on the wrapper instead. */
 .drive-search:focus-within {
   border-color: var(--ui-focus);
-  outline: 2px solid var(--ui-accent-fill);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ui-accent-fill);
+}
+
+.drive-search input:focus,
+.drive-search input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .drive-panel {

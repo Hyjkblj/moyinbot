@@ -149,3 +149,111 @@
 @media (prefers-reduced-motion: reduce) {
   .workspace-sidebar-layout,.workspace-sidebar-layout > .workspace-sidebar,.workspace-sidebar-backdrop { transition: none !important; }
 }
+
+
+/* --- Sidebar hover feedback: background only, no motion ----------------- */
+/* The row paints its own rounded surface. Labels and icons stay put so the
+   row reads as one flat target. Timing is short enough to feel immediate. */
+.workspace-sidebar :is(button, a, [role="tab"]) {
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.workspace-sidebar :is(.drive-nav button, .drive-primary, .drive-secondary, .workspace-sidebar-collapse, .workspace-sidebar-close):hover:not(:disabled) {
+  background: var(--ui-fill);
+}
+
+/* The active row keeps its accent fill rather than reverting to the hover tone. */
+.workspace-sidebar .drive-nav button:is([aria-current="page"], [aria-selected="true"]):hover {
+  background: var(--ui-accent-fill);
+}
+
+/* Icons pick up the accent colour on hover; nothing moves. */
+.workspace-sidebar :is(.drive-nav button, .drive-primary, .drive-secondary):hover > svg {
+  color: var(--ui-accent);
+}
+
+/* Wider handle target reads as draggable on approach. */
+.workspace-sidebar-resize:hover::after {
+  width: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-sidebar :is(button, a, [role="tab"]) {
+    transition: none !important;
+  }
+}
+
+/* --- Brand wordmark ---------------------------------------------------- */
+.workspace-sidebar-brand {
+  gap: 12px;
+}
+
+.workspace-sidebar-brand .workspace-sidebar-label {
+  margin-left: 6px;
+  font-family:
+    system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    "Noto Sans SC", sans-serif;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  line-height: 1.1;
+}
+
+/* --- Collapsed rail: the mark doubles as the expand control ------------- */
+/* Stack, bottom to top: expand icon (always mounted, opacity 0), then the
+   brand mark (opacity 1). Hovering the header flips both. The control stays
+   in the DOM so it keeps its hit area and its place in the tab order. */
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand {
+  grid-area: 1 / 1;
+  gap: 0;
+  justify-content: center;
+  width: 100%;
+  transition: opacity 120ms ease-out;
+}
+
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--ui-radius-control);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease-out, background-color 140ms ease-out;
+}
+
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse > span {
+  display: none;
+}
+
+/* Hover or keyboard focus hands the mark over to the control. */
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:hover .workspace-sidebar-brand,
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:focus-within .workspace-sidebar-brand {
+  opacity: 0;
+}
+
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:hover .workspace-sidebar-collapse,
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:focus-within .workspace-sidebar-collapse,
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand,
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
+    transition: none !important;
+  }
+}
+
