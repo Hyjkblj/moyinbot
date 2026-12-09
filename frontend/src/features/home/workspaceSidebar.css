@@ -184,8 +184,14 @@
 }
 
 /* --- Brand wordmark ---------------------------------------------------- */
+/* The collapsed rail centres its 36px mark inside a 44px control on an 84px
+   rail, which puts the mark's left edge 24px from the rail edge:
+     (84 - 44) / 2 + (44 - 36) / 2 = 24
+   The expanded rail matches that offset so the mark does not jump sideways
+   when the rail collapses or expands. */
 .workspace-sidebar-brand {
   gap: 12px;
+  padding-left: 8px;
 }
 
 .workspace-sidebar-brand .workspace-sidebar-label {
@@ -199,69 +205,50 @@
   line-height: 1.1;
 }
 
-/* --- Collapsed rail: the mark doubles as the expand control ------------- */
-/* Stack, bottom to top: expand icon (always mounted, opacity 0), then the
-   brand mark (opacity 1). Hovering the header flips both. The control stays
-   in the DOM so it keeps its hit area and its place in the tab order. */
+/* --- Collapsed rail: one control, two faces ---------------------------- */
+/* The expand control carries the brand mark inside it, so there is a single
+   hit area and a single tab stop. Hover or focus swaps the mark for the icon.
+   No stacking, no z-index, nothing for the media queries to fight. */
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header {
-  position: relative;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
 }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand {
-  grid-area: 1 / 1;
-  gap: 0;
-  justify-content: center;
-  width: 100%;
-  z-index: 1;
-  transition: opacity 120ms ease-out;
-}
-
-/* The mark must keep its own size: width:100% on the wrapper would stretch it. */
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand .logo-mark {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
-}
-
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: inline-flex;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  border-radius: var(--ui-radius-control);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease-out, background-color 140ms ease-out;
-}
-
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse > span {
   display: none;
 }
 
-/* Hover or keyboard focus hands the mark over to the control. */
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:hover .workspace-sidebar-brand,
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:focus-within .workspace-sidebar-brand {
-  opacity: 0;
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
+  display: inline-flex;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: var(--ui-radius-control);
 }
 
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:hover .workspace-sidebar-collapse,
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-header:focus-within .workspace-sidebar-collapse,
-.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
+/* Resting state on the collapsed rail: the mark shows, the icon is hidden. */
+.workspace-sidebar-collapse .logo-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
+  background: transparent;
+  object-fit: contain;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand,
-  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
-    transition: none !important;
-  }
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse > svg {
+  display: none;
+}
+
+/* Hover or keyboard focus swaps the mark for the icon. */
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:hover .logo-mark,
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:focus-visible .logo-mark {
+  display: none;
+}
+
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:hover > svg,
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse:focus-visible > svg {
+  display: block;
 }
 

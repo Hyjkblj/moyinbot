@@ -258,8 +258,12 @@ export function WorkspaceSidebarTrigger({ label = "打开导航菜单", ...props
 }
 function WorkspaceSidebarCollapseButton() {
   const { collapsed, toggleCollapsed } = useWorkspaceSidebar();
+  // On the collapsed rail this button sits where the brand mark was, so it
+  // carries the mark as its resting face and swaps to the panel icon on hover
+  // or keyboard focus. One element, one hit area, one tab stop.
   return <button className="workspace-sidebar-collapse" type="button" data-sidebar-control aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
     aria-expanded={!collapsed} title={collapsed ? "展开侧栏" : "收起侧栏"} onClick={toggleCollapsed}>
+    {collapsed ? <img className="logo-mark" src="/moyin-logo-mark.png" alt="" /> : null}
     <SidebarActionIcon kind="panel" />
     <span>{collapsed ? "展开" : "收起"}</span>
   </button>;
