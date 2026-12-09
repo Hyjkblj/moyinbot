@@ -1,0 +1,51 @@
+/**
+ * render/draw.ts —— 只负责「按顺序调用」
+ *
+ * 本身不含任何绘制逻辑。想调整图层顺序，改这里的调用次序即可。
+ * 想加新图层（粒子、证据标记），写一个新的 draw* 函数然后插进 drawFrame。
+ */
+import type { NodeSpec, LinkSpec, ScreenNode, Interaction } from '../core/types'
+import { drawBackdrop, drawHover } from './drawEffects'
+import { drawLinks, drawBridges } from './drawLinks'
+import { drawNodes } from './drawNodes'
+
+export interface DrawInput {
+  ctx: CanvasRenderingContext2D
+  w: number
+  h: number
+  cx: number
+  cy: number
+  scale: number
+  nodes: NodeSpec[]
+  links: LinkSpec[]
+  bridges: LinkSpec[]
+  screen: ScreenNode[]
+  visible: boolean[]
+  inter: Interaction
+  time: number
+  mergeMode: boolean
+  mergeT: number
+  adjacency: number[][]
+}
+
+export function drawFrame(inp: DrawInput): void {
+  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency } = inp
+
+  // 清屏
+  ctx.clearRect(0, 0, w, h)
+
+  // 选中的节点集合（自己 + 一跳邻居）
+  const selection: Set<number> | null =
+    inter.selFade > 0.01 && inter.selected >= 0
+      ? new Set([inter.selected, ...(adjacency[inter.selected] ?? [])])
+      : null
+
+  // 图层顺序：背景 → 边 → 桥 → 节点 → 交互反馈
+  drawBackdrop({ ctx, cx, cy, scale, mergeMode })
+  drawLinks({ ctx, nodes, links, screen, visible, inter, selection })
+  if (mergeMode) {
+    drawBridges({ ctx, nodes, bridges, screen, mergeT })
+  }
+  drawNodes({ ctx, w, h, nodes, screen, visible, inter, selection, time })
+  drawHover({ ctx, nodes, screen, hovered: inter.hovered })
+}

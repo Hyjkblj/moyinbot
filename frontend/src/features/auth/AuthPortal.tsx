@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 
+import { BrandGraph } from "../brand/BrandGraph";
 import { AccountHistoryPicker } from "./AccountHistoryPicker";
 import { authApi, type AuthIdentity, type AuthRole } from "./authApi";
 import {
@@ -115,10 +116,13 @@ export function AuthPortal({
   return (
     <main className="role-auth-page">
       <section className="role-auth-brand">
-        <span className="oa-brand-mark">OA</span>
-        <p>教务流程采集平台</p>
-        <h1>{mode === "register" ? "创建账户" : "欢迎登录"}</h1>
-        <div>统一管理流程设计、材料填写、节点审核与进度追踪。</div>
+        <BrandGraph className="role-auth-brand-graph" />
+        <div className="role-auth-brand-copy">
+          <span className="oa-brand-mark">OA</span>
+          <p>教务流程采集平台</p>
+          <h1>{mode === "register" ? "创建账户" : "欢迎登录"}</h1>
+          <div>统一管理流程设计、材料填写、节点审核与进度追踪。</div>
+        </div>
       </section>
       <section className="role-auth-main">
         <div className="role-auth-card">

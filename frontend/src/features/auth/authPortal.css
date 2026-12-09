@@ -10,16 +10,41 @@
 }
 
 .role-auth-brand {
+  position: relative;
   display: flex;
   min-height: 100vh;
   flex-direction: column;
   justify-content: center;
   padding: 64px clamp(40px, 8vw, 120px);
+  overflow: hidden;
   background: #152238;
   color: #fff;
 }
 
-.role-auth-brand > p {
+/* The graph is the panel's backdrop: it fills the panel and sits under the copy.
+   The copy stays fully opaque so the text never competes with the nodes. */
+.role-auth-brand-graph {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.role-auth-brand-graph:active {
+  cursor: grabbing;
+}
+
+.role-auth-brand-copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.role-auth-brand-copy > p {
   margin: 24px 0 8px;
   color: #a7c5f2;
   font-weight: 700;
@@ -31,7 +56,7 @@
   letter-spacing: 0;
 }
 
-.role-auth-brand > div {
+.role-auth-brand-copy > div {
   max-width: 500px;
   color: #c8d3e3;
   line-height: 1.8;
