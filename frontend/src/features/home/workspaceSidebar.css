@@ -214,7 +214,15 @@
   gap: 0;
   justify-content: center;
   width: 100%;
+  z-index: 1;
   transition: opacity 120ms ease-out;
+}
+
+/* The mark must keep its own size: width:100% on the wrapper would stretch it. */
+.workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-brand .logo-mark {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
 }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar-collapse {
