@@ -122,10 +122,21 @@
 .student-flows-filters button span { font-size: 12px; font-variant-numeric: tabular-nums; }
 .student-flows-search { display: flex; align-items: center; gap: 8px; width: 240px; max-width: 100%; min-width: 0; padding: 0 12px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #718096; background: #f8fafc; box-sizing: border-box; }
 .student-flows-search svg { flex-shrink: 0; }
-.student-flows-search input { width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: 0; color: #263449; background: transparent; font: inherit; font-size: 14px; }
+.student-flows-search input { width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: none; color: #263449; background: transparent; font: inherit; font-size: 14px; }
 .student-flows-search input::placeholder { color: var(--ui-secondary); }
-.student-flows-search:focus-within { border-color: #3973c9; outline: 2px solid #dbe8fc; }
-.student-flows-search input:focus-visible { outline: none; }
+/* An outline paints a rectangle that ignores the field's radius, so focus
+   reads as a second, square box inside the rounded one. Ring the wrapper with
+   a shadow instead: it follows the corner radius. */
+.student-flows-search:focus-within { border-color: #3973c9; outline: none; box-shadow: 0 0 0 3px #dbe8fc; }
+/* The page-wide :is(button, input, [role="tabpanel"]):focus-visible rule sits
+   further down this file and outranks a plain .student-flows-search input
+   selector, so the search field kept a 3px square outline on top of the
+   wrapper's ring. Repeating the page class here lifts specificity above it. */
+.student-account-page .student-flows-search input:focus,
+.student-account-page .student-flows-search input:focus-visible { outline: none; outline-offset: 0; box-shadow: none; }
+.student-flows-search input { -webkit-appearance: none; appearance: none; }
+.student-flows-search input::-webkit-search-decoration,
+.student-flows-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .student-account-page .student-account-list { gap: 0; }
 .student-account-page .student-account-list > button {
   grid-template-columns: 40px minmax(0, 1fr) auto 16px;
