@@ -1,4 +1,4 @@
-.document-workspace { --dw-ink: #243248; --dw-muted: #59677c; --dw-line: #dce4ef; --dw-blue: #1759c6; background: #fff; border: 1px solid var(--dw-line); border-radius: 12px; color: var(--dw-ink); padding: 28px 32px 0; min-width: 0; font-size: 14px; line-height: 1.6; }
+.document-workspace { --dw-ink: var(--ui-text); --dw-muted: var(--ui-secondary); --dw-line: var(--ui-divider); --dw-blue: var(--ui-accent); background: var(--ui-surface); border: 1px solid var(--dw-line); border-radius: var(--ui-radius-panel); color: var(--dw-ink); padding: 28px 32px 0; min-width: 0; font-size: 14px; line-height: 1.6; }
 .document-workspace *, .document-workspace *::before, .document-workspace *::after { box-sizing: border-box; }
 .document-workspace h1 { margin: 6px 0 0; font-size: 24px; line-height: 1.4; }
 .document-workspace h2 { margin: 0 0 16px; font-size: 18px; line-height: 1.5; }

@@ -13,8 +13,8 @@
 .student-account-chevron { flex: 0 0 16px; width: 16px; color: #708097; }
 .student-account-popover {
   position: fixed; z-index: 1300; box-sizing: border-box; width: min(304px,calc(100vw - 24px)); max-height: calc(100dvh - 24px);
-  overflow-y: auto; padding: 6px; border: 1px solid #e0e7f0; border-radius: 16px;
-  background: #fff; color: #263449; box-shadow: 0 12px 36px #172d4d20; font-family: inherit;
+  overflow-y: auto; padding: 6px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface); color: #263449; box-shadow: var(--ui-shadow-overlay); font-family: inherit;
   scrollbar-width: thin; scrollbar-color: #c5d1e0 transparent;
 }
 .student-account-popover[hidden] { display: none; }

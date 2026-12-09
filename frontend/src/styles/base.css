@@ -1,0 +1,51 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  border: 0;
+  cursor: pointer;
+}
+
+::selection {
+  color: var(--ui-text);
+  background: #d6e7ff;
+}
+
+:where(button, input, select, textarea, summary, a[href], [tabindex]):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+:where(input[type="checkbox"], input[type="radio"], progress) {
+  accent-color: var(--ui-accent);
+}
+
+:where(input, textarea)::placeholder {
+  color: var(--ui-secondary);
+}
+
+:where(button, input, select, textarea):disabled {
+  cursor: not-allowed;
+}
+
+:where(time, td, input[inputmode="numeric"], input[type="number"]) {
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace {
+  min-height: 100vh;
+  background: var(--ui-page);
+}
+

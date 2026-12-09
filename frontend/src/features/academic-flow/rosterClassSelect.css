@@ -1,0 +1,25 @@
+/* Compile the beUI registry classes without applying Tailwind's global reset. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" source(none);
+@source "../../../packages/@hyjkblj/multi-select";
+
+@theme {
+  --color-background: #fff;
+  --color-foreground: #171717;
+  --color-popover-foreground: #171717;
+  --color-muted: #f5f5f5;
+  --color-muted-foreground: #737373;
+  --color-border: #e5e5e5;
+  --color-border-strong: #a3a3a3;
+  --color-ring: #a3a3a3;
+}
+
+@layer base {
+  :where([data-multi-select-remove], [data-multi-select-item]) {
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  :where(.flow-roster-class-picker input[role="combobox"]) { border: 0; }
+}

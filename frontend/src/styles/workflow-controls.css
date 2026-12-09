@@ -1,0 +1,22 @@
+.oa-brand-mark {
+  display: inline-grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 6px;
+  background: #2878f0;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.teacher-progress-panel input,
+.teacher-progress-panel select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #cfd7e5;
+  border-radius: 6px;
+  background: #fff;
+  color: #172033;
+}
+

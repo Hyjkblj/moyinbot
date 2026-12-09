@@ -1,7 +1,7 @@
 .student-account-page.student-workspace {
   display: grid;
   grid-template-columns: 292px minmax(0, 1fr);
-  background: #f4f6f9;
+  background: var(--ui-page);
 }
 
 .student-account-workspace { min-width: 0; min-height: 0; }
@@ -55,7 +55,7 @@
   margin-top: 24px;
 }
 
-.student-account-heading h1 { min-width: 0; margin: 0; font-size: 25px; line-height: 1.4; color: #263449; overflow-wrap: anywhere; }
+.student-account-heading h1 { min-width: 0; margin: 0; font-size: 1.625rem; line-height: 1.35; font-weight: 680; letter-spacing: -.015em; color: var(--ui-text); overflow-wrap: anywhere; }
 
 .student-account-sidebar .student-account-tabs {
   position: sticky;
@@ -86,9 +86,9 @@
 .student-flows-panel {
   min-width: 0;
   padding: 0;
-  border: 1px solid #e3e7ed;
-  border-radius: 14px;
-  background: #fff;
+  border: 1px solid var(--ui-divider);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
   overflow: hidden;
 }
 
@@ -112,18 +112,18 @@
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
   padding: 18px 24px; border-bottom: 1px solid #e8edf4;
 }
-.student-flows-filters { display: flex; gap: 4px; min-width: 0; }
+.student-flows-filters { display: flex; gap: 3px; min-width: 0; padding: 3px; border-radius: 12px; background: var(--ui-fill); }
 .student-flows-filters button {
   display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px;
-  border: 0; border-radius: 7px; color: #59697c; background: transparent; font: inherit; font-size: 14px; cursor: pointer;
+  border: 0; border-radius: var(--ui-radius-control); color: var(--ui-secondary); background: transparent; font: inherit; font-size: 14px; cursor: pointer;
 }
-.student-flows-filters button:hover { background: #f3f6fb; }
-.student-flows-filters button[aria-pressed="true"] { color: #175cd3; background: #eaf2ff; font-weight: 600; }
+.student-flows-filters button:hover { color: var(--ui-text); }
+.student-flows-filters button[aria-pressed="true"] { color: var(--ui-accent); background: var(--ui-surface); box-shadow: 0 1px 3px rgb(23 36 53 / 12%); font-weight: 600; }
 .student-flows-filters button span { font-size: 12px; font-variant-numeric: tabular-nums; }
-.student-flows-search { display: flex; align-items: center; gap: 8px; width: 240px; max-width: 100%; min-width: 0; padding: 0 12px; border: 1px solid #dfe6ef; border-radius: 8px; color: #718096; background: #f8fafc; box-sizing: border-box; }
+.student-flows-search { display: flex; align-items: center; gap: 8px; width: 240px; max-width: 100%; min-width: 0; padding: 0 12px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #718096; background: #f8fafc; box-sizing: border-box; }
 .student-flows-search svg { flex-shrink: 0; }
 .student-flows-search input { width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: 0; color: #263449; background: transparent; font: inherit; font-size: 14px; }
-.student-flows-search input::placeholder { color: #59697c; }
+.student-flows-search input::placeholder { color: var(--ui-secondary); }
 .student-flows-search:focus-within { border-color: #3973c9; outline: 2px solid #dbe8fc; }
 .student-flows-search input:focus-visible { outline: none; }
 .student-account-page .student-account-list { gap: 0; }
@@ -135,18 +135,18 @@
   cursor: pointer; transition: background 140ms ease;
 }
 .student-account-page .student-account-list > button:last-child { border-bottom: 0; }
-.student-account-page .student-account-list > button:hover:not(:disabled) { background: #f5f9ff; }
+.student-account-page .student-account-list > button:hover:not(:disabled) { background: var(--ui-hover); }
 .student-account-page .student-account-list > button:disabled { cursor: wait; opacity: .65; }
 .student-account-page .student-account-list > button:focus-visible { outline-offset: -3px; }
 .student-account-page .student-flow-icon { grid-area: icon; width: 40px; height: 40px; border-radius: 10px; }
 .student-account-page .student-flow-icon svg { width: 20px; height: 20px; }
 .student-flow-info { grid-area: info; display: grid; gap: 7px; min-width: 0; }
 .student-flow-title { font-size: 15px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
-.student-flow-date { font-size: 12px; line-height: 1.5; color: #63738a; font-variant-numeric: tabular-nums; }
+.student-flow-date { font-size: 12px; line-height: 1.5; color: var(--ui-secondary); font-variant-numeric: tabular-nums; }
 .student-account-page .student-account-list .student-flow-status { grid-area: status; padding: 4px 8px; font-size: 12px; }
 .student-account-page .student-flow-chevron { grid-area: arrow; }
 .student-account-page .student-account-empty { display: grid; justify-items: center; gap: 16px; padding: 56px 20px; border: 0; border-radius: 0; background: transparent; font-size: 14px; }
-.student-account-empty button { min-height: 40px; padding: 8px 14px; border: 1px solid #dbe5f2; border-radius: 7px; color: #175cd3; background: #fff; font: inherit; cursor: pointer; }
+.student-account-empty button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #175cd3; background: #fff; font: inherit; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .student-account-page .student-account-list > button { transition: none; }
 }

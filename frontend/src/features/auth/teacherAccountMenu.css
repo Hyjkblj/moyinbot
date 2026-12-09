@@ -1,0 +1,161 @@
+.teacher-account-menu {
+  position: relative;
+}
+
+.teacher-profile-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 9px 4px 5px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #344054;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.teacher-profile-initial {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  border-radius: 50%;
+  background: #1fbf8f;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.teacher-profile-link svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+
+.teacher-profile-link:hover {
+  border-color: #bad0ff;
+  background: #eff5ff;
+  box-shadow: 0 2px 8px rgb(36 100 205 / 10%);
+  color: #175cd3;
+}
+
+.teacher-profile-link:focus-visible {
+  outline: 2px solid #2670ef;
+  outline-offset: 2px;
+}
+
+.teacher-account-popover {
+  position: absolute;
+  z-index: 80;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 280px;
+  padding: 16px;
+  border: 1px solid var(--ui-divider);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-shadow-overlay);
+  color: #172033;
+}
+
+.teacher-account-popover::before {
+  position: absolute;
+  top: -6px;
+  right: 15px;
+  width: 10px;
+  height: 10px;
+  border-top: 1px solid #d8dee8;
+  border-left: 1px solid #d8dee8;
+  background: #fff;
+  content: "";
+  transform: rotate(45deg);
+}
+
+.teacher-account-popover header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.teacher-account-popover header > span {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border-radius: 50%;
+  background: #2878f0;
+  color: #fff;
+  font-weight: 800;
+}
+
+.teacher-account-popover header strong,
+.teacher-account-popover header small {
+  display: block;
+}
+
+.teacher-account-popover header small {
+  margin-top: 3px;
+  color: #667085;
+}
+
+.teacher-account-popover dl {
+  display: grid;
+  gap: 10px;
+  margin: 15px 0;
+}
+
+.teacher-account-popover dl > div {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.teacher-account-popover dt {
+  color: #667085;
+}
+
+.teacher-account-popover dd {
+  overflow: hidden;
+  margin: 0;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teacher-account-logout {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid #f1c5c1;
+  border-radius: 6px;
+  background: #fff5f4;
+  color: #b42318;
+  font-weight: 700;
+}
+
+.teacher-account-admin {
+  width: 100%;
+  min-height: 38px;
+  border: 1px solid #b8cff5;
+  border-radius: 6px;
+  background: #f3f7ff;
+  color: #175cd3;
+  font-weight: 700;
+}
+
+.teacher-account-admin-actions {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+

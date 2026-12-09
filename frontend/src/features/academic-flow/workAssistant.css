@@ -112,15 +112,15 @@
 
 /* Shared assistant: a compact blue-and-white work surface. */
 .is-styled-assistant .export-task-panel {
-  --assistant-blue: #175cd3;
-  --assistant-ink: #1c304b;
-  --assistant-muted: #53657d;
+  --assistant-blue: var(--ui-accent);
+  --assistant-ink: var(--ui-text);
+  --assistant-muted: var(--ui-secondary);
   padding: 20px;
   border: 0;
-  border-radius: 16px;
-  background: #fff;
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
   color: var(--assistant-ink);
-  box-shadow: 0 16px 56px rgb(23 49 86 / 20%);
+  box-shadow: var(--ui-shadow-overlay);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -129,9 +129,9 @@
 .is-styled-assistant .export-task-panel :is(.assistant-teacher-content, .assistant-chat-transcript, .assistant-chat-compose) { scrollbar-width: thin; scrollbar-color: #c0cede transparent; scrollbar-gutter: stable; }
 .is-styled-assistant .export-task-panel button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 34px; padding: 6px 10px; border: 1px solid #dce5ef; border-radius: 8px;
+  min-height: 34px; padding: 6px 10px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius-control);
   background: #fff; color: #234d84; font-size: 12px; font-weight: 500; line-height: 1.5;
-  cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease;
+  cursor: pointer; transition: background-color var(--ui-transition), border-color var(--ui-transition);
 }
 .is-styled-assistant .export-task-panel button:hover:not(:disabled) { background: #edf4ff; border-color: #b6cdf0; }
 .is-styled-assistant .export-task-panel button:disabled { opacity: .5; cursor: not-allowed; }
@@ -144,7 +144,7 @@
 .is-styled-assistant .export-task-panel .assistant-resize { width: 20px; height: 20px; min-height: 20px; padding: 0; border: 0; border-radius: 0; color: #697e99; background: transparent; cursor: nwse-resize; }
 .is-styled-assistant .assistant-tabs { padding: 0; gap: 0; border-radius: 0; background: transparent; border-bottom: 1px solid #e5ecf4; }
 .is-styled-assistant .assistant-tabs button { min-width: 0; min-height: 42px; padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--assistant-muted); background: transparent; }
-.is-styled-assistant .assistant-tabs button[aria-pressed="true"] { border-bottom-color: #175cd3; color: #175cd3; background: transparent; box-shadow: none; }
+.is-styled-assistant .assistant-tabs button[aria-pressed="true"] { border-bottom-color: var(--assistant-blue); color: var(--assistant-blue); background: transparent; box-shadow: none; }
 .is-styled-assistant .assistant-teacher-content { padding-top: 22px; padding-right: 2px; }
 .is-styled-assistant :is(.assistant-section-heading h3, .assistant-export-content > h3) { display: flex; align-items: center; gap: 8px; color: var(--assistant-ink); font-size: 14px; }
 .is-styled-assistant .assistant-section-heading h3 { min-width: 0; overflow-wrap: anywhere; }

@@ -34,16 +34,24 @@
 .workspace-sidebar-close,
 .workspace-sidebar-trigger {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto;
-  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid #d8dee8; border-radius: 8px;
-  color: #59697c; background: #fff; cursor: pointer;
+  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--ui-radius-control);
+  color: var(--ui-secondary); background: transparent; cursor: pointer;
 }
 .workspace-sidebar-collapse:hover,
 .workspace-sidebar-close:hover,
-.workspace-sidebar-trigger:hover { background: #edf3ff; color: #245aa7; }
+.workspace-sidebar-trigger:hover { background: var(--ui-hover); color: var(--ui-text); }
 .workspace-sidebar-close,.workspace-sidebar-trigger { display: none; }
 .workspace-sidebar-collapse > span { display: none; }
 .workspace-sidebar-layout :is(.workspace-sidebar-collapse,.workspace-sidebar-close,.workspace-sidebar-trigger,.drive-nav button):focus-visible { outline: 3px solid #3973c9; outline-offset: 2px; }
 .workspace-sidebar .logo-mark { flex-shrink: 0; }
+.workspace-sidebar-brand .logo-mark {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
+  background: transparent;
+  object-fit: contain;
+}
 .workspace-sidebar-content { min-width: 0; }
 .workspace-sidebar-layout[data-sidebar-role="teacher"] > .workspace-sidebar { gap: 6px; }
 .workspace-sidebar-actions { display: grid; gap: 6px; width: 100%; margin-top: 8px; }
@@ -51,16 +59,16 @@
 .workspace-sidebar .drive-secondary {
   display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box;
   width: 100%; min-width: 0; height: 46px; min-height: 46px; padding: 0 10px; margin-bottom: 0;
-  border: 0; border-radius: 6px; background: transparent; color: #303947;
-  font-size: 16px; font-weight: 650; text-align: left; cursor: pointer;
+  border: 0; border-radius: var(--ui-radius-control); background: transparent; color: var(--ui-text);
+  font-size: 15px; font-weight: 560; text-align: left; cursor: pointer;
 }
 .workspace-sidebar .drive-primary svg,.workspace-sidebar .drive-secondary svg { width: 16px; height: 16px; flex: 0 0 16px; }
-.workspace-sidebar :is(.drive-primary,.drive-secondary,.drive-nav button):hover:not(:disabled):not([aria-current="page"]) { background: #e2e8f0; }
+.workspace-sidebar :is(.drive-primary,.drive-secondary,.drive-nav button):hover:not(:disabled):not([aria-current="page"]):not([aria-selected="true"]) { background: var(--ui-fill); }
 .workspace-sidebar :is(.drive-primary,.drive-secondary):focus-visible { outline: 3px solid #3973c9; outline-offset: 2px; }
 .workspace-sidebar .workspace-sidebar-actions + .drive-nav { margin-top: 0; }
 .workspace-sidebar .drive-nav { margin-top: 10px; }
-.workspace-sidebar .drive-nav button { min-width: 0; min-height: 46px; overflow: hidden; }
-.workspace-sidebar .drive-nav button[aria-current="page"] { background: #e7f0ff; color: #1763d8; }
+.workspace-sidebar .drive-nav button { min-width: 0; min-height: 46px; overflow: hidden; border-radius: var(--ui-radius-control); font-size: 15px; font-weight: 560; }
+.workspace-sidebar .drive-nav button:is([aria-current="page"], [aria-selected="true"]) { background: var(--ui-accent-fill); color: var(--ui-accent); font-weight: 650; }
 .workspace-sidebar .drive-nav button > svg { flex: 0 0 16px; }
 .workspace-sidebar-backdrop { display: none; }
 .workspace-sidebar-resize { position: absolute; inset: 0 0 0 auto; width: 8px; cursor: col-resize; touch-action: none; z-index: 3; }
@@ -111,7 +119,7 @@
   }
   .workspace-sidebar-layout > .workspace-sidebar {
     position: fixed; inset: 0 auto 0 0; width: min(292px, calc(100vw - 48px)); height: 100dvh; min-height: 0;
-    padding: 16px; background: #eef2f6; box-shadow: 12px 0 36px #10244426;
+    padding: 16px; background: var(--ui-sidebar); box-shadow: 12px 0 36px #10244426;
     transform: translateX(-105%); visibility: hidden; z-index: 1201;
   }
   .workspace-sidebar-layout > .workspace-sidebar.is-mobile-open { transform: translateX(0); visibility: visible; }

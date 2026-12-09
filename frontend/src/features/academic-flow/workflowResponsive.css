@@ -1,0 +1,199 @@
+@media (max-width: 760px) {
+  .student-runtime-header,
+  .runtime-flow-summary {
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .runtime-flow-summary {
+    flex-wrap: wrap;
+  }
+
+  .runtime-flow-copy {
+    flex: 1;
+  }
+
+  .runtime-flow-copy p {
+    max-width: calc(100vw - 110px);
+  }
+
+  .student-runtime-page {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .student-runtime-header {
+    display: flex;
+    align-items: stretch;
+    flex-direction: column;
+    padding: 14px 18px;
+  }
+
+  .runtime-home-button {
+    align-self: flex-start;
+  }
+
+  .student-topology-section {
+    min-height: 640px;
+    flex: none;
+  }
+
+  .runtime-student-identity {
+    flex-wrap: wrap;
+  }
+
+  .runtime-node-card > header {
+    grid-template-columns: 32px minmax(0, 1fr);
+    padding: 18px;
+  }
+
+  .runtime-node-card header > strong {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .runtime-node-form {
+    padding: 18px;
+  }
+
+  .node-time-window-fields {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .node-time-window-field > button {
+    min-height: 38px;
+  }
+
+  .node-date-time-picker {
+    width: calc(100vw - 24px);
+  }
+
+  .node-date-time-picker-body {
+    grid-template-columns: 1fr;
+  }
+
+  .node-date-time-time {
+    min-height: 190px;
+    border-top: 1px solid #e2e8f0;
+    border-left: 0;
+  }
+
+  .node-date-time-options {
+    max-height: 140px;
+  }
+
+  .node-date-time-picker-footer {
+    align-items: stretch;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .node-date-time-picker-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .node-time-window-fields > i {
+    width: 5px;
+    height: 22px;
+    justify-self: center;
+  }
+
+  .node-time-dialog-backdrop {
+    padding: 12px;
+  }
+
+  .node-time-dialog {
+    width: 100%;
+    max-height: calc(100vh - 24px);
+  }
+
+  .node-time-dialog > footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .runtime-template-download {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .runtime-template-download button {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .runtime-file-workspace {
+    grid-template-columns: 42px minmax(0, 1fr);
+  }
+
+  .runtime-file-workspace-action {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .runtime-reviewing-content {
+    padding: 14px 16px 18px;
+  }
+
+  .runtime-reviewing-card {
+    grid-template-columns: 36px minmax(0, 1fr);
+    padding: 15px;
+  }
+
+  .runtime-reviewing-spinner {
+    width: 36px;
+    height: 36px;
+  }
+
+  .runtime-completion-banner {
+    align-items: flex-start;
+    flex-direction: column;
+    margin-right: 18px;
+    margin-left: 18px;
+  }
+
+  .runtime-readonly-submission,
+  .runtime-file-summary {
+    margin-right: 18px;
+    margin-left: 18px;
+  }
+
+  .runtime-node-actions-readonly {
+    margin-right: 18px;
+    margin-bottom: 18px;
+    margin-left: 18px;
+  }
+
+  .student-extension-backdrop {
+    padding: 12px;
+  }
+
+  .student-extension-dialog {
+    max-height: calc(100vh - 24px);
+  }
+
+  .student-extension-dialog > header,
+  .student-extension-dialog-body {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .student-extension-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .student-extension-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .student-extension-actions button {
+    width: 100%;
+    min-width: 0;
+  }
+}
+

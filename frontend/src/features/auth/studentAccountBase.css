@@ -1,0 +1,134 @@
+.student-account-page {
+  min-height: 100vh;
+  background: #f3f5f8;
+}
+
+.student-account-page > header {
+  min-height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 clamp(20px, 6vw, 80px);
+  border-bottom: 1px solid #d8dee8;
+  background: #fff;
+}
+
+.student-account-page > header > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.student-account-page header small {
+  color: #667085;
+}
+
+.student-account-page header button {
+  padding: 8px 12px;
+  border: 1px solid #cfd7e5;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.student-account-main {
+  width: min(900px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 42px 0;
+}
+
+.student-account-heading p {
+  margin: 0 0 7px;
+  color: #667085;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.student-account-heading h1 {
+  margin: 0 0 8px;
+  font-size: 28px;
+}
+
+.student-account-heading > span {
+  color: #667085;
+}
+
+.student-flow-list-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 22px; margin-bottom: 8px; color: #667085; font-size: 12px;
+}
+.student-account-list { display: grid; gap: 6px; }
+.student-account-list > button {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) 148px 76px 16px;
+  min-height: 52px; align-items: center; gap: 12px; padding: 9px 12px;
+  border: 1px solid #d8dee8; border-radius: 7px; background: #fff; text-align: left;
+}
+.student-account-list > button:hover:not(:disabled) { border-color: #76a7fa; background: #f5f9ff; }
+.student-flow-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; background: #edf3ff; color: #3973c9; }
+.student-flow-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.student-flow-time { display: grid; gap: 2px; color: #667085; font-size: 12px; font-variant-numeric: tabular-nums; }
+.student-flow-chevron { color: #98a2b3; }
+.student-flow-chevron svg { width: 16px; height: 16px; }
+.student-account-list .student-flow-status {
+  justify-self: end; display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px;
+  border-radius: 5px; font-size: 11px; font-style: normal; font-weight: 500; white-space: nowrap;
+}
+.student-flow-status::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.student-flow-status.is-in_progress { color: var(--ui-accent); background: var(--ui-accent-fill); }
+.student-flow-status.is-completed { color: var(--ui-success); background: var(--ui-success-fill); }
+.student-flow-status.is-not_started { color: var(--ui-secondary); background: var(--ui-fill); }
+@media (max-width: 600px) {
+  .student-account-list > button { grid-template-columns: 30px minmax(0, 1fr) 72px 12px; column-gap: 8px; row-gap: 0; min-height: 58px; }
+  .student-flow-icon { grid-row: 1 / 3; }
+  .student-flow-name { grid-column: 2; grid-row: 1; }
+  .student-flow-time { grid-column: 2; grid-row: 2; }
+  .student-flow-status { grid-column: 3; grid-row: 1 / 3; }
+  .student-flow-chevron { grid-column: 4; grid-row: 1 / 3; }
+}
+
+.student-account-empty {
+  padding: 44px 20px;
+  border: 1px dashed #cfd7e5;
+  border-radius: 7px;
+  background: #fff;
+  color: #667085;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .teacher-invitations-panel {
+    width: calc(100% - 24px);
+    margin: 12px auto;
+    padding: 16px;
+  }
+
+  .teacher-invitations-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .role-auth-page {
+    grid-template-columns: 1fr;
+  }
+
+  .role-auth-brand {
+    min-height: auto;
+    padding: 28px 24px;
+  }
+
+  .role-auth-brand h1 {
+    font-size: 28px;
+  }
+
+  .role-auth-main {
+    min-height: auto;
+    padding: 24px 16px;
+  }
+
+  .student-account-page > header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 18px;
+  }
+}
+

@@ -1,0 +1,434 @@
+.node-package-dialog-backdrop {
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.44);
+}
+
+.node-package-dialog {
+  width: min(780px, 100%);
+  height: min(790px, calc(100dvh - 48px));
+  max-height: calc(100vh - 48px);
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid #d9e2ef;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #172033;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+}
+
+.node-package-dialog > header,
+.node-package-dialog > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px 20px;
+}
+
+.node-package-dialog > header {
+  border-bottom: 1px solid #edf2f7;
+}
+
+.node-package-dialog > header div {
+  min-width: 0;
+}
+
+.node-package-dialog > header span,
+.node-package-dialog > header p {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+}
+
+.node-package-dialog > header h2 {
+  margin: 3px 0;
+  overflow: hidden;
+  font-size: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-package-dialog > header > button {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 1px solid #d9e2ef;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 20px;
+}
+
+.node-package-dialog-body {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 0 20px 14px;
+}
+
+.node-package-dialog-error,
+.node-package-dialog-loading {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.node-package-dialog-error {
+  border: 1px solid #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.node-package-dialog-loading {
+  background: #f6f8fb;
+  color: #667085;
+}
+
+.node-package-content-section,
+.node-package-student-section {
+  min-width: 0;
+}
+
+.node-package-content-section h3,
+.node-package-section-heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.node-package-content-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid #edf2f7;
+}
+
+.node-package-content-section > label {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid #d9e2ef;
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.node-package-content-section > label.is-selected {
+  border-color: #93c5fd;
+  background: #f5f9ff;
+}
+
+.node-package-content-section input,
+.node-package-select-summary input,
+.node-package-student-list input {
+  margin: 2px 0 0;
+}
+
+.node-package-content-section label span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.node-package-content-section label strong {
+  font-size: 13px;
+}
+
+.node-package-content-section label small {
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.node-package-student-section {
+  margin-top: 14px;
+  min-height: 180px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.node-package-content-help {
+  position: relative;
+  margin-left: auto;
+  color: #667085;
+  font-size: 12px;
+}
+
+.node-package-content-help summary { cursor: pointer; }
+
+.node-package-content-help p {
+  position: absolute;
+  right: 0;
+  top: 24px;
+  z-index: 1;
+  width: min(260px, calc(100vw - 80px));
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #d9e2ef;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  line-height: 1.8;
+}
+
+.node-package-selection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.node-package-selection-actions button {
+  padding: 3px;
+  border: 0;
+  background: none;
+  color: #2563eb;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.node-package-section-heading,
+.node-package-select-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.node-package-section-heading span,
+.node-package-select-summary span {
+  color: #667085;
+  font-size: 12px;
+}
+
+.node-package-filter-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.node-package-filter-row input,
+.node-package-filter-row select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid #d9e2ef;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+}
+
+.node-package-select-summary {
+  margin: 10px 0 7px;
+}
+
+.node-package-select-summary label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.node-package-student-list {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 1px solid #e4e9f0;
+  border-radius: 7px;
+}
+
+.node-package-student-list > label {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 78px;
+  min-height: 44px;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border-bottom: 1px solid #edf2f7;
+}
+
+.node-package-student-list > label:last-of-type {
+  border-bottom: 0;
+}
+
+.node-package-student-list > label:hover {
+  background: #f8fafc;
+}
+
+.node-package-student-list > p {
+  margin: 0;
+  padding: 24px;
+  color: #667085;
+  font-size: 13px;
+  text-align: center;
+}
+
+.node-package-student-identity {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.node-package-student-identity strong,
+.node-package-student-identity small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-package-student-identity strong {
+  font-size: 13px;
+}
+
+.node-package-student-identity small,
+.node-package-file-count {
+  color: #667085;
+  font-size: 11px;
+}
+
+.node-package-status {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #f2f4f7;
+  color: #475467;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.node-package-status.is-approved {
+  background: #ecfdf3;
+  color: #027a48;
+}
+
+.node-package-status.is-reviewing {
+  background: #eff6ff;
+  color: #175cd3;
+}
+
+.node-package-status.is-rejected,
+.node-package-status.is-audit_error {
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.node-package-file-count {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.node-package-dialog > footer {
+  border-top: 1px solid #edf2f7;
+  background: #fbfcfe;
+}
+
+.node-package-dialog > footer > div:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.node-package-dialog > footer strong {
+  font-size: 13px;
+}
+
+.node-package-dialog > footer span {
+  color: #667085;
+  font-size: 11px;
+}
+
+.node-package-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.node-package-dialog-actions button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #d9e2ef;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-weight: 700;
+}
+
+.node-package-dialog-actions .primary-action {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.node-package-dialog button:disabled,
+.node-package-dialog input:disabled,
+.node-package-dialog select:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+@media (max-width: 640px) {
+  .node-package-dialog-backdrop {
+    padding: 12px;
+  }
+
+  .node-package-dialog {
+    height: min(790px, calc(100dvh - 24px));
+    max-height: calc(100vh - 24px);
+  }
+
+  .node-package-content-section { gap: 8px; }
+  .node-package-content-section h3 { flex-basis: 100%; }
+  .node-package-content-help { margin-left: 0; }
+  .node-package-content-help p { left: 0; right: auto; }
+  .node-package-student-identity { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .node-package-select-summary { flex-wrap: wrap; }
+
+  .node-package-filter-row {
+    grid-template-columns: 1fr;
+  }
+
+  .node-package-student-list > label {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+  }
+
+  .node-package-file-count {
+    grid-column: 2 / -1;
+    text-align: left;
+  }
+
+  .node-package-dialog > footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .node-package-dialog-actions button {
+    flex: 1;
+  }
+}
+

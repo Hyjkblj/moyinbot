@@ -1,0 +1,204 @@
+.flow-clone-backdrop {
+  z-index: 220;
+  padding: 20px;
+  background: rgb(15 23 42 / 38%);
+}
+
+.flow-clone-dialog {
+  width: min(590px, 100%);
+  position: relative;
+  overflow: hidden;
+  padding: 28px;
+  border: 1px solid #d6dfed;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 28px 78px rgb(15 23 42 / 26%);
+}
+
+.flow-clone-close {
+  width: 36px;
+  height: 36px;
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d4dce8;
+  border-radius: 7px;
+  background: #fff;
+  color: #475569;
+  font-size: 22px;
+}
+
+.flow-clone-close:hover:not(:disabled) {
+  border-color: #aebbd0;
+  background: #f8fafc;
+}
+
+.flow-clone-heading {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding-right: 52px;
+}
+
+.flow-clone-heading-icon {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  position: relative;
+  border: 1px solid #c6d9fb;
+  border-radius: 9px;
+  background: #eef5ff;
+  color: #1d4ed8;
+}
+
+.flow-clone-heading-icon::before,
+.flow-clone-heading-icon i {
+  width: 18px;
+  height: 18px;
+  position: absolute;
+  border: 2px solid currentColor;
+  border-radius: 4px;
+  content: "";
+}
+
+.flow-clone-heading-icon::before { left: 9px; top: 8px; opacity: 0.5; }
+.flow-clone-heading-icon i { right: 8px; bottom: 8px; background: #eef5ff; }
+
+.flow-clone-heading h2,
+.flow-clone-success h2 {
+  margin: 0;
+  color: #172033;
+  font-size: 22px;
+}
+
+.flow-clone-heading p,
+.flow-clone-success p {
+  margin: 5px 0 0;
+  color: #64748b;
+  font-size: 14px;
+}
+
+.flow-clone-source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 12px;
+  margin-top: 24px;
+  padding: 14px 16px;
+  border: 1px solid #dce4ef;
+  border-radius: 9px;
+  background: #f8fafc;
+}
+
+.flow-clone-source span {
+  grid-column: 1 / -1;
+  color: #718096;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.flow-clone-source strong { color: #263247; }
+.flow-clone-source em { color: #2563eb; font-size: 13px; font-style: normal; font-weight: 750; }
+
+.flow-clone-boundaries {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.flow-clone-boundaries p {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 12px 14px;
+  border-left: 3px solid #3b82f6;
+  background: #f6f9ff;
+  color: #596579;
+  font-size: 13px;
+}
+
+.flow-clone-boundaries p:last-child { border-left-color: #94a3b8; background: #f8fafc; }
+.flow-clone-boundaries strong { color: #263247; }
+
+.flow-clone-name {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.flow-clone-name input {
+  width: 100%;
+  height: 44px;
+  padding: 0 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  outline: none;
+  color: #172033;
+  font: inherit;
+}
+
+.flow-clone-name input:focus {
+  border-color: #2b74ff;
+  box-shadow: 0 0 0 3px rgb(43 116 255 / 13%);
+}
+
+.flow-clone-error { margin: 8px 0 0; color: #b42318; font-size: 13px; }
+
+.flow-clone-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.flow-clone-actions button {
+  min-height: 40px;
+  padding: 0 17px;
+  border: 1px solid #d2dbe8;
+  border-radius: 7px;
+  background: #fff;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.flow-clone-actions .primary-action { border-color: #2368e8; background: #2368e8; color: #fff; }
+
+.flow-clone-success {
+  display: grid;
+  justify-items: center;
+  padding: 18px 10px 4px;
+  text-align: center;
+}
+
+.flow-clone-success-icon {
+  width: 54px;
+  height: 54px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 15px;
+  border-radius: 50%;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 27px;
+  font-weight: 800;
+}
+
+.flow-clone-success > strong { margin-top: 18px; color: #166534; font-size: 18px; }
+
+@media (max-width: 640px) {
+  .academic-flow-item.compact { grid-template-columns: 28px minmax(0, 1fr); padding: 4px 2px 6px; }
+  .academic-flow-open.compact { min-height: 44px; }
+  .academic-flow-item.compact .academic-flow-actions { grid-column: 2; justify-content: flex-end; }
+  .workflow-page-tools { flex-wrap: wrap; }
+  .flow-clone-dialog { padding: 22px 18px; }
+  .flow-clone-boundaries { grid-template-columns: 1fr; }
+  .flow-clone-actions { align-items: stretch; flex-direction: column-reverse; }
+  .flow-clone-actions button { width: 100%; }
+}
+

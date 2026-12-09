@@ -1,5 +1,5 @@
 /* Shared three-part workspace: navigation, main board and movable assistant. */
-.assistant-workbench { height: 100dvh; min-width: 0; background: #f4f6f9; --assistant-dock-width: 416px; }
+.assistant-workbench { height: 100dvh; min-width: 0; background: var(--ui-page); --assistant-dock-width: 416px; }
 .assistant-workbench-main { height: 100%; min-width: 0; overflow: auto; }
 .assistant-workbench-main > .workspace-sidebar-layout { height: 100%; min-height: 0; }
 .assistant-workbench-main > .workspace-sidebar-layout > :is(.drive-main,.student-account-workspace) {
@@ -7,7 +7,7 @@
   container: workbench-board / inline-size;
   transition: margin 200ms ease;
 }
-.assistant-workbench-main .drive-topbar { position: sticky; top: 0; z-index: 20; background: #f4f6f9; padding-block: 4px; }
+.assistant-workbench-main .drive-topbar { position: sticky; top: 0; z-index: 20; background: var(--ui-page); padding-block: 4px; }
 .assistant-workbench-main .drive-topbar .drive-search { flex: 1; min-width: 0; max-width: 760px; }
 .assistant-workbench[data-assistant-docked="true"][data-assistant-layout="right"] .assistant-workbench-main > .workspace-sidebar-layout > :is(.drive-main,.student-account-workspace) { margin-right: var(--assistant-dock-width); }
 .assistant-workbench[data-assistant-docked="true"][data-assistant-layout="left"] .assistant-workbench-main > .workspace-sidebar-layout > :is(.drive-main,.student-account-workspace) { margin-left: var(--assistant-dock-width); }
@@ -20,10 +20,10 @@
 .is-workbench-assistant[data-open="true"] > .export-task-launcher { display: none; }
 .is-workbench-assistant.is-styled-assistant .export-task-panel {
   position: fixed; max-width: none; max-height: none; margin: 0; padding: 0 16px 16px;
-  border: 1px solid #dce5ef; border-radius: 14px; overflow: hidden;
+  border: 1px solid var(--ui-divider); border-radius: var(--ui-radius-panel); overflow: hidden;
   box-shadow: 0 4px 20px #172d4d0a; display: flex; flex-direction: column;
 }
-.is-workbench-assistant[data-layout="floating"] .export-task-panel { box-shadow: 0 16px 52px #172d4d26; }
+.is-workbench-assistant[data-layout="floating"] .export-task-panel { box-shadow: var(--ui-shadow-overlay); }
 .is-workbench-assistant[data-layout="fullscreen"] .export-task-panel { border-radius: 0; border: 0; }
 .is-workbench-assistant.is-styled-assistant .export-task-panel > .assistant-panel-titlebar {
   display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
