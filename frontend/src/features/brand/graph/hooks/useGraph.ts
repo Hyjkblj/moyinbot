@@ -178,7 +178,7 @@ export function useGraph(
       // 画布变了就重排片段：球的大小跟着变，能放片段的地方也跟着变
       fragmentsRef.current = makeFragments(
         opts.categories.map((c) => c.color),
-        18,
+        100,
         7,
         { w: rect.width, h: rect.height, cx: cam.cx, cy: cam.cy, exclusion: cam.scale * 1.06 }
       )
