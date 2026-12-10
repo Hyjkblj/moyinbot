@@ -23,10 +23,6 @@ const COLLAPSE_PORTION = 0.59
 const OVERSHOOT = 1.16
 /** 扩散阶段里，冲出去占前多少 */
 const EXPAND_SPLIT = 0.55
-/** 转动一下的时长与幅度（弧度） */
-const NUDGE_SECONDS = 2.6
-const NUDGE_ANGLE = 0.5
-
 export interface UseGraphOptions {
   categories: Category[]
   layouts: {
@@ -98,8 +94,6 @@ export function useGraph(
   const mountedAtRef = useRef(performance.now())
   /** 呼吸：收到球心一点再弹开，t 从 0 走到 1 */
   const breatheRef = useRef({ on: false, t: 0 })
-  /** 转动：朝某个随机角度转过去再回来；queued 表示这一轮轮到它了 */
-  const nudgeRef = useRef({ on: false, t: 0, dx: 0, dy: 0, queued: false })
   /** 下一轮动效的最早开始时间 */
   const cycleRef = useRef({ nextAt: 0 })
   /** 动效进行中：不发射节点，也不让粒子落地 */
@@ -240,15 +234,13 @@ export function useGraph(
       }
 
       const breathe = breatheRef.current
-      const nudge = nudgeRef.current
       const cycle = cycleRef.current
 
-      // 一轮 = 呼吸一次 + 转动一次。已经跑起来的动效会跑完，中途拖拽不掐断它。
-      if (idle && !breathe.on && !nudge.on && !nudge.queued && now >= cycle.nextAt) {
+      // 已经跑起来的呼吸会跑完，中途拖拽不掐断它。
+      if (idle && !breathe.on && now >= cycle.nextAt) {
         cycle.nextAt = now + CYCLE_EVERY_MS
         breathe.on = true
         breathe.t = 0
-        nudge.queued = true
         // 动效期间不长节点：把在飞的粒子和待插入的节点一起清掉，否则它们会在球
         // 收到一点时落地，看起来像凭空冒出来。
         particlesRef.current = []
@@ -290,45 +282,16 @@ export function useGraph(
         }
       }
 
-      if (idle && !breathe.on && !nudge.on && nudge.queued) {
-        nudge.queued = false
-        nudge.on = true
-        nudge.t = 0
-        const ang = Math.random() * Math.PI * 2
-        nudge.dx = Math.cos(ang) * NUDGE_ANGLE
-        nudge.dy = Math.sin(ang) * NUDGE_ANGLE * 0.6
-      }
-      let nudgeX = 0
-      let nudgeY = 0
-      if (nudge.on) {
-        nudge.t += dt / NUDGE_SECONDS
-        if (nudge.t >= 1) {
-          nudge.on = false
-          nudge.t = 0
-        } else {
-          const s = Math.sin(nudge.t * Math.PI)
-          nudgeX = nudge.dx * s
-          nudgeY = nudge.dy * s
-        }
-      }
-
       // 新增节点的高亮随时间退去
       for (const n of nodesRef.current) {
         if (n.heat && n.heat > 0) n.heat = n.heat <= 0.012 ? 0 : n.heat - 0.012
       }
 
-      // 转动走一份临时朝向，不写回 cam：球的基础位置和朝向都不变，转完就回到原处。
-      // 不能用 rotL/rotR——projection 只把它们加在 side !== 0 的节点上，而这里的
-      // 节点全是 side 0，加了等于没加。
-      const camForFrame = nudgeX || nudgeY
-        ? { ...cam, rotY: cam.rotY + nudgeX, rotX: cam.rotX + nudgeY }
-        : cam
-
       // 动效期间不发射节点；悬停和点击按当前缩放算，否则收紧时命中位置会错
-      effectsActiveRef.current = breathe.on || nudge.on
+      effectsActiveRef.current = breathe.on
       frameScaleRef.current = opts.formScale * breatheScale
 
-      const proj = project(nodesRef.current, camForFrame, {
+      const proj = project(nodesRef.current, cam, {
         mergeMode: m.on,
         mergeT: m.t,
         mergeSep: m.sep,
