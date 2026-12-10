@@ -259,6 +259,8 @@ export function useGraph(
       let breatheScale = 1
       // 点云程度：节点越小，尘越明显；扩散后段节点重新凝出来，尘退掉
       let cloud = 0
+      // 连线可见度：节点在动的时候各自独立，回到实际位置才重新连上
+      let linkAmount = 1
       if (breathe.on) {
         breathe.t += dt / BREATHE_SECONDS
         if (breathe.t >= 1) {
@@ -269,6 +271,8 @@ export function useGraph(
           const k = breathe.t / COLLAPSE_PORTION
           breatheScale = 1 - k * k
           cloud = k
+          // 一开始动就断开：节点各走各的
+          linkAmount = Math.max(0, 1 - k * 4)
         } else {
           const k = (breathe.t - COLLAPSE_PORTION) / (1 - COLLAPSE_PORTION)
           if (k < EXPAND_SPLIT) {
@@ -281,6 +285,8 @@ export function useGraph(
             breatheScale = OVERSHOOT + (1 - OVERSHOOT) * u * u * (3 - 2 * u)
           }
           cloud = 1 - k
+          // 回到实际位置的最后一段才重新连上
+          linkAmount = k < EXPAND_SPLIT ? 0 : (k - EXPAND_SPLIT) / (1 - EXPAND_SPLIT)
         }
       }
 
@@ -350,7 +356,8 @@ export function useGraph(
         mergeMode: m.on,
         mergeT: m.t,
         adjacency: adjacencyRef.current,
-        cloud
+        cloud,
+        linkAmount
       })
 
       // 粒子在节点之上、同一张画布上绘制：落地那一帧的闪光正好盖住新节点

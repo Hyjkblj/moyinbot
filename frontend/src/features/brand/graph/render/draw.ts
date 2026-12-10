@@ -29,10 +29,12 @@ export interface DrawInput {
   adjacency: number[][]
   /** 0 = 看不见尘，1 = 节点散成点云 */
   cloud: number
+  /** 0 = 节点各自独立不连线，1 = 正常连线 */
+  linkAmount: number
 }
 
 export function drawFrame(inp: DrawInput): void {
-  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency, cloud } = inp
+  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency, cloud, linkAmount } = inp
 
   // 清屏
   ctx.clearRect(0, 0, w, h)
@@ -45,7 +47,7 @@ export function drawFrame(inp: DrawInput): void {
 
   // 图层顺序：背景 → 边 → 桥 → 节点 → 交互反馈
   drawBackdrop({ ctx, cx, cy, scale, mergeMode })
-  drawLinks({ ctx, nodes, links, screen, visible, inter, selection })
+  drawLinks({ ctx, nodes, links, screen, visible, inter, selection, linkAmount })
   if (mergeMode) {
     drawBridges({ ctx, nodes, bridges, screen, mergeT })
   }

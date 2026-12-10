@@ -17,12 +17,17 @@ export interface DrawLinksInput {
   inter: Interaction
   /** 选中集合；null 表示没有选中 */
   selection: Set<number> | null
+  /** 连线可见度：0 = 节点各自独立，不画连线 */
+  linkAmount: number
 }
 
 /** 普通边 */
 export function drawLinks(inp: DrawLinksInput): void {
-  const { ctx, nodes, links, screen, visible, inter, selection } = inp
+  const { ctx, nodes, links, screen, visible, inter, selection, linkAmount } = inp
   const { hovered, selected, activeCategory, focus, selFade } = inter
+
+  // 收紧和扩散期间节点各自独立，不画连线
+  if (linkAmount <= 0.01) return
 
   ctx.lineWidth = 0.72
   for (const ed of links) {
@@ -44,6 +49,7 @@ export function drawLinks(inp: DrawLinksInput): void {
 
     const edgeInSel = selection !== null && selection.has(ed.a) && selection.has(ed.b)
     if (selection) alpha *= edgeInSel ? (1 + selFade * 1.2) : (1 - selFade * 0.94)
+    alpha *= linkAmount
     if (alpha < 0.012) continue
 
     if (ed.kind === 'same') {
