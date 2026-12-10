@@ -297,7 +297,7 @@ export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemp
   onProfile: () => void;
 }) {
   const { isMobile, closeMobile } = useWorkspaceSidebar();
-  return <WorkspaceSidebar brandLabel="材料收集" ariaLabel="教师主导航">
+  return <WorkspaceSidebar brandLabel="墨印" ariaLabel="教师主导航">
     <div className="workspace-sidebar-actions">
       <button className="drive-primary" disabled={disabled} onClick={() => { if (isMobile) closeMobile(false); onCreateFlow(); }} type="button" title="新建流程" aria-label="新建流程">
         <SidebarActionIcon kind="plus" /><span className="workspace-sidebar-label">新建</span>
