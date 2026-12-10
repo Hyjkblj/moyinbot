@@ -8,6 +8,7 @@ import type { NodeSpec, LinkSpec, Category, Camera, Interaction, ScreenNode, Vec
 import { project } from '../render/projection'
 import { drawFrame } from '../render/draw'
 import { stepAndDrawFx, type Particle, type Flash } from '../render/fx'
+import { makeFragments } from '../render/drawFragments'
 
 /** 俯仰上限，防止球体翻面 */
 const X_LIMIT = 1.25
@@ -100,6 +101,8 @@ export function useGraph(
   const effectsActiveRef = useRef(false)
   /** 当前帧的缩放。悬停和点击按它算，否则收紧时命中位置会错 */
   const frameScaleRef = useRef(1)
+  /** 漂动片段：形状随机，位置是时间的纯函数 */
+  const fragmentsRef = useRef(makeFragments(opts.categories.map((c) => c.color)))
   const particlesRef = useRef<Particle[]>([])
   const flashesRef = useRef<Flash[]>([])
   /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
@@ -320,7 +323,8 @@ export function useGraph(
         mergeT: m.t,
         adjacency: adjacencyRef.current,
         cloud,
-        linkAmount
+        linkAmount,
+        fragments: fragmentsRef.current
       })
 
       // 粒子在节点之上、同一张画布上绘制：落地那一帧的闪光正好盖住新节点

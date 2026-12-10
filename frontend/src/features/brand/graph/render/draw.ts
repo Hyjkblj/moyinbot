@@ -9,6 +9,7 @@ import { drawBackdrop, drawHover } from './drawEffects'
 import { drawLinks, drawBridges } from './drawLinks'
 import { drawNodes } from './drawNodes'
 import { drawCloud } from './drawCloud'
+import { drawFragments, type Fragment } from './drawFragments'
 
 export interface DrawInput {
   ctx: CanvasRenderingContext2D
@@ -31,10 +32,12 @@ export interface DrawInput {
   cloud: number
   /** 0 = 节点各自独立不连线，1 = 正常连线 */
   linkAmount: number
+  /** 漂在画面上的小片段 */
+  fragments: Fragment[]
 }
 
 export function drawFrame(inp: DrawInput): void {
-  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency, cloud, linkAmount } = inp
+  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency, cloud, linkAmount, fragments } = inp
 
   // 清屏
   ctx.clearRect(0, 0, w, h)
@@ -45,8 +48,9 @@ export function drawFrame(inp: DrawInput): void {
       ? new Set([inter.selected, ...(adjacency[inter.selected] ?? [])])
       : null
 
-  // 图层顺序：背景 → 边 → 桥 → 节点 → 交互反馈
+  // 图层顺序：背景 → 漂动片段 → 边 → 桥 → 点云 → 节点 → 交互反馈
   drawBackdrop({ ctx, cx, cy, scale, mergeMode })
+  drawFragments({ ctx, w, h, time, fragments })
   drawLinks({ ctx, nodes, links, screen, visible, inter, selection, linkAmount })
   if (mergeMode) {
     drawBridges({ ctx, nodes, bridges, screen, mergeT })
