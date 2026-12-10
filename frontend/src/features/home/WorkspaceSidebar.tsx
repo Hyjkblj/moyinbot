@@ -25,13 +25,16 @@ type SidebarContextValue = {
 };
 
 const SidebarContext = createContext<SidebarContextValue | null>(null);
+/** Both rails open at this width, so teacher and student match by default. */
+const DEFAULT_SIDEBAR_WIDTH = 292;
+
 const clampWidth = (width: number) => Math.max(220, Math.min(420, width));
 
 function readWidth(scope: SidebarScope) {
   try {
     const saved = Number(window.localStorage.getItem(`moyin-sidebar-width:${scope}`));
-    return saved > 0 && Number.isFinite(saved) ? clampWidth(saved) : 292;
-  } catch { return 292; }
+    return saved > 0 && Number.isFinite(saved) ? clampWidth(saved) : DEFAULT_SIDEBAR_WIDTH;
+  } catch { return DEFAULT_SIDEBAR_WIDTH; }
 }
 
 function readCollapsed(scope: SidebarScope) {
@@ -61,7 +64,12 @@ export function WorkspaceSidebarProvider({ children, className, scope }: {
     if (restoreFocus) requestAnimationFrame(() => trigger.current?.focus());
   }, []);
   const openMobile = useCallback(() => setMobileOpen(true), []);
-  const toggleCollapsed = useCallback(() => setCollapsed(value => !value), []);
+  const toggleCollapsed = useCallback(() => {
+    // Expanding returns to the default width instead of reusing whatever the
+    // rail was dragged to. Collapsing keeps the current width untouched.
+    if (collapsed) setWidth(DEFAULT_SIDEBAR_WIDTH);
+    setCollapsed(!collapsed);
+  }, [collapsed]);
 
   useEffect(() => {
     if (resizing) return;
@@ -231,7 +239,7 @@ function WorkspaceSidebarResizeHandle() {
     }}
     onLostPointerCapture={() => { drag.current = null; setResizing(false); }}
     onPointerCancel={() => { drag.current = null; setResizing(false); }}
-    onDoubleClick={() => { if (!resizing) setWidth(292); }}
+    onDoubleClick={() => { if (!resizing) setWidth(DEFAULT_SIDEBAR_WIDTH); }}
     onKeyDown={event => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
