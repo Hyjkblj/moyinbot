@@ -114,7 +114,7 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     (node, deg) => setSelected(node ? { node, deg } : null),
     (node, x, y) => setHover(node ? { node, x, y } : null),
   );
-  const grow = graph.grow;
+  const emit = graph.emit;
 
   // 常驻标签：节点数固定后挑一次，之后跟随屏幕坐标
   const labelNodes = useMemo(() => {
@@ -125,26 +125,20 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     }).filter((n): n is NodeSpec => Boolean(n));
   }, []);
 
-  // 每 5 秒长出一批节点。依赖 grow（useCallback 稳定）而不是 graph——后者每次
-  // 渲染都是新对象，依赖它会让选中节点时的重渲染重置定时器。
+  // 每 5 秒发射一束粒子，落地时才真正长出节点——节点是飞进来的，不是在球面上
+  // 凭空冒出来的。依赖 emit（useCallback 稳定）而不是 graph——后者每次渲染都是
+  // 新对象，依赖它会让选中节点时的重渲染重置定时器。
+  const emitRef = useRef(emit);
+  emitRef.current = emit;
   useEffect(() => {
+    let cursor = 0;
     const timer = window.setInterval(() => {
-      grow((existing) => {
-        if (existing.length >= GROW_LIMIT) return { nodes: [], links: [] };
-        const nodes: NodeSpec[] = [];
-        const links: LinkSpec[] = [];
-        for (let k = 0; k < GROW_BATCH; k++) {
-          const index = existing.length + nodes.length;
-          const cat = CATEGORIES[index % CATEGORIES.length];
-          const parent = existing[(index * 7) % existing.length];
-          nodes.push(mockNode(index, cat, parent?.base ?? [0, 0, 1], index));
-          if (parent) links.push({ a: existing.indexOf(parent), b: index, kind: "same" as const });
-        }
-        return { nodes, links };
-      });
+      const cat = CATEGORIES[cursor % CATEGORIES.length];
+      cursor += 1;
+      emitRef.current(cat.key, GROW_BATCH);
     }, GROW_EVERY_MS);
     return () => window.clearInterval(timer);
-  }, [grow]);
+  }, []);
 
   // 标签跟随节点位置：画布每帧都在转，标签需要跟着走。这里读 hook 暴露的屏幕
   // 坐标而不是自己投影，避免和渲染层算出两套位置。

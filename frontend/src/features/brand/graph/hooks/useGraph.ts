@@ -7,6 +7,10 @@ import { useRef, useEffect, useCallback, useState } from 'react'
 import type { NodeSpec, LinkSpec, Category, Camera, Interaction, ScreenNode, Vec3 } from '../core/types'
 import { project } from '../render/projection'
 import { drawFrame } from '../render/draw'
+import { stepAndDrawFx, type Particle, type Flash } from '../render/fx'
+
+/** 俯仰上限，防止球体翻面 */
+const X_LIMIT = 1.25
 
 export interface UseGraphOptions {
   categories: Category[]
@@ -39,6 +43,8 @@ export interface GraphApi {
   adjacency: number[][]
   /** Append nodes and their links; link indices are absolute. */
   grow: (make: (existing: NodeSpec[]) => { nodes: NodeSpec[]; links: LinkSpec[] }) => void
+  // 发射一束飞向该类别质心的粒子；第一颗落地时插入节点
+  emit: (catKey: string, count?: number) => void
 }
 
 export function useGraph(
@@ -66,6 +72,13 @@ export function useGraph(
   const t0Ref = useRef(0)
   const lastRef = useRef(0)
   const dragRef = useRef({ active: false, x: 0, y: 0, moved: false })
+  /** 松手后的角速度（弧度/帧，60fps 基准），指数衰减 */
+  const inertiaRef = useRef({ x: 0, y: 0 })
+  /** 视差目标：鼠标位置换算出的倾角 */
+  const tiltRef = useRef({ x: 0, y: 0 })
+  const lastMoveRef = useRef(0)
+  const particlesRef = useRef<Particle[]>([])
+  const flashesRef = useRef<Flash[]>([])
   const [uiState, setUiState] = useState({ selected: -1, mergeOn: false, mergeT: 0, activeCategory: null as string | null })
 
   // ---- 构建场景 ----
@@ -155,14 +168,32 @@ export function useGraph(
       inter.selFade += (selTarget - inter.selFade) * 0.14
       if (Math.abs(selTarget - inter.selFade) < 0.003) inter.selFade = selTarget
 
-      // 旋转：未融合时统一转，融合时两团反向转
-      if (m.on) {
-        rotLRef.current += 0.00028
-        rotRRef.current += -0.00016
+      // 自转：拖拽时暂停；悬停时减速到几乎静止，方便看清节点
+      const SPIN = 0.00022
+      const speed = dragRef.current.active ? 0
+        : inter.hovered >= 0 ? SPIN * 0.18
+        : inter.activeCategory ? SPIN * 0.45
+        : SPIN
+      cam.rotY += speed
+
+      // 惯性：松手后继续转，按实际帧间隔推进（60fps 基准），高刷屏上不会飞出去
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastRef.current) / 1000))
+      lastRef.current = now
+      const k = dt * 60
+      const inertia = inertiaRef.current
+      if (!dragRef.current.active && (Math.abs(inertia.x) > 0.00002 || Math.abs(inertia.y) > 0.00002)) {
+        // 俯仰接近极限时提前衰减，避免撞上限后硬停
+        const headroom = Math.max(0, 1 - Math.abs(cam.rotX) / X_LIMIT)
+        cam.rotY += inertia.y * k
+        cam.rotX = Math.max(-X_LIMIT, Math.min(X_LIMIT, cam.rotX + inertia.x * k * headroom))
+        const damp = Math.pow(0.94, k)
+        inertia.x *= damp
+        inertia.y *= damp
       }
-      cam.rotY += dragRef.current.active ? 0 : 0.00022
-      cam.parX += (0 - cam.parX) * 0.02
-      cam.parY += (0 - cam.parY) * 0.0008
+
+      // 视差只改偏移量，不把基础朝向拉回去（否则会抵消拖拽结果）
+      cam.parX += (tiltRef.current.x - cam.parX) * 0.02
+      cam.parY += (tiltRef.current.y - cam.parY) * 0.0008
 
       // 新增节点的高亮随时间退去
       for (const n of nodesRef.current) {
@@ -199,6 +230,29 @@ export function useGraph(
         adjacency: adjacencyRef.current
       })
 
+      // 粒子在节点之上、同一张画布上绘制：落地那一帧的闪光正好盖住新节点
+      if (particlesRef.current.length || flashesRef.current.length) {
+        const W = canvas.width / (window.devicePixelRatio || 1)
+        const H = canvas.height / (window.devicePixelRatio || 1)
+        const nodes = nodesRef.current
+        const screen = proj.screen
+        const centroidOf = (catKey: string) => {
+          let sx = 0, sy = 0, n = 0
+          for (let i = 0; i < nodes.length; i++) {
+            if (nodes[i].cat.key !== catKey) continue
+            if (screen[i].z < 0.1) continue          // 只取前半球
+            sx += screen[i].x; sy += screen[i].y; n++
+          }
+          return n ? { x: sx / n, y: sy / n } : null
+        }
+        const res = stepAndDrawFx(
+          ctx, W, H, particlesRef.current, flashesRef.current, k, centroidOf
+        )
+        particlesRef.current = res.particles
+        flashesRef.current = res.flashes
+        for (const p of res.landed) addLanded(p.catKey)
+      }
+
       rafRef.current = requestAnimationFrame(loop)
     }
 
@@ -211,6 +265,86 @@ export function useGraph(
       ro.disconnect()
     }
   }, [canvasRef, buildBase, opts])
+
+  // ---- 新节点：粒子落地时插入 ----
+  /** 落地位置贴着指定类别色团，并与同类最近的 3 个节点连线 */
+  const addLanded = useCallback((catKey: string) => {
+    const nodes = nodesRef.current
+    const same: number[] = []
+    for (let i = 0; i < nodes.length; i++) if (nodes[i].cat.key === catKey) same.push(i)
+    if (!same.length) return
+    const anchor = nodes[same[(Math.random() * same.length) | 0]]
+    const jx = (Math.random() - 0.5) * 0.16
+    const jy = (Math.random() - 0.5) * 0.16
+    const jz = (Math.random() - 0.5) * 0.16
+    const m = Math.hypot(anchor.base[0] + jx, anchor.base[1] + jy, anchor.base[2] + jz) || 1
+    const v: Vec3 = [(anchor.base[0] + jx) / m, (anchor.base[1] + jy) / m, (anchor.base[2] + jz) / m]
+
+    const index = nodes.length
+    const node: NodeSpec = {
+      id: `${catKey}-${index}`,
+      cat: anchor.cat,
+      base: v,
+      shell: Math.min(1, anchor.shell + 0.02),
+      r: 2.6,
+      side: 0,
+      title: `${anchor.cat.zh} #${index}`,
+      summary: anchor.summary,
+      tags: anchor.tags,
+      backlinks: anchor.backlinks,
+      phase: Math.random() * Math.PI * 2,
+      heat: 1,
+    }
+    const near = same
+      .map((k) => {
+        const b = nodes[k].base
+        const d = (b[0] - v[0]) ** 2 + (b[1] - v[1]) ** 2 + (b[2] - v[2]) ** 2
+        return { k, d }
+      })
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 3)
+    nodesRef.current = [...nodes, node]
+    linksRef.current = [
+      ...linksRef.current,
+      ...near.map((o) => ({ a: index, b: o.k, kind: 'same' as const })),
+    ]
+    rebuildAdj()
+  }, [rebuildAdj])
+
+  /**
+   * 发射一束粒子。全部粒子共享一个落点，第一颗落地时插入节点。
+   * 起点在面板边缘，中继点往一侧甩出去，路径才是一道弧而不是一条直线。
+   */
+  const emit = useCallback((catKey: string, count = 12) => {
+    const cat = opts.categories.find((c) => c.key === catKey)
+    if (!cat) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const rect = canvas.getBoundingClientRect()
+    const sx = rect.width + 8
+    const sy = rect.height * (0.25 + Math.random() * 0.2)
+    const gx = rect.width * 0.62 + Math.random() * rect.width * 0.12
+    const gy = rect.height * (0.62 + Math.random() * 0.22)
+    const burst: Particle[] = []
+    for (let i = 0; i < count; i++) {
+      burst.push({
+        catKey,
+        color: cat.color,
+        sx: sx + (Math.random() - 0.5) * 36,
+        sy: sy + (Math.random() - 0.5) * 8,
+        gx: gx + (Math.random() - 0.5) * 12,
+        gy: gy + (Math.random() - 0.5) * 40,
+        delay: i * 0.028 + Math.random() * 0.05,
+        dur: 0.8 + Math.random() * 0.22,
+        jx: (Math.random() - 0.5) * 30,
+        jy: (Math.random() - 0.5) * 30,
+        size: 1.1 + Math.random() * 1.4,
+        t: 0,
+        isLead: i === 0,
+      })
+    }
+    particlesRef.current = [...particlesRef.current, ...burst]
+  }, [canvasRef, opts.categories])
 
   // ---- 交互 ----
   const selectNode = useCallback((i: number) => {
@@ -303,6 +437,8 @@ export function useGraph(
     }
     const onDown = (e: MouseEvent) => {
       dragRef.current = { active: true, x: e.clientX, y: e.clientY, moved: false }
+      inertiaRef.current = { x: 0, y: 0 }
+      lastMoveRef.current = performance.now()
       // MouseEvent carries no pointerId; a mousedown is always the primary pointer.
       canvas.setPointerCapture?.(1)
     }
@@ -316,8 +452,27 @@ export function useGraph(
       if (dx || dy) d.moved = true
       const cam = camRef.current
       const K = 1 / cam.scale
+      // 跟手阶段：直接写朝向，不加缓动
       cam.rotY += dx * K
-      cam.rotX = Math.max(-1.25, Math.min(1.25, cam.rotX + dy * K))
+      cam.rotX = Math.max(-X_LIMIT, Math.min(X_LIMIT, cam.rotX + dy * K))
+
+      // 记录释放速度（滑动平均，避免最后几帧抖动）
+      const mvNow = performance.now()
+      const mdt = Math.min(0.05, Math.max(0.004, (mvNow - lastMoveRef.current) / 1000))
+      lastMoveRef.current = mvNow
+      const perFrame = mdt * 60
+      const inertia = inertiaRef.current
+      inertia.y = inertia.y * 0.4 + (dx * K / perFrame) * 0.6
+      inertia.x = inertia.x * 0.4 + (dy * K / perFrame) * 0.6
+    }
+
+    // 视差：鼠标位置轻微带动球体倾角（拖拽时不参与，避免和手势打架）
+    const onParallax = (e: MouseEvent) => {
+      if (dragRef.current.active) return
+      const rect = canvas.getBoundingClientRect()
+      const nx = (e.clientX - rect.left) / rect.width - 0.5
+      const ny = (e.clientY - rect.top) / rect.height - 0.5
+      tiltRef.current = { x: ny * 0.22, y: nx * 0.5 }
     }
     const onUp = (e: MouseEvent) => {
       const d = dragRef.current
@@ -338,7 +493,9 @@ export function useGraph(
     window.addEventListener('mousemove', onMoveDrag)
     window.addEventListener('mouseup', onUp)
     canvas.addEventListener('mouseleave', onLeave)
+    window.addEventListener('mousemove', onParallax)
     return () => {
+      window.removeEventListener('mousemove', onParallax)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mousedown', onDown)
       window.removeEventListener('mousemove', onMoveDrag)
@@ -353,6 +510,7 @@ export function useGraph(
     screenRef,
     selectNode,
     grow,
+    emit,
     setCategory,
     setMerge,
     tweenMerge,
