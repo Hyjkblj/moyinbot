@@ -101,8 +101,8 @@ export function useGraph(
   const effectsActiveRef = useRef(false)
   /** 当前帧的缩放。悬停和点击按它算，否则收紧时命中位置会错 */
   const frameScaleRef = useRef(1)
-  /** 漂动片段：形状随机，位置是时间的纯函数 */
-  const fragmentsRef = useRef(makeFragments(opts.categories.map((c) => c.color)))
+  /** 漂动片段：形状随机，位置在生成时定好，之后是时间的纯函数 */
+  const fragmentsRef = useRef<ReturnType<typeof makeFragments>>([])
   const particlesRef = useRef<Particle[]>([])
   const flashesRef = useRef<Flash[]>([])
   /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
@@ -175,6 +175,13 @@ export function useGraph(
       cam.cx = rect.width / 2
       cam.cy = rect.height / 2
       cam.scale = Math.min(rect.width, rect.height) * (rect.width < 560 ? 0.38 : 0.455)
+      // 画布变了就重排片段：球的大小跟着变，能放片段的地方也跟着变
+      fragmentsRef.current = makeFragments(
+        opts.categories.map((c) => c.color),
+        18,
+        7,
+        { w: rect.width, h: rect.height, cx: cam.cx, cy: cam.cy, exclusion: cam.scale * 1.06 }
+      )
     }
     resize()
     const ro = new ResizeObserver(resize)

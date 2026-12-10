@@ -1,15 +1,19 @@
 /**
  * render/drawFragments.ts —— 漂在画面上的小片段
  *
- * 和图谱无关的一层：几个小东西在整个画面上无规则地游走，形状随机——一小段图、
+ * 和图谱无关的一层：几个小东西在整个画布上无规则地游走，形状随机——一小段图、
  * 一条线段、一个点、一个小球。它们只做氛围，不参与任何交互。
  *
- * 运动是几层不同频率的正弦叠在一起，看起来没有固定轨迹，但位置是时间的纯函数，
- * 不需要存状态，所以不会因为丢帧而漂移。
+ * 位置在生成时就定好：拒绝采样，直到这个片段整个漂移范围都落在画布内、且在球体
+ * 之外。之后每一帧只是时间的纯函数，不存状态，丢帧也不会漂移。
  */
 import { rgba } from './color'
 
 const TAU = Math.PI * 2
+/** 离画布边缘至少这么远 */
+const EDGE = 16
+/** 漂移幅度的上限倍数（慢层 + 快层） */
+const DRIFT_MAX = 1.25
 
 export type FragmentKind = 'graph' | 'segment' | 'dot' | 'orb'
 
@@ -37,6 +41,15 @@ export interface Fragment {
   edges: [number, number][]
 }
 
+export interface FragmentGeometry {
+  w: number
+  h: number
+  cx: number
+  cy: number
+  /** 球心到球面外沿的半径，含呼吸扩散的余量 */
+  exclusion: number
+}
+
 export interface DrawFragmentsInput {
   ctx: CanvasRenderingContext2D
   w: number
@@ -56,9 +69,15 @@ function seeded(seed: number) {
   }
 }
 
-export function makeFragments(colors: string[], count = 9, seed = 7): Fragment[] {
+export function makeFragments(
+  colors: string[],
+  count = 18,
+  seed = 7,
+  geom?: FragmentGeometry
+): Fragment[] {
   const rnd = seeded(seed)
   const out: Fragment[] = []
+
   for (let i = 0; i < count; i++) {
     const kind = KINDS[i % KINDS.length]
     const verts: [number, number][] = []
@@ -73,25 +92,61 @@ export function makeFragments(colors: string[], count = 9, seed = 7): Fragment[]
       }
       edges.push([n - 1, 0])
     }
-    const ax = 40 + rnd() * 90
-    const ay = 30 + rnd() * 70
-    // 漂移幅度最大是 1.25 倍（快层叠加），基准点留出这段余量，片段才不会飘出画面
-    const padX = (ax * 1.25 + 40) / 1200
-    const padY = (ay * 1.25 + 40) / 800
+
+    const baseSize = 16 + rnd() * 20
+
+    // 沿球外的可用区域取点，而不是在整张画布上取点再拒绝：球占掉中央，
+    // 均匀撒点大部分都会落在球里。角度按序号均分并抖动，片段不会全堆到同一侧。
+    let placed: { bx: number; by: number; ax: number; ay: number; size: number } | null = null
+    for (let attempt = 0; attempt < 160 && !placed; attempt++) {
+      // 漂移和形状一起收小：球占掉大半画布时，角落里只容得下小而慢的片段
+      const shrink = 1 - (attempt / 160) * 0.9
+      const ax = (30 + rnd() * 70) * shrink
+      const ay = (24 + rnd() * 56) * shrink
+      const size = baseSize * (0.45 + 0.55 * shrink)
+      if (!geom) { placed = { bx: rnd(), by: rnd(), ax, ay, size }; break }
+
+      const reach = size + EDGE
+      const ang = ((i + rnd()) / count) * TAU
+      const dirX = Math.cos(ang)
+      const dirY = Math.sin(ang)
+      // 从球心沿这个方向走到画布边缘有多远
+      const tMax = Math.min(
+        dirX > 1e-6 ? (geom.w - reach - geom.cx) / dirX : dirX < -1e-6 ? (reach - geom.cx) / dirX : Infinity,
+        dirY > 1e-6 ? (geom.h - reach - geom.cy) / dirY : dirY < -1e-6 ? (reach - geom.cy) / dirY : Infinity
+      )
+      const tMin = geom.exclusion + reach
+      if (!(tMax > tMin)) continue
+
+      const t = tMin + rnd() * (tMax - tMin)
+      const px = geom.cx + dirX * t
+      const py = geom.cy + dirY * t
+
+      // 漂移盒也要整个在画布内、且离球心足够远
+      const x0 = px - ax * DRIFT_MAX - reach
+      const x1 = px + ax * DRIFT_MAX + reach
+      const y0 = py - ay * DRIFT_MAX - reach
+      const y1 = py + ay * DRIFT_MAX + reach
+      if (x0 < 0 || x1 > geom.w || y0 < 0 || y1 > geom.h) continue
+      const nx = Math.max(x0, Math.min(x1, geom.cx))
+      const ny = Math.max(y0, Math.min(y1, geom.cy))
+      if (Math.hypot(nx - geom.cx, ny - geom.cy) < geom.exclusion) continue
+
+      placed = { bx: px / geom.w, by: py / geom.h, ax, ay, size }
+    }
+    // 试完都放不下就不画这个片段：宁可少一个，也不要压在球上
+    if (!placed) continue
+
     out.push({
       kind,
       color: colors[i % colors.length],
-      bx: padX + rnd() * Math.max(0, 1 - padX * 2),
-      by: padY + rnd() * Math.max(0, 1 - padY * 2),
-      ax,
-      ay,
+      ...placed,
       fx: 0.05 + rnd() * 0.09,
       fy: 0.04 + rnd() * 0.08,
       px: rnd() * TAU,
       py: rnd() * TAU,
       spin: (rnd() - 0.5) * 0.25,
       phase: rnd() * TAU,
-      size: 16 + rnd() * 20,
       verts,
       edges,
     })
