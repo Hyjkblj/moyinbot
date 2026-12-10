@@ -16,22 +16,35 @@ import { neighborLinker } from "./graph/modules/linkers";
 import { bridgePlan } from "./graph/modules/mergers";
 import type { Category, LinkSpec, NodeSpec, Vec3 } from "./graph/core/types";
 
+/**
+ * 十个类别。原先六个是流程化的名字（项目 / 决策 / 来源 / 日志），读起来像
+ * 工单；这里换成生活里的切面，节点内容也跟着变成主观的记录。
+ */
 const CATEGORIES: Category[] = [
   { key: "people", zh: "人物", en: "People", color: "#5B9DF9", count: 0 },
-  { key: "projects", zh: "项目", en: "Projects", color: "#4CC3A5", count: 0 },
-  { key: "decisions", zh: "决策", en: "Decisions", color: "#F0866B", count: 0 },
-  { key: "ideas", zh: "想法", en: "Ideas", color: "#9C7BEA", count: 0 },
-  { key: "sources", zh: "来源", en: "Sources", color: "#5CC2E8", count: 0 },
-  { key: "daily", zh: "日志", en: "Daily", color: "#E5B94A", count: 0 },
+  { key: "moments", zh: "时刻", en: "Moments", color: "#5CC2E8", count: 0 },
+  { key: "moods", zh: "情绪", en: "Moods", color: "#F0866B", count: 0 },
+  { key: "thoughts", zh: "念头", en: "Thoughts", color: "#9C7BEA", count: 0 },
+  { key: "choices", zh: "决定", en: "Choices", color: "#E5B94A", count: 0 },
+  { key: "promises", zh: "约定", en: "Promises", color: "#4CC3A5", count: 0 },
+  { key: "weather", zh: "天气", en: "Weather", color: "#8FA6C9", count: 0 },
+  { key: "things", zh: "物件", en: "Things", color: "#D98BA8", count: 0 },
+  { key: "places", zh: "地方", en: "Places", color: "#A3C46C", count: 0 },
+  { key: "sounds", zh: "声音", en: "Sounds", color: "#E8A15C", count: 0 },
 ];
 
+/** 每个类别在球面上偏向哪一侧。十个方向大致均布，聚团才不会互相挤在一起 */
 const CLUSTERS: Record<string, Vec3> = {
-  sources: [0.3, -0.86, -0.42],
-  projects: [-0.62, -0.44, -0.65],
   people: [0.42, 0.78, -0.46],
-  ideas: [0.18, 0.08, 0.98],
-  decisions: [-0.8, 0.34, 0.49],
-  daily: [0.86, 0.3, 0.42],
+  moments: [0.3, -0.86, -0.42],
+  moods: [-0.62, -0.44, -0.65],
+  thoughts: [0.18, 0.08, 0.98],
+  choices: [-0.8, 0.34, 0.49],
+  promises: [0.86, 0.3, 0.42],
+  weather: [-0.25, 0.9, 0.36],
+  things: [0.7, -0.5, 0.5],
+  places: [-0.35, -0.6, 0.72],
+  sounds: [-0.7, 0.6, -0.38],
 };
 
 /**
@@ -39,12 +52,16 @@ const CLUSTERS: Record<string, Vec3> = {
  * 全部是虚构示例，不来自任何真实记录。
  */
 const MOCK_TITLES: Record<string, string[]> = {
-  people: ["林岚", "老周", "阿臻", "小满", "陈老师", "值日生"],
-  projects: ["放映计划", "毕业展", "社团招新", "校庆筹备", "春游", "读书会"],
-  decisions: ["再等等", "就这样吧", "换个方向", "先放一放", "定了", "回头再说"],
-  ideas: ["突然想到", "半夜的念头", "记下来", "也许可以", "想试试", "留着"],
-  sources: ["周三的雨", "傍晚的天台", "食堂门口", "图书馆三楼", "操场看台", "放学路上"],
-  daily: ["有点累", "今天还行", "挺开心的", "有点想睡", "在想事情", "发会儿呆"],
+  people: ["林岚", "老周", "阿臻", "小满", "陈老师", "值日生", "室友阿宁", "班长", "门卫大爷", "乐队主唱", "隔壁班的那个"],
+  moments: ["周三的雨", "傍晚的天台", "食堂门口", "图书馆三楼", "操场看台", "放学路上", "凌晨的便利店", "阳台的黄昏", "晚自习停电", "运动会那天"],
+  moods: ["有点累", "今天还行", "挺开心的", "有点想睡", "在想事情", "发会儿呆", "说不出的闷", "突然很轻", "有点紧张", "莫名安心"],
+  thoughts: ["突然想到", "半夜的念头", "记下来", "也许可以", "想试试", "留着", "算了", "以后再说", "原来如此", "差点忘了"],
+  choices: ["再等等", "就这样吧", "换个方向", "先放一放", "定了", "回头再说", "不改了", "赌一把", "还是算了", "就这么办"],
+  promises: ["周五见", "老地方", "到时候再说", "下次一定", "等我", "别忘了", "说好了", "拉钩", "明年再看", "毕业以后"],
+  weather: ["晴转多云", "台风天", "梅雨季", "起雾的早晨", "雪后的操场", "闷热的午后", "晚风很凉", "太阳很好", "快下雨了", "入秋第一场"],
+  things: ["那本笔记", "旧球鞋", "录音带", "半张票根", "褪色的照片", "钥匙串", "断了的橡皮", "传纸条", "那个水杯", "一张书签"],
+  places: ["教学楼天台", "操场看台", "图书馆三楼", "食堂二楼", "宿舍阳台", "校门口", "篮球场边", "实验楼走廊", "楼梯转角", "小卖部"],
+  sounds: ["晚自习的铃声", "下课的喧闹", "走廊的脚步", "雨打窗户", "广播里的歌", "远处的吉他", "操场上的喊声", "翻书的声音", "有人喊我名字", "很安静"],
 };
 
 const MOCK_NOTES = [
@@ -56,20 +73,39 @@ const MOCK_NOTES = [
   "那天风很大，我们沿着操场走了很久。",
   "当时觉得很难，现在看好像也没什么。",
   "只留下一个很短的瞬间，和一句话。",
+  "记得那天的天气，不记得为什么难过。",
+  "有人在旁边笑，我假装没听见。",
+  "本来想说点什么，最后还是咽回去了。",
+  "很久以后才明白那是什么意思。",
+  "说的时候很认真，后来谁也没再提。",
+  "那天走了很远的路，回家时天已经黑了。",
+  "现在想起来，只觉得那时的自己很陌生。",
+  "好像什么都没发生，又好像什么都变了。",
+  "如果当时多说一句，大概会不一样。",
+  "我记得那个位置，也记得那天的沉默。",
+  "后来我们都去了不同的地方。",
+  "只是一句话，我却记了整整一个学期。",
 ];
 
-const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定"];
+const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定", "季节", "物件", "地方", "声音", "夏天", "冬天", "很久以后", "那天"];
 
 const NODE_COUNT = 420;
 const GROW_EVERY_MS = 5000;
 const GROW_LIMIT = 1200;
 
 /** 常驻标签：只标少数几个节点，避免 400+ 节点全标 */
+/** 标签占位：宽按字数估算（11.5px 中文约等于一个字宽），高是药丸本身的高度 */
+const LABEL_CHAR_W = 12;
+const LABEL_PAD_X = 34;
+const LABEL_H = 30;
+const LABEL_GAP = 8;
+
 const LABEL_FRACTION: { key: string; frac: number }[] = [
-  { key: "projects", frac: 0.4 },
-  { key: "decisions", frac: 0.25 },
-  { key: "ideas", frac: 0.3 },
-  { key: "sources", frac: 0.62 },
+  { key: "people", frac: 0.4 },
+  { key: "moods", frac: 0.25 },
+  { key: "thoughts", frac: 0.3 },
+  { key: "moments", frac: 0.62 },
+  { key: "places", frac: 0.5 },
 ];
 
 const baseLayout = clusteredLayout(CLUSTERS);
@@ -151,17 +187,34 @@ export function BrandGraph({ className = "" }: { className?: string }) {
       const nodes = nodesRef.current;
       const screen = screenRef.current;
       if (!nodes.length || !screen.length) return;
-      setLabels(
-        labelNodes.flatMap((node) => {
+      // 先按深度排序：靠前的标签优先占位，被挡掉的是离镜头远的那个。
+      const candidates = labelNodes
+        .flatMap((node) => {
           // 按 id 匹配：labelNodes 是独立生成的节点对象，和 hook 内部的不是同一
           // 批引用，indexOf 永远返回 -1。
           const idx = nodes.findIndex((n) => n.id === node.id);
           const s = screen[idx];
           // 转到背面的节点不标，避免标签压在看不见的节点上
           if (idx < 0 || !s || s.z < 0) return [];
-          return [{ node, x: s.x, y: s.y }];
-        }),
-      );
+          return [{ node, x: s.x, y: s.y, z: s.z }];
+        })
+        .sort((a, b) => b.z - a.z);
+
+      // 球体在转，两个标签迟早会转到同一处。宁可少标一个，也不要叠在一起。
+      // 标签从节点向右展开，所以占位范围是 [x, x + 宽度]，不是以 x 为中心；
+      // 按中心距判断会让两个右对齐的药丸边缘叠在一起。
+      const placed: typeof candidates = [];
+      for (const c of candidates) {
+        const cw = c.node.title.length * LABEL_CHAR_W + LABEL_PAD_X;
+        const hit = placed.some((p) => {
+          const pw = p.node.title.length * LABEL_CHAR_W + LABEL_PAD_X;
+          const overlapX = c.x < p.x + pw + LABEL_GAP && p.x < c.x + cw + LABEL_GAP;
+          const overlapY = Math.abs(p.y - c.y) < LABEL_H;
+          return overlapX && overlapY;
+        });
+        if (!hit) placed.push(c);
+      }
+      setLabels(placed.map(({ node, x, y }) => ({ node, x, y })));
     }, 120);
     return () => window.clearInterval(id);
   }, [nodesRef, screenRef, labelNodes]);
