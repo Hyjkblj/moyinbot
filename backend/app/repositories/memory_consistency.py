@@ -265,7 +265,7 @@ def evaluate(task, fields, decisions, *, complete):
         outcome = "conflict"
     elif statuses == {"consistent"}:
         outcome = "step_passed"
-    return {"outcome": outcome, "items": items}
+    return {"outcome": outcome, "coverage": "complete" if complete else "partial", "items": items}
 
 
 @command

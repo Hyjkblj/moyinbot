@@ -11,7 +11,7 @@ from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
 
 MAX_RECORDS = 256
-MAX_CANDIDATES = 48
+MAX_CANDIDATES = 96
 MAX_SESSIONS = 48
 MAX_SESSION_BYTES = 32 * 1024 * 1024
 _EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered", "flow.document_fragment"}

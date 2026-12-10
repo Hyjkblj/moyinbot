@@ -9,14 +9,25 @@ _VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
 _LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
 
 
+CONSISTENCY_KINDS = frozenset({"form", "file", "answer_sheet"})
+DEFAULT_RULE_TEXT = (
+    "比对本次提交的每个字段值与学生的已有记录，判断是否为同一事实且值一致。"
+    "仅在同主体、同属性、同时间段内值明确不兼容时判定冲突。"
+    "信息缺失或无法确定时标记为未决，不判定冲突。"
+)
+
+
 def private_submission(node: dict) -> bool:
-    return node.get("kind") in {"form", "file"} and node.get("consistencyReview") is not None
+    return node.get("kind") in CONSISTENCY_KINDS
 
 
 def compile_consistency(node: dict) -> dict | None:
+    if node.get("kind") not in CONSISTENCY_KINDS:
+        return None
     rule = node.get("consistencyReview")
     if rule is None:
-        return None
+        return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce",
+                "ruleText": DEFAULT_RULE_TEXT, "variables": [], "cells": []}
     if (not isinstance(rule, dict) or set(rule) - {"mode", "ruleText", "modelCardId", "cells"}
             or rule.get("mode", "enforce") not in ("observe", "enforce")
             or node.get("kind") not in {"form", "file"}):
@@ -38,9 +49,9 @@ def compile_consistency(node: dict) -> dict | None:
         template = node.get("templateAsset")
         if (
             not isinstance(template, dict) or not str(template.get("originalName", "")).lower().endswith(".xlsx")
-            or not isinstance(cells, list) or len(cells) > 20
+            or not isinstance(cells, list) or len(cells) > 50
         ):
-            raise ValueError("文件一致性审核需要固定 XLSX 模板，最多登记 20 个校验单元格")
+            raise ValueError("文件一致性审核需要固定 XLSX 模板，最多登记 50 个校验单元格")
         normalized = []
         for cell in cells:
             if (

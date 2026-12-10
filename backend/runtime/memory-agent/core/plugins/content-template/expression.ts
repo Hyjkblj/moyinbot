@@ -137,3 +137,18 @@ export function evaluateExpression(expr: Expr, values: Record<string, VariableVa
 }
 
 export function expressionIsUnknown(value: unknown): boolean { return value === UNKNOWN }
+/**
+ * Evaluate a question condition against resolved variable values.
+ * Returns true when the expression holds, false when it does not,
+ * and null when any referenced variable is unavailable.
+ */
+export function evaluateCondition(
+  source: string,
+  values: Record<string, VariableValue>,
+): boolean | null {
+  const expr = parseExpression(source, () => {})
+  const used = new Set<string>()
+  const result = evaluateExpression(expr, values, used)
+  if (expressionIsUnknown(result)) return null
+  return result === true
+}

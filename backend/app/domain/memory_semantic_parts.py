@@ -1,0 +1,126 @@
+"""Canonical predicates for splitting composite student values into minimal parts."""
+
+import re
+
+MAX_PARTS = 8
+
+_SYNTHETIC = re.compile(r"[^a-z0-9]+")
+_CHINESE = re.compile(r"[\u4e00-\u9fff]+")
+
+# canonical predicate -> Chinese display label
+PREDICATES = {
+    "major_name": "专业名称",
+    "college_name": "学院名称",
+    "class_name": "班级",
+    "class_index": "班级序号",
+    "enrollment_year": "入学年份",
+    "grade_name": "年级",
+    "campus_name": "校区",
+    "student_no": "学号",
+    "student_status": "学籍状态",
+    "enrollment_date": "入学日期",
+    "graduation_date": "预计毕业日期",
+    "study_length": "学制",
+    "study_form": "学习形式",
+    "education_level": "学历层次",
+    "birth_date": "出生年月",
+    "gender": "性别",
+    "ethnicity": "民族",
+    "native_place": "籍贯",
+    "political_status": "政治面貌",
+    "phone_number": "手机号",
+    "id_card_number": "身份证号",
+    "mailing_address": "通讯地址",
+    "dormitory": "宿舍",
+    "gpa": "平均绩点",
+    "total_credits": "已修学分",
+    "assessment_score": "体测成绩",
+    "assessment_count": "体测次数",
+    "thesis_category": "研究类别",
+}
+
+# normalized Chinese label -> canonical predicate
+_LABEL_INDEX = {
+    "专业": "major_name",
+    "所在专业": "major_name",
+    "专业名称": "major_name",
+    "学院": "college_name",
+    "学院名称": "college_name",
+    "班级": "class_name",
+    "班级名称": "class_name",
+    "专业班级名": "class_name",
+    "班级序号": "class_index",
+    "年级": "grade_name",
+    "校区": "campus_name",
+    "入学年份": "enrollment_year",
+    "入学时间": "enrollment_year",
+    "入校年份": "enrollment_year",
+    "学号": "student_no",
+    "性别": "gender",
+    "民族": "ethnicity",
+    "籍贯": "native_place",
+    "政治面貌": "political_status",
+    "手机号": "phone_number",
+    "手机号码": "phone_number",
+    "身份证号": "id_card_number",
+    "通讯地址": "mailing_address",
+    "宿舍": "dormitory",
+    "研究类别": "thesis_category",
+}
+
+
+def _compact(text):
+    """Collapse whitespace to a single space and casefold; separators are kept."""
+    return " ".join(str(text).split()).casefold()
+
+
+def normalize_predicate(value):
+    """Return a canonical predicate for a model-supplied name, or None when unknown."""
+    if not isinstance(value, str):
+        return None
+    stripped = " ".join(str(value).split())
+    raw = stripped.casefold()
+    if not raw:
+        return None
+    if stripped in _LABEL_INDEX:
+        return _LABEL_INDEX[stripped]
+    candidate = _SYNTHETIC.sub("_", raw).strip("_")
+    if raw in _LABEL_INDEX:
+        return _LABEL_INDEX[raw]
+    if candidate in PREDICATES:
+        return candidate
+    if candidate in _LABEL_INDEX:
+        return _LABEL_INDEX[candidate]
+    return None
+
+
+def label_for(predicate):
+    """Return the Chinese display label for a canonical predicate."""
+    return PREDICATES.get(predicate)
+
+
+def compose_from_units(value, units):
+    """Return spans when `value` is exactly covered by the given units, else None.
+
+    Strict composition: units must appear in order, abut without gaps, and cover
+    every character. Unrelated units are ignored.
+    """
+    if not isinstance(value, str) or not value or not units:
+        return None
+    spans = []
+    cursor = 0
+    for unit in units:
+        if not isinstance(unit, str) or not unit:
+            continue
+        if not value.startswith(unit, cursor):
+            continue
+        spans.append((cursor, cursor + len(unit)))
+        cursor += len(unit)
+    if not spans or cursor != len(value):
+        return None
+    return spans
+
+
+def allowed_predicates():
+    """Return the canonical predicate list sent to the model."""
+    return sorted(PREDICATES)

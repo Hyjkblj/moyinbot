@@ -16,6 +16,7 @@ _ANSWER_SHEET_KEYS = {"schemaVersion", "questions", "gradingPolicy"}
 _GRADING_POLICY_KEYS = {"maxAttempts", "feedback"}
 _OPTIONAL_GRADING_POLICY_KEYS = {"passingScore", "scoringMode"}
 _COMMON_QUESTION_KEYS = {"id", "type", "content", "required"}
+_CONDITION_KEYS = {"expression", "variables", "source", "optimizedAt", "confirmed"}
 _OPTION_KEYS = {"id", "content"}
 _BLANK_KEYS = {"id", "points"}
 _PRIVATE_KEY_KEYS = {"schemaVersion", "graderVersion", "answers"}
@@ -88,6 +89,22 @@ def validate_public_answer_sheet(
             )
 
 
+def _validate_question_condition(prefix: str, condition: object) -> None:
+    if not isinstance(condition, dict) or set(condition) - _CONDITION_KEYS:
+        raise AnswerSheetConfigError(f"{prefix}条件配置无效")
+    expression = condition.get("expression")
+    if not isinstance(expression, str) or not expression.strip() or len(expression) > 500:
+        raise AnswerSheetConfigError(f"{prefix}条件表达式必须为 1 至 500 字")
+    variables = condition.get("variables")
+    if not isinstance(variables, list) or len(variables) > 8:
+        raise AnswerSheetConfigError(f"{prefix}条件最多引用 8 个变量")
+    for variable in variables:
+        if (not isinstance(variable, dict) or set(variable) != {"ref", "expression"}
+                or not isinstance(variable.get("ref"), str) or not variable["ref"].strip()
+                or not isinstance(variable.get("expression"), str) or not variable["expression"].strip()):
+            raise AnswerSheetConfigError(f"{prefix}条件变量无效")
+
+
 def _validate_public_question(
     title: str,
     index: int,
@@ -112,12 +129,16 @@ def _validate_public_question(
         if question_type == "fill_blank"
         else {"points", "options"}
     )
+    if "condition" in question:
+        expected_keys = expected_keys | {"condition"}
     if set(question) != expected_keys:
         raise AnswerSheetConfigError(f"{prefix}包含未知或缺失配置")
     question_id = question.get("id")
     if not isinstance(question_id, str) or not question_id or question_id in question_ids:
         raise AnswerSheetConfigError(f"{prefix}标识无效或重复")
     question_ids.add(question_id)
+    if "condition" in question:
+        _validate_question_condition(prefix, question["condition"])
     content = question.get("content")
     if not isinstance(content, str):
         raise AnswerSheetConfigError(f"{prefix}题干格式无效")
