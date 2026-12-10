@@ -79,6 +79,8 @@ export function useGraph(
   const lastMoveRef = useRef(0)
   const particlesRef = useRef<Particle[]>([])
   const flashesRef = useRef<Flash[]>([])
+  /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
+  const pendingRef = useRef<Record<string, NodeSpec>>({})
   const [uiState, setUiState] = useState({ selected: -1, mergeOn: false, mergeT: 0, activeCategory: null as string | null })
 
   // ---- 构建场景 ----
@@ -236,14 +238,18 @@ export function useGraph(
         const H = canvas.height / (window.devicePixelRatio || 1)
         const nodes = nodesRef.current
         const screen = proj.screen
+        // 粒子飞向「它即将插入的那个节点」此刻的屏幕位置。球体在转，所以每帧重算，
+        // 落地那一帧正好对上节点出现的位置。
+        //
+        // 不按深度筛掉背面的节点：粒子一旦拿不到落点就会半空消失，节点也就永远
+        // 插不进去。背面的节点照常插入，渲染层按深度压暗，转过来就看得见。
         const centroidOf = (catKey: string) => {
-          let sx = 0, sy = 0, n = 0
-          for (let i = 0; i < nodes.length; i++) {
-            if (nodes[i].cat.key !== catKey) continue
-            if (screen[i].z < 0.1) continue          // 只取前半球
-            sx += screen[i].x; sy += screen[i].y; n++
-          }
-          return n ? { x: sx / n, y: sy / n } : null
+          const pending = pendingRef.current[catKey]
+          if (!pending) return null
+          const p = project([pending], cam, {
+            mergeMode: m.on, mergeT: m.t, mergeSep: m.sep, formScale: opts.formScale,
+          }).screen[0]
+          return { x: p.x, y: p.y }
         }
         const res = stepAndDrawFx(
           ctx, W, H, particlesRef.current, flashesRef.current, k, centroidOf
@@ -267,43 +273,28 @@ export function useGraph(
   }, [canvasRef, buildBase, opts])
 
   // ---- 新节点：粒子落地时插入 ----
-  /** 落地位置贴着指定类别色团，并与同类最近的 3 个节点连线 */
+  /**
+   * 落地：把发射时定好的那个节点插进去，并与同类最近的 3 个节点连线。
+   * 位置在 emit 里就定了，粒子飞向的正是这个位置，所以落地处就是节点出现处。
+   */
   const addLanded = useCallback((catKey: string) => {
+    const node = pendingRef.current[catKey]
+    if (!node) return
+    delete pendingRef.current[catKey]
+
     const nodes = nodesRef.current
+    const index = nodes.length
+    const v = node.base
     const same: number[] = []
     for (let i = 0; i < nodes.length; i++) if (nodes[i].cat.key === catKey) same.push(i)
-    if (!same.length) return
-    const anchor = nodes[same[(Math.random() * same.length) | 0]]
-    const jx = (Math.random() - 0.5) * 0.16
-    const jy = (Math.random() - 0.5) * 0.16
-    const jz = (Math.random() - 0.5) * 0.16
-    const m = Math.hypot(anchor.base[0] + jx, anchor.base[1] + jy, anchor.base[2] + jz) || 1
-    const v: Vec3 = [(anchor.base[0] + jx) / m, (anchor.base[1] + jy) / m, (anchor.base[2] + jz) / m]
-
-    const index = nodes.length
-    const node: NodeSpec = {
-      id: `${catKey}-${index}`,
-      cat: anchor.cat,
-      base: v,
-      shell: Math.min(1, anchor.shell + 0.02),
-      r: 2.6,
-      side: 0,
-      title: `${anchor.cat.zh} #${index}`,
-      summary: anchor.summary,
-      tags: anchor.tags,
-      backlinks: anchor.backlinks,
-      phase: Math.random() * Math.PI * 2,
-      heat: 1,
-    }
     const near = same
       .map((k) => {
         const b = nodes[k].base
-        const d = (b[0] - v[0]) ** 2 + (b[1] - v[1]) ** 2 + (b[2] - v[2]) ** 2
-        return { k, d }
+        return { k, d: (b[0] - v[0]) ** 2 + (b[1] - v[1]) ** 2 + (b[2] - v[2]) ** 2 }
       })
       .sort((a, b) => a.d - b.d)
       .slice(0, 3)
-    nodesRef.current = [...nodes, node]
+    nodesRef.current = [...nodes, { ...node, id: `${catKey}-${index}`, heat: 1 }]
     linksRef.current = [
       ...linksRef.current,
       ...near.map((o) => ({ a: index, b: o.k, kind: 'same' as const })),
@@ -315,11 +306,38 @@ export function useGraph(
    * 发射一束粒子。全部粒子共享一个落点，第一颗落地时插入节点。
    * 起点在面板边缘，中继点往一侧甩出去，路径才是一道弧而不是一条直线。
    */
-  const emit = useCallback((catKey: string, count = 12) => {
+  const emit = useCallback((catKey: string, count = 1) => {
     const cat = opts.categories.find((c) => c.key === catKey)
     if (!cat) return
     const canvas = canvasRef.current
     if (!canvas) return
+    const nodes = nodesRef.current
+    const same: number[] = []
+    for (let i = 0; i < nodes.length; i++) if (nodes[i].cat.key === catKey) same.push(i)
+    if (!same.length) return
+
+    // 先定好节点位置：从同类某个锚点出发，沿切向偏一点。
+    // 粒子就飞向这个位置，落地处即是节点出现处。
+    const anchor = nodes[same[(Math.random() * same.length) | 0]]
+    const jx = (Math.random() - 0.5) * 0.16
+    const jy = (Math.random() - 0.5) * 0.16
+    const jz = (Math.random() - 0.5) * 0.16
+    const m = Math.hypot(anchor.base[0] + jx, anchor.base[1] + jy, anchor.base[2] + jz) || 1
+    const v: Vec3 = [(anchor.base[0] + jx) / m, (anchor.base[1] + jy) / m, (anchor.base[2] + jz) / m]
+    pendingRef.current[catKey] = {
+      id: `${catKey}-${nodes.length}`,
+      cat: anchor.cat,
+      base: v,
+      shell: Math.min(1, anchor.shell + 0.02),
+      r: 2.6,
+      side: 0,
+      title: `${anchor.cat.zh} #${nodes.length}`,
+      summary: anchor.summary,
+      tags: anchor.tags,
+      backlinks: anchor.backlinks,
+      phase: Math.random() * Math.PI * 2,
+    }
+
     const rect = canvas.getBoundingClientRect()
     const sx = rect.width + 8
     const sy = rect.height * (0.25 + Math.random() * 0.2)
@@ -336,8 +354,9 @@ export function useGraph(
         gy: gy + (Math.random() - 0.5) * 40,
         delay: i * 0.028 + Math.random() * 0.05,
         dur: 0.8 + Math.random() * 0.22,
-        jx: (Math.random() - 0.5) * 30,
-        jy: (Math.random() - 0.5) * 30,
+        // 一束粒子时落点不散开，正好落在节点上
+        jx: count === 1 ? 0 : (Math.random() - 0.5) * 30,
+        jy: count === 1 ? 0 : (Math.random() - 0.5) * 30,
         size: 1.1 + Math.random() * 1.4,
         t: 0,
         isLead: i === 0,

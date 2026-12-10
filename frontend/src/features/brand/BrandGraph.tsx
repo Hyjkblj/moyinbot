@@ -54,7 +54,6 @@ const MOCK_TAGS = ["演示", "示例", "占位", "样例", "示意"];
 
 const NODE_COUNT = 420;
 const GROW_EVERY_MS = 5000;
-const GROW_BATCH = 14;
 const GROW_LIMIT = 1200;
 
 /** 常驻标签：只标少数几个节点，避免 400+ 节点全标 */
@@ -135,7 +134,7 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     const timer = window.setInterval(() => {
       const cat = CATEGORIES[cursor % CATEGORIES.length];
       cursor += 1;
-      emitRef.current(cat.key, GROW_BATCH);
+      emitRef.current(cat.key);
     }, GROW_EVERY_MS);
     return () => window.clearInterval(timer);
   }, []);
