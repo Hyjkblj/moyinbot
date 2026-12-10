@@ -158,11 +158,17 @@
 /* The row paints its own rounded surface. Labels and icons stay put so the
    row reads as one flat target. Timing is short enough to feel immediate. */
 .workspace-sidebar :is(button, a, [role="tab"]) {
-  transition: background-color 140ms ease-out, color 140ms ease-out;
+  transition: background-color 140ms ease-out, color 140ms ease-out, box-shadow 140ms ease-out;
 }
 
+/* The row lifts off the rail on hover: a hairline contact shadow plus a soft
+   cast one. Blur stays under the rail's 16px inline padding, because the rail
+   clips horizontal overflow and a wider shadow would be cut off at the edges. */
 .workspace-sidebar :is(.drive-nav button, .drive-primary, .drive-secondary, .workspace-sidebar-collapse, .workspace-sidebar-close):hover:not(:disabled) {
   background: var(--ui-fill);
+  box-shadow:
+    0 1px 2px rgb(24 38 60 / 8%),
+    0 4px 12px rgb(24 38 60 / 10%);
 }
 
 /* The active row keeps its accent fill rather than reverting to the hover tone. */
