@@ -13,9 +13,9 @@ import { stepAndDrawFx, type Particle, type Flash } from '../render/fx'
 const X_LIMIT = 1.25
 
 /** 在这个路由停留多久后开始出现动效 */
-const IDLE_AFTER_S = 10
-/** 两轮动效之间的间隔：每 15 秒各触发一次 */
-const CYCLE_EVERY_MS = 15000
+const IDLE_AFTER_S = 20
+/** 两轮动效之间的间隔：每 25 秒各触发一次 */
+const CYCLE_EVERY_MS = 25000
 /** 呼吸一轮的时长，以及收紧阶段占其中多少 */
 const BREATHE_SECONDS = 3.9
 const COLLAPSE_PORTION = 0.59
@@ -501,6 +501,9 @@ export function useGraph(
   const selectNode = useCallback((i: number) => {
     const inter = interRef.current
     inter.selected = i < 0 ? -1 : (i === inter.selected ? -1 : i)
+    // 点击球体就重新计时：用户刚碰过图谱，不该马上开始动
+    mountedAtRef.current = performance.now()
+    cycleRef.current.nextAt = 0
     setUiState(s => ({ ...s, selected: inter.selected }))
     if (onSelect) {
       onSelect(
