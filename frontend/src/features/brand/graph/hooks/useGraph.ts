@@ -17,8 +17,12 @@ const IDLE_AFTER_S = 10
 /** 两轮动效之间的间隔：每 15 秒各触发一次 */
 const CYCLE_EVERY_MS = 15000
 /** 呼吸一轮的时长，以及收紧阶段占其中多少 */
-const BREATHE_SECONDS = 3.3
-const COLLAPSE_PORTION = 0.7
+const BREATHE_SECONDS = 3.9
+const COLLAPSE_PORTION = 0.59
+/** 扩散时先冲过实际半径多少倍，再回落 */
+const OVERSHOOT = 1.16
+/** 扩散阶段里，冲出去占前多少 */
+const EXPAND_SPLIT = 0.55
 /** 转动一下的时长与幅度（弧度） */
 const NUDGE_SECONDS = 2.6
 const NUDGE_ANGLE = 0.5
@@ -266,9 +270,16 @@ export function useGraph(
           breatheScale = 1 - k * k
           cloud = k
         } else {
-          // 扩散：从球心猛地弹开，再缓缓停住
           const k = (breathe.t - COLLAPSE_PORTION) / (1 - COLLAPSE_PORTION)
-          breatheScale = 1 - Math.pow(1 - k, 3)
+          if (k < EXPAND_SPLIT) {
+            // 扩散：从球心猛地弹开，先冲过实际半径
+            const u = k / EXPAND_SPLIT
+            breatheScale = OVERSHOOT * (1 - Math.pow(1 - u, 3))
+          } else {
+            // 回落：从冲过头的地方缓缓回到实际位置
+            const u = (k - EXPAND_SPLIT) / (1 - EXPAND_SPLIT)
+            breatheScale = OVERSHOOT + (1 - OVERSHOOT) * u * u * (3 - 2 * u)
+          }
           cloud = 1 - k
         }
       }
