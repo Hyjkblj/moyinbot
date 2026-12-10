@@ -732,3 +732,64 @@
   border-radius: 6px;
 }
 
+
+/* --- 图谱节点详情 ------------------------------------------------------- */
+/* A small panel over the graph's lower-left corner. It only appears while a
+   node is selected, so it never competes with the graph itself. */
+.brand-graph-detail {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  width: min(280px, calc(100% - 40px));
+  padding: 14px 16px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 12px;
+  background: rgb(10 18 32 / 78%);
+  backdrop-filter: blur(8px);
+  color: #e6edf7;
+  pointer-events: none;
+}
+
+.brand-graph-detail strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.brand-graph-detail > span {
+  color: #9fb4d0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.brand-graph-detail p {
+  margin: 0;
+  color: #c3d1e4;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.brand-graph-detail ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.brand-graph-detail li {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  color: #b9cbe4;
+  font-size: 12px;
+}
+
+.brand-graph-detail small {
+  color: #7f93b0;
+  font-size: 11px;
+}
+

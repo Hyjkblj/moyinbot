@@ -37,12 +37,14 @@ export interface GraphApi {
   mergeOn: boolean
   mergeT: number
   adjacency: number[][]
+  /** Append nodes and their links; link indices are absolute. */
+  grow: (make: (existing: NodeSpec[]) => { nodes: NodeSpec[]; links: LinkSpec[] }) => void
 }
 
 export function useGraph(
   canvasRef: React.RefObject<HTMLCanvasElement>,
   opts: UseGraphOptions,
-  onSelect?: (idx: number, deg: number) => void
+  onSelect?: (node: NodeSpec | null, deg: number) => void
 ): GraphApi & { nodesRef: React.MutableRefObject<NodeSpec[]> } {
   const nodesRef = useRef<NodeSpec[]>([])
   const linksRef = useRef<LinkSpec[]>([])
@@ -71,6 +73,16 @@ export function useGraph(
     }
     adjacencyRef.current = adj
   }, [])
+
+  const grow = useCallback((
+    make: (existing: NodeSpec[]) => { nodes: NodeSpec[]; links: LinkSpec[] }
+  ) => {
+    const { nodes, links } = make(nodesRef.current)
+    if (!nodes.length) return
+    nodesRef.current = [...nodesRef.current, ...nodes]
+    linksRef.current = [...linksRef.current, ...links]
+    rebuildAdj()
+  }, [rebuildAdj])
 
   const buildBase = useCallback(() => {
     const nodes = opts.layouts.base(opts.counts.base, opts.categories)
@@ -145,6 +157,11 @@ export function useGraph(
       cam.parX += (0 - cam.parX) * 0.02
       cam.parY += (0 - cam.parY) * 0.0008
 
+      // 新增节点的高亮随时间退去
+      for (const n of nodesRef.current) {
+        if (n.heat && n.heat > 0) n.heat = n.heat <= 0.012 ? 0 : n.heat - 0.012
+      }
+
       const proj = project(nodesRef.current, cam, {
         mergeMode: m.on,
         mergeT: m.t,
@@ -192,7 +209,10 @@ export function useGraph(
     inter.selected = i < 0 ? -1 : (i === inter.selected ? -1 : i)
     setUiState(s => ({ ...s, selected: inter.selected }))
     if (onSelect) {
-      onSelect(inter.selected, inter.selected >= 0 ? (adjacencyRef.current[inter.selected] ?? []).length : 0)
+      onSelect(
+        inter.selected >= 0 ? (nodesRef.current[inter.selected] ?? null) : null,
+        inter.selected >= 0 ? (adjacencyRef.current[inter.selected] ?? []).length : 0
+      )
     }
   }, [onSelect])
 
@@ -314,6 +334,7 @@ export function useGraph(
     nodes: nodesRef.current,
     nodesRef,
     selectNode,
+    grow,
     setCategory,
     setMerge,
     tweenMerge,
