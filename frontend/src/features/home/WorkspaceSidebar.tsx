@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
+import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
+import type { AuthIdentity } from "../auth/authApi";
 import { DriveNavIcon } from "./DriveNavIcon";
 import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
 import { SidebarActionIcon } from "./SidebarActionIcon";
@@ -269,7 +271,7 @@ function WorkspaceSidebarCollapseButton() {
   </button>;
 }
 
-export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow, onUploaded, showUpload = true, disabled = false }: {
+export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow, onUploaded, showUpload = true, disabled = false, identity, onProfile }: {
   active: "flows" | "templates" | "cloud";
   onAcademicFlow: () => void;
   onWorkflowTemplates: () => void;
@@ -278,6 +280,8 @@ export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemp
   onUploaded?: () => void;
   showUpload?: boolean;
   disabled?: boolean;
+  identity: AuthIdentity;
+  onProfile: () => void;
 }) {
   const { isMobile, closeMobile } = useWorkspaceSidebar();
   return <WorkspaceSidebar brandLabel="材料收集" ariaLabel="教师主导航">
@@ -292,6 +296,7 @@ export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemp
       <TeacherNavButton activeKey={active} itemKey="templates" disabled={disabled} onClick={onWorkflowTemplates} icon="template">流程模板</TeacherNavButton>
       <TeacherNavButton activeKey={active} itemKey="cloud" disabled={disabled} onClick={onOssCloud} icon="cloud">OSS 云盘</TeacherNavButton>
     </nav>
+    <TeacherAccountMenu identity={identity} onProfile={() => { if (isMobile) closeMobile(false); onProfile(); }} />
   </WorkspaceSidebar>;
 }
 

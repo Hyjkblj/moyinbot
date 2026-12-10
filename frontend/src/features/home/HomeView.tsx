@@ -4,7 +4,6 @@ import type { AcademicProcess } from "../../types";
 import type { ServerFlow, WorkflowGroup } from "../academic-flow/api";
 import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flowClone";
 import type { AuthIdentity } from "../auth/authApi";
-import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
 import { CompactWorkflowRow } from "./CompactWorkflowRow";
 import { FlowCloneDialog, type FlowCloneResult } from "./FlowCloneDialog";
 import { FlowDeleteDialog, NameDialog } from "./HomeDialogs";
@@ -329,13 +328,13 @@ export function AcademicFlowView({
   return (
     <WorkspaceSidebarProvider scope="teacher" className="home-page">
       <TeacherWorkspaceSidebar active="flows" onAcademicFlow={() => {}} onWorkflowTemplates={() => onWorkflowTemplates()}
-        onOssCloud={onOssCloud} onCreateFlow={() => startCreateProcess(null)} showUpload={!importDialogOpen} disabled={importDialogOpen} />
+        onOssCloud={onOssCloud} onCreateFlow={() => startCreateProcess(null)} showUpload={!importDialogOpen} disabled={importDialogOpen}
+        identity={teacherIdentity} onProfile={onProfile} />
 
       <section className="drive-main">
         <header className="drive-topbar">
           <WorkspaceSidebarTrigger />
           <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索教务流程" disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
-          <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
         </header>
         {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="教务流程">
           <div className="drive-breadcrumb"><span>首页</span><span>›</span><strong>教务流程</strong></div>

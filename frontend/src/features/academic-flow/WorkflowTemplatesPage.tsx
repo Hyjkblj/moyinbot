@@ -4,7 +4,6 @@ import { WorkflowIcon } from "../home/WorkflowIcon";
 import { useEffect, useRef, useState } from "react";
 
 import type { AcademicProcess } from "../../types";
-import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
 import type { AuthIdentity } from "../auth/authApi";
 import { workflowApi, type ServerFlow, type WorkflowTemplate } from "./api";
 
@@ -93,12 +92,11 @@ export function WorkflowTemplatesPage({
 
   return <WorkspaceSidebarProvider scope="teacher" className="home-page">
     <TeacherWorkspaceSidebar active="templates" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={() => {}}
-      onOssCloud={onOssCloud} onCreateFlow={onCreateFlow} />
+      onOssCloud={onOssCloud} onCreateFlow={onCreateFlow} identity={teacherIdentity} onProfile={onProfile} />
     <section className="drive-main">
       <header className="drive-topbar">
         <WorkspaceSidebarTrigger />
         <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索流程模板" placeholder="搜索流程模板" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-        <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
       </header>
       <section className="drive-panel workflow-template-panel" aria-label="流程模板">
         <header className="workflow-template-heading">

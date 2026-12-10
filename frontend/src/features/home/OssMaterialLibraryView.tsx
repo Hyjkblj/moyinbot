@@ -9,7 +9,6 @@ import {
   type PersonalDriveFile,
 } from "../academic-flow/api";
 import type { AuthIdentity } from "../auth/authApi";
-import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
 
 type MaterialLibraryPath =
   | { level: "root" }
@@ -181,7 +180,8 @@ export function OssMaterialLibraryView({
   return (
     <WorkspaceSidebarProvider scope="teacher" className="home-page">
       <TeacherWorkspaceSidebar active="cloud" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={onWorkflowTemplates}
-        onOssCloud={() => {}} onUploaded={() => { setPath({ level: "root" }); void loadLibrary(); }} onCreateFlow={onCreateFlow} />
+        onOssCloud={() => {}} onUploaded={() => { setPath({ level: "root" }); void loadLibrary(); }} onCreateFlow={onCreateFlow}
+        identity={teacherIdentity} onProfile={onProfile} />
 
       <section className="drive-main">
         <header className="drive-topbar">
@@ -196,7 +196,6 @@ export function OssMaterialLibraryView({
               value={query}
             />
           </label>
-          <TeacherAccountMenu identity={teacherIdentity} onProfile={onProfile} />
         </header>
 
         <section className="drive-panel" aria-label="OSS 云盘">
