@@ -48,7 +48,7 @@ export function ProfilePage({ identity, onBack, onLogout, onPasswordChanged }: {
   };
   return <div className="profile-page">
     <aside className="profile-sidebar">
-      <button className="profile-brand" type="button" onClick={onBack} aria-label="材料收集，返回工作台" title="返回工作台"><span className="oa-brand-mark"><ProfileIcon name="back" /></span><span><strong>材料收集</strong><small>个人中心</small></span></button>
+      <button className="profile-brand" type="button" onClick={onBack} aria-label="墨印，返回工作台" title="返回工作台"><span className="oa-brand-mark"><ProfileIcon name="back" /></span><span><strong>墨印</strong><small>个人中心</small></span></button>
       <nav aria-label="个人中心导航">{items.map(item => <button type="button" key={item.id} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}><ProfileIcon name={item.id} />{item.label}</button>)}</nav>
       <div className="profile-sidebar-bottom"><button className="profile-logout" type="button" disabled={leaving} onClick={() => void logout()}><ProfileIcon name="logout" />{leaving ? "正在退出…" : "退出登录"}</button>{error && <p role="alert">{error}</p>}</div>
     </aside>

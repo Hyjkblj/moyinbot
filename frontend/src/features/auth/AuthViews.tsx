@@ -242,7 +242,7 @@ function AuthShell({
   return (
     <main className="auth-shell">
       <section className="auth-intro">
-        <span className="product-mark">材料收集</span>
+        <span className="product-mark">墨印</span>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </section>

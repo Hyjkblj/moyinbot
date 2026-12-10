@@ -205,6 +205,10 @@
 
 .workspace-sidebar-brand .workspace-sidebar-label {
   margin-left: 6px;
+  /* Nudges the wordmark down against the mark's optical centre. The mark
+     itself stays on its baseline so the collapsed rail, which shows the mark
+     alone, is unaffected. */
+  margin-top: 6px;
   font-family:
     system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     "Noto Sans SC", sans-serif;
