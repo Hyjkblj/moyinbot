@@ -798,38 +798,31 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot, #5b9df9) 24%, transparent);
 }
 
+/* 纯文字：一句话标题加一句话内容，不带路径、计数或标签。 */
 .brand-graph-tooltip {
   position: absolute;
   z-index: 5;
   pointer-events: none;
-  max-width: 290px;
-  padding: 10px 13px;
+  max-width: 260px;
+  padding: 11px 14px;
   border-radius: 10px;
   background: rgb(8 14 26 / 96%);
   box-shadow: 0 12px 30px -10px rgb(0 0 0 / 60%), 0 0 0 1px rgb(255 255 255 / 12%);
   color: #fff;
-  font-size: 11.5px;
-  line-height: 1.55;
+  line-height: 1.6;
   transform: translate(-50%, -100%);
 }
 
-.brand-graph-tooltip .t-path {
-  color: #b9c8ff;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
+.brand-graph-tooltip .t-title {
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .brand-graph-tooltip .t-sum {
-  margin-top: 5px;
-  color: #dde6f2;
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.brand-graph-tooltip .t-tag {
-  margin-top: 3px;
-  color: #93a6c0;
-  font-size: 10px;
+  margin-top: 4px;
+  color: #c6d3e6;
+  font-size: 12px;
 }
 
 .brand-graph-selbar {

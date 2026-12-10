@@ -34,23 +34,31 @@ const CLUSTERS: Record<string, Vec3> = {
   daily: [0.86, 0.3, 0.42],
 };
 
+/**
+ * 演示文案：主观的情绪、时刻、人物、念头，不是流程条目。
+ * 全部是虚构示例，不来自任何真实记录。
+ */
 const MOCK_TITLES: Record<string, string[]> = {
-  people: ["助教", "答辩秘书", "班级联络人", "指导教师", "审核人", "值班同学"],
-  projects: ["开题报告", "中期检查", "结题材料", "年鉴填写", "体测登记", "奖学金申报"],
-  decisions: ["通过", "退回补充", "延期申请", "免修认定", "缓考批准", "名单确认"],
-  ideas: ["抽样方案", "评分口径", "材料清单", "模板调整", "提醒时机", "归档规则"],
-  sources: ["通知正文", "附件表格", "会议纪要", "课程大纲", "班级群消息", "历史提交"],
-  daily: ["提交一次", "修改草稿", "查看进度", "补充附件", "确认通知", "导出记录"],
+  people: ["林岚", "老周", "阿臻", "小满", "陈老师", "值日生"],
+  projects: ["放映计划", "毕业展", "社团招新", "校庆筹备", "春游", "读书会"],
+  decisions: ["再等等", "就这样吧", "换个方向", "先放一放", "定了", "回头再说"],
+  ideas: ["突然想到", "半夜的念头", "记下来", "也许可以", "想试试", "留着"],
+  sources: ["周三的雨", "傍晚的天台", "食堂门口", "图书馆三楼", "操场看台", "放学路上"],
+  daily: ["有点累", "今天还行", "挺开心的", "有点想睡", "在想事情", "发会儿呆"],
 };
 
-const MOCK_SUMMARIES = [
-  "演示条目，用于展示图谱节点的信息结构。",
-  "占位内容，不代表任何真实记录。",
-  "示例摘要，说明该节点在图谱中的含义。",
-  "虚构数据，仅用于界面演示。",
+const MOCK_NOTES = [
+  "那一刻的心情，现在想起来还是有点模糊。",
+  "本来只是随口一说，后来却记了很久。",
+  "具体说了什么记不清了，只记得当时的光线。",
+  "不是什么大事，但就是想留着。",
+  "后来再也没提过，也没真的放下。",
+  "那天风很大，我们沿着操场走了很久。",
+  "当时觉得很难，现在看好像也没什么。",
+  "只留下一个很短的瞬间，和一句话。",
 ];
 
-const MOCK_TAGS = ["演示", "示例", "占位", "样例", "示意"];
+const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定"];
 
 const NODE_COUNT = 420;
 const GROW_EVERY_MS = 5000;
@@ -66,23 +74,9 @@ const LABEL_FRACTION: { key: string; frac: number }[] = [
 
 const baseLayout = clusteredLayout(CLUSTERS);
 
-function mockNode(index: number, cat: Category, base: Vec3, seed: number): NodeSpec {
+function pickTitle(cat: Category, seed: number): string {
   const titles = MOCK_TITLES[cat.key] ?? [cat.zh];
-  const pick = (list: string[], offset: number) => list[(seed + offset) % list.length];
-  return {
-    id: `${cat.key}-${index}`,
-    cat,
-    base,
-    shell: 0.86 + ((seed * 37) % 100) / 700,
-    r: 1.4 + ((seed * 53) % 100) / 55,
-    side: 0 as const,
-    title: `${pick(titles, 0)} #${index}`,
-    summary: pick(MOCK_SUMMARIES, 1),
-    tags: [pick(MOCK_TAGS, 2), pick(MOCK_TAGS, 3)],
-    backlinks: 2 + ((seed * 7) % 18),
-    phase: ((seed * 91) % 628) / 100,
-    heat: 1,
-  };
+  return titles[seed % titles.length];
 }
 
 export function BrandGraph({ className = "" }: { className?: string }) {
@@ -94,7 +88,15 @@ export function BrandGraph({ className = "" }: { className?: string }) {
   const opts: UseGraphOptions = useMemo(() => ({
     categories: CATEGORIES,
     layouts: {
-      base: (count: number, cats: Category[]) => baseLayout(count, cats, { sizeScale: 1.1 }),
+      // 初始节点也走同一套文案：clusteredLayout 自己生成的标题是「类别 #序号」，
+      // 那是索引不是内容。
+      base: (count: number, cats: Category[]) =>
+        baseLayout(count, cats, { sizeScale: 1.1 }).map((n, i) => ({
+          ...n,
+          title: pickTitle(n.cat, i),
+          summary: MOCK_NOTES[(i * 5 + 3) % MOCK_NOTES.length],
+          tags: [MOCK_TAGS[i % MOCK_TAGS.length], MOCK_TAGS[(i + 3) % MOCK_TAGS.length]],
+        })),
       left: (cats: Category[]) => pointLayout(1, [cats[3]], {}),
       right: (cats: Category[]) => pointLayout(1, [cats[0]], {}),
     },
@@ -105,6 +107,8 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     counts: { base: NODE_COUNT, left: 1, right: 1 },
     mergeSep: 1.35,
     formScale: 1,
+    noteFor: (index: number, cat: Category) =>
+      `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
   }), []);
 
   const graph = useGraph(
@@ -117,7 +121,7 @@ export function BrandGraph({ className = "" }: { className?: string }) {
 
   // 常驻标签：节点数固定后挑一次，之后跟随屏幕坐标
   const labelNodes = useMemo(() => {
-    const nodes = baseLayout(NODE_COUNT, CATEGORIES, { sizeScale: 1.1 });
+    const nodes = opts.layouts.base(NODE_COUNT, CATEGORIES);
     return LABEL_FRACTION.map(({ key, frac }) => {
       const list = nodes.filter((n) => n.cat.key === key);
       return list[Math.floor(list.length * frac) % list.length];
@@ -180,12 +184,8 @@ export function BrandGraph({ className = "" }: { className?: string }) {
       </div>
       {hover && !selected ? (
         <div className="brand-graph-tooltip" style={{ left: hover.x, top: hover.y - 14 }} role="tooltip">
-          <div className="t-path">{hover.node.cat.en}/{hover.node.title}.md</div>
+          <div className="t-title">{hover.node.title}</div>
           {hover.node.summary ? <div className="t-sum">{hover.node.summary}</div> : null}
-          <div className="t-tag">
-            {hover.node.cat.zh} · {hover.node.backlinks} 条反链
-            {hover.node.tags?.length ? ` · ${hover.node.tags.join(" · ")}` : ""}
-          </div>
         </div>
       ) : null}
       {selected ? (
@@ -198,9 +198,11 @@ export function BrandGraph({ className = "" }: { className?: string }) {
           <div className="brand-graph-selbar-main">
             <div className="brand-graph-selbar-title">{selected.node.title}</div>
             <div className="brand-graph-selbar-meta">
-              {selected.node.cat.zh} · <b>{selected.deg}</b> 条直连 · <b>{selected.node.backlinks}</b> 条反链
+              {selected.node.cat.zh} · <b>{selected.deg}</b> 条关联
             </div>
-            <div className="brand-graph-selbar-note">演示数据</div>
+            {selected.node.summary ? (
+              <div className="brand-graph-selbar-note">{selected.node.summary}</div>
+            ) : null}
           </div>
           <button
             type="button"

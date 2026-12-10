@@ -28,6 +28,8 @@ export interface UseGraphOptions {
   counts: { base: number; left: number; right: number }
   mergeSep: number
   formScale: number
+  // 新节点的文本内容；不给就沿用锚点的
+  noteFor?: (index: number, cat: Category) => string
 }
 
 export interface GraphApi {
@@ -332,7 +334,7 @@ export function useGraph(
       r: 2.6,
       side: 0,
       title: `${anchor.cat.zh} #${nodes.length}`,
-      summary: anchor.summary,
+      summary: opts.noteFor?.(nodes.length, anchor.cat) ?? anchor.summary,
       tags: anchor.tags,
       backlinks: anchor.backlinks,
       phase: Math.random() * Math.PI * 2,
@@ -363,7 +365,7 @@ export function useGraph(
       })
     }
     particlesRef.current = [...particlesRef.current, ...burst]
-  }, [canvasRef, opts.categories])
+  }, [canvasRef, opts])
 
   // ---- 交互 ----
   const selectNode = useCallback((i: number) => {
