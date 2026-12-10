@@ -89,9 +89,10 @@ const MOCK_NOTES = [
 
 const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定", "季节", "物件", "地方", "声音", "夏天", "冬天", "很久以后", "那天"];
 
-const NODE_COUNT = 1284;
+const NODE_COUNT = 1286;
+const LINK_COUNT = 2308;
 const GROW_EVERY_MS = 5000;
-const GROW_LIMIT = 1284;
+const GROW_LIMIT = 1286;
 
 /** 常驻标签：只标少数几个节点，避免 400+ 节点全标 */
 /** 标签占位：宽按字数估算（11.5px 中文约等于一个字宽），高是药丸本身的高度 */
@@ -137,7 +138,35 @@ export function BrandGraph({ className = "" }: { className?: string }) {
       right: (cats: Category[]) => pointLayout(1, [cats[0]], {}),
     },
     linkers: {
-      intra: neighborLinker,
+      // neighborLinker 给出的条数是个近似值（够了就停，落点取决于节点顺序）。
+      // 先取前 LINK_COUNT 条，再把被裁掉的部分按「能连上还没连过的节点」补回来，
+      // 否则尾部会留下几十个一条线都没有的孤立节点。
+      intra: (nodes: NodeSpec[]) => {
+        const all = neighborLinker(nodes)
+        if (all.length <= LINK_COUNT) return all
+
+        // 第一遍：每个节点至少连一条线。直接截断前 LINK_COUNT 条会留下几十个
+        // 一条线都没有的孤立节点，因为被裁掉的是尾部的边。
+        const linked = new Set<number>()
+        const picked: LinkSpec[] = []
+        const rest: LinkSpec[] = []
+        for (const l of all) {
+          const fresh = !linked.has(l.a) || !linked.has(l.b)
+          if (fresh && picked.length < LINK_COUNT) {
+            picked.push(l)
+            linked.add(l.a)
+            linked.add(l.b)
+          } else {
+            rest.push(l)
+          }
+        }
+        // 第二遍：按原顺序补到 LINK_COUNT
+        for (const l of rest) {
+          if (picked.length >= LINK_COUNT) break
+          picked.push(l)
+        }
+        return picked
+      },
       bridges: (left: NodeSpec[], right: NodeSpec[], t: number) => bridgePlan(left, right, t, 0.42, 16),
     },
     counts: { base: NODE_COUNT, left: 1, right: 1 },
