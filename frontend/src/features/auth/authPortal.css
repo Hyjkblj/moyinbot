@@ -736,60 +736,193 @@
 /* --- 图谱节点详情 ------------------------------------------------------- */
 /* A small panel over the graph's lower-left corner. It only appears while a
    node is selected, so it never competes with the graph itself. */
-.brand-graph-detail {
+
+/* --- 图谱叠层：光晕 / 标签 / 悬停提示 / 选中条 -------------------------- */
+/* Shapes and motion follow .openmotion/replica/app. Colours are inverted for
+   the dark panel: the reference sits on white, this sits on #152238, so the
+   overlays use translucent white borders and a dark tooltip instead of the
+   reference's white cards. */
+
+.brand-graph-halo {
   position: absolute;
-  left: 20px;
-  bottom: 20px;
-  z-index: 2;
-  display: grid;
-  gap: 6px;
-  width: min(280px, calc(100% - 40px));
-  padding: 14px 16px;
-  border: 1px solid rgb(255 255 255 / 14%);
-  border-radius: 12px;
-  background: rgb(10 18 32 / 78%);
-  backdrop-filter: blur(8px);
-  color: #e6edf7;
+  left: 50%;
+  top: 50%;
+  width: 62%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 34% 38%, rgb(91 157 249 / 16%), transparent 46%),
+    radial-gradient(circle at 64% 30%, rgb(76 195 165 / 14%), transparent 44%),
+    radial-gradient(circle at 44% 70%, rgb(240 134 107 / 13%), transparent 46%),
+    radial-gradient(circle at 70% 64%, rgb(156 123 234 / 12%), transparent 44%);
+  filter: blur(28px);
+  animation: brand-graph-breathe 9s ease-in-out infinite;
+}
+
+@keyframes brand-graph-breathe {
+  0%, 100% { opacity: 0.82; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.045); }
+}
+
+.brand-graph-labels {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
 }
 
-.brand-graph-detail strong {
-  font-size: 15px;
-  font-weight: 650;
+.brand-graph-label {
+  position: absolute;
+  transform: translate(0, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px 4px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 14%);
+  color: #dbe6f5;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: opacity 0.5s ease;
 }
 
-.brand-graph-detail > span {
-  color: #9fb4d0;
-  font-size: 12px;
+.brand-graph-label > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot, #5b9df9);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot, #5b9df9) 24%, transparent);
+}
+
+.brand-graph-tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  max-width: 290px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: rgb(8 14 26 / 96%);
+  box-shadow: 0 12px 30px -10px rgb(0 0 0 / 60%), 0 0 0 1px rgb(255 255 255 / 12%);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1.55;
+  transform: translate(-50%, -100%);
+}
+
+.brand-graph-tooltip .t-path {
+  color: #b9c8ff;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.brand-graph-detail p {
-  margin: 0;
-  color: #c3d1e4;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.brand-graph-detail ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 2px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.brand-graph-detail li {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 10%);
-  color: #b9cbe4;
-  font-size: 12px;
-}
-
-.brand-graph-detail small {
-  color: #7f93b0;
+.brand-graph-tooltip .t-sum {
+  margin-top: 5px;
+  color: #dde6f2;
   font-size: 11px;
+  line-height: 1.5;
+}
+
+.brand-graph-tooltip .t-tag {
+  margin-top: 3px;
+  color: #93a6c0;
+  font-size: 10px;
+}
+
+.brand-graph-selbar {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 340px;
+  padding: 11px 12px 11px 14px;
+  border-radius: 12px;
+  background: rgb(18 28 46 / 94%);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 30px -12px rgb(0 0 0 / 60%), 0 0 0 1px rgb(255 255 255 / 14%);
+  animation: brand-graph-focus-in 0.3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
+@keyframes brand-graph-focus-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+.brand-graph-selbar-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--sel, #5b9df9);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sel, #5b9df9) 24%, transparent);
+}
+
+.brand-graph-selbar-main { min-width: 0; }
+
+.brand-graph-selbar-title {
+  overflow: hidden;
+  color: #f1f5fb;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brand-graph-selbar-meta {
+  margin-top: 3px;
+  color: #a4b6cf;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.brand-graph-selbar-meta b {
+  color: var(--sel, #5b9df9);
+  font-variant-numeric: tabular-nums;
+}
+
+.brand-graph-selbar-note {
+  margin-top: 4px;
+  color: #7f93b0;
+  font-size: 10.5px;
+}
+
+.brand-graph-selbar-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 10%);
+  color: #a4b6cf;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.brand-graph-selbar-clear:hover {
+  background: var(--sel, #5b9df9);
+  color: #fff;
+}
+
+.brand-graph-selbar-clear:focus-visible {
+  outline: 2px solid var(--sel, #5b9df9);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-graph-halo,
+  .brand-graph-selbar { animation: none; }
+  .brand-graph-label { transition: none; }
 }
 

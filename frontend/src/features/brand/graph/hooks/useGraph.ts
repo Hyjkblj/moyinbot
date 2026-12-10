@@ -4,7 +4,7 @@
  * 这是唯一一处知道状态存在的地方。渲染层、布局层、连接层都不依赖 React。
  */
 import { useRef, useEffect, useCallback, useState } from 'react'
-import type { NodeSpec, LinkSpec, Category, Camera, Interaction, Vec3 } from '../core/types'
+import type { NodeSpec, LinkSpec, Category, Camera, Interaction, ScreenNode, Vec3 } from '../core/types'
 import { project } from '../render/projection'
 import { drawFrame } from '../render/draw'
 
@@ -44,14 +44,21 @@ export interface GraphApi {
 export function useGraph(
   canvasRef: React.RefObject<HTMLCanvasElement>,
   opts: UseGraphOptions,
-  onSelect?: (node: NodeSpec | null, deg: number) => void
-): GraphApi & { nodesRef: React.MutableRefObject<NodeSpec[]> } {
+  onSelect?: (node: NodeSpec | null, deg: number) => void,
+  // node 为 null 表示移出；x/y 是节点在画布 CSS 像素中的位置
+  onHover?: (node: NodeSpec | null, x: number, y: number) => void
+): GraphApi & {
+  nodesRef: React.MutableRefObject<NodeSpec[]>
+  screenRef: React.MutableRefObject<ScreenNode[]>
+} {
   const nodesRef = useRef<NodeSpec[]>([])
   const linksRef = useRef<LinkSpec[]>([])
   const bridgesRef = useRef<LinkSpec[]>([])
   const adjacencyRef = useRef<number[][]>([])
   const camRef = useRef<Camera>({ rotX: -0.16, rotY: 0.4, parX: 0, parY: 0, scale: 1, cx: 0, cy: 0 })
   const interRef = useRef<Interaction>({ hovered: -1, selected: -1, activeCategory: null, focus: 0, selFade: 0 })
+  /** 当前帧的屏幕坐标，供叠层定位用 */
+  const screenRef = useRef<ScreenNode[]>([])
   const mergeRef = useRef({ on: false, t: 0, sep: opts.mergeSep })
   const rotLRef = useRef(0.2)
   const rotRRef = useRef(-0.9)
@@ -171,6 +178,8 @@ export function useGraph(
         rotR: rotRRef.current
       })
 
+      screenRef.current = proj.screen
+
       drawFrame({
         ctx,
         w: canvas.width / (window.devicePixelRatio || 1),
@@ -285,7 +294,12 @@ export function useGraph(
 
     const onMove = (e: MouseEvent) => {
       if (dragRef.current.active) return
-      interRef.current.hovered = hitTest(e.clientX, e.clientY)
+      const idx = hitTest(e.clientX, e.clientY)
+      interRef.current.hovered = idx
+      if (onHover) {
+        const s = screenRef.current[idx]
+        onHover(idx >= 0 ? (nodesRef.current[idx] ?? null) : null, s?.x ?? 0, s?.y ?? 0)
+      }
     }
     const onDown = (e: MouseEvent) => {
       dragRef.current = { active: true, x: e.clientX, y: e.clientY, moved: false }
@@ -314,7 +328,10 @@ export function useGraph(
         selectNode(idx)
       }
     }
-    const onLeave = () => { interRef.current.hovered = -1 }
+    const onLeave = () => {
+      interRef.current.hovered = -1
+      if (onHover) onHover(null, 0, 0)
+    }
 
     canvas.addEventListener('mousemove', onMove)
     canvas.addEventListener('mousedown', onDown)
@@ -333,6 +350,7 @@ export function useGraph(
   return {
     nodes: nodesRef.current,
     nodesRef,
+    screenRef,
     selectNode,
     grow,
     setCategory,
