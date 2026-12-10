@@ -1,0 +1,305 @@
+/* --- 我的记忆面板 ------------------------------------------------------ */
+/* 布局取自 .openmotion/replica/app：统计条 → 主画布 → 底部两栏。
+   配色用学生端的浅色，和登录页那套深色图谱区分开。 */
+
+.student-memory-panel {
+  min-width: 0;
+  border: 1px solid var(--ui-divider);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
+  overflow: hidden;
+}
+
+.student-memory-panel[hidden] { display: none; }
+
+.student-memory-lede {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 2.6fr);
+  border-bottom: 1px solid var(--ui-divider);
+}
+
+.student-memory-brand {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  padding: 16px 22px;
+}
+
+.student-memory-brand h2 {
+  margin: 0;
+  color: var(--ui-text);
+  font-size: 18px;
+  font-weight: 680;
+}
+
+.student-memory-brand p {
+  margin: 0;
+  color: var(--ui-secondary);
+  font-size: 12.5px;
+}
+
+.student-memory-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+}
+
+.student-memory-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 14px 18px;
+  border-left: 1px solid var(--ui-divider);
+}
+
+.student-memory-stat dt {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ui-secondary);
+  font-size: 11px;
+}
+
+.student-memory-stat dt em {
+  color: #98a2b3;
+  font-size: 9.5px;
+  font-style: normal;
+  letter-spacing: .1em;
+}
+
+.student-memory-stat dd {
+  margin: 0;
+  color: var(--ui-text);
+  font-size: 20px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 主画布：图谱铺满，浅色底 */
+.student-memory-stage {
+  position: relative;
+  height: 460px;
+  background: #fbfcfe;
+  overflow: hidden;
+}
+
+.student-memory-graph {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.student-memory-graph:active { cursor: grabbing; }
+
+/* 底部两栏 */
+.student-memory-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr);
+  border-top: 1px solid var(--ui-divider);
+  background: #fff;
+}
+
+.student-memory-pane {
+  position: relative;
+  padding: 16px 22px 20px;
+}
+
+.student-memory-pane + .student-memory-pane {
+  border-left: 1px solid var(--ui-divider);
+}
+
+.student-memory-pane-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--ui-secondary);
+  font-size: 10.5px;
+  letter-spacing: .1em;
+}
+
+.student-memory-pane-head .dim {
+  color: #98a2b3;
+  font-size: 11px;
+  letter-spacing: .02em;
+}
+
+.student-memory-flow {
+  display: grid;
+  gap: 9px;
+  min-height: 84px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.student-memory-flow li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.student-memory-flow .who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-secondary);
+  font-size: 11.5px;
+}
+
+.student-memory-flow .who i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.student-memory-flow .file { color: var(--ui-text); }
+.student-memory-flow .verb { color: #98a2b3; font-size: 10.5px; }
+
+.student-memory-qa {
+  padding-top: 14px;
+  border-top: 1px dashed var(--ui-divider);
+}
+
+.student-memory-qa .ask {
+  display: inline-block;
+  margin: 0 0 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #152238;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.student-memory-qa .answer .who {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  color: var(--ui-secondary);
+  font-size: 11.5px;
+}
+
+.student-memory-qa .answer .who b {
+  color: var(--ui-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.student-memory-qa .tally {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--ui-accent-fill);
+  color: var(--ui-accent);
+  font-size: 10px;
+  letter-spacing: .04em;
+}
+
+.student-memory-qa .line {
+  min-height: 1.55em;
+  margin: 0 0 10px;
+  color: var(--ui-text);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.55;
+}
+
+.student-memory-qa .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.student-memory-qa .chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px var(--ui-divider);
+  color: var(--ui-secondary);
+  font-size: 11.5px;
+}
+
+.student-memory-cats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.student-memory-cats .cat {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px var(--ui-divider);
+  font-size: 12px;
+}
+
+.student-memory-cats .cat i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.student-memory-cats .cat span { color: var(--ui-text); }
+
+.student-memory-cats .cat em {
+  margin-left: auto;
+  color: var(--ui-secondary);
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.student-memory-log { margin-top: 14px; }
+
+.student-memory-log .log-title {
+  margin-bottom: 8px;
+  color: var(--ui-secondary);
+  font-size: 11px;
+}
+
+.student-memory-log ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.student-memory-log li {
+  display: grid;
+  grid-template-columns: 44px 36px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.student-memory-log .t,
+.student-memory-log .v { color: #98a2b3; }
+.student-memory-log .p { color: var(--ui-secondary); }
+
+@media (max-width: 900px) {
+  .student-memory-lede { grid-template-columns: minmax(0, 1fr); }
+  .student-memory-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .student-memory-stat:nth-child(odd) { border-left: 0; }
+  .student-memory-stat { border-top: 1px solid var(--ui-divider); }
+  .student-memory-deck { grid-template-columns: minmax(0, 1fr); }
+  .student-memory-pane + .student-memory-pane {
+    border-left: 0;
+    border-top: 1px solid var(--ui-divider);
+  }
+  .student-memory-stage { height: 340px; }
+}
+

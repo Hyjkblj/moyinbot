@@ -10,6 +10,7 @@ import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
 import { StudentAccountMenu } from "./StudentAccountMenu";
 import { StudentObservations } from "./StudentObservations";
+import { StudentMemory } from "./StudentMemory";
 import type { StudentObservationSection } from "./StudentObservations";
 import "./studentAccount.css";
 
@@ -20,12 +21,13 @@ type StudentAccountPageProps = {
   onPasswordChanged: () => void;
 };
 
-type StudentSection = "flows" | StudentObservationSection;
+type StudentSection = "flows" | "memory" | StudentObservationSection;
 const sections: { id: StudentSection; label: string; icon: DriveNavIconKind }[] = [
   { id: "flows", label: "我的流程", icon: "flow" },
   { id: "tasks", label: "任务表现", icon: "tasks" },
   { id: "learning", label: "学习表现分析", icon: "learning" },
   { id: "timeline", label: "个人时间线", icon: "timeline" },
+  { id: "memory", label: "我的记忆", icon: "memory" },
 ];
 
 export function StudentAccountPage(props: StudentAccountPageProps) {
@@ -153,7 +155,8 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
                   </div> : null}
               </div>
             </section>
-            <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" ? null : activeSection} onOpenFlow={flowId => void openFlow(flowId)} opening={openingFlowId !== null} />
+            <StudentMemory hidden={activeSection !== "memory"} />
+            <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" || activeSection === "memory" ? null : activeSection} onOpenFlow={flowId => void openFlow(flowId)} opening={openingFlowId !== null} />
           </div>
         </section>
       </div>
