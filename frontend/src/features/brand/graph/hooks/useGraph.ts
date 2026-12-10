@@ -42,6 +42,8 @@ export interface UseGraphOptions {
   formScale: number
   // 新节点的文本内容；不给就沿用锚点的
   noteFor?: (index: number, cat: Category) => string
+  // 球心放在画布宽度的哪个位置（0~1）。画布铺满整页而球要留在左栏时用。
+  focusX?: number
 }
 
 export interface GraphApi {
@@ -172,7 +174,7 @@ export function useGraph(
       canvas.height = Math.round(rect.height * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const cam = camRef.current
-      cam.cx = rect.width / 2
+      cam.cx = rect.width * (opts.focusX ?? 0.5)
       cam.cy = rect.height / 2
       cam.scale = Math.min(rect.width, rect.height) * (rect.width < 560 ? 0.38 : 0.455)
       // 画布变了就重排片段：球的大小跟着变，能放片段的地方也跟着变
