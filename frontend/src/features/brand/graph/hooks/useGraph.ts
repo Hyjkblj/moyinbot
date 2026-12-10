@@ -12,8 +12,8 @@ import { stepAndDrawFx, type Particle, type Flash } from '../render/fx'
 /** 俯仰上限，防止球体翻面 */
 const X_LIMIT = 1.25
 
-/** 用户停手多久后才出现空闲动效 */
-const IDLE_AFTER_S = 15
+/** 在这个路由停留多久后开始出现动效 */
+const IDLE_AFTER_S = 10
 /** 呼吸一轮的时长，以及收紧到多深（1 = 收到球心） */
 const BREATHE_SECONDS = 4.2
 const BREATHE_DEPTH = 0.34
@@ -88,8 +88,8 @@ export function useGraph(
   /** 视差目标：鼠标位置换算出的倾角 */
   const tiltRef = useRef({ x: 0, y: 0 })
   const lastMoveRef = useRef(0)
-  /** 最近一次用户输入的时间；空闲动效据此触发 */
-  const lastInputRef = useRef(performance.now())
+  /** 进入这个路由的时间；动效按停留时长触发，不按鼠标活动 */
+  const mountedAtRef = useRef(performance.now())
   /** 呼吸：0 → 1 → 0 的一轮，0 表示没有在呼吸 */
   const breatheRef = useRef({ on: false, t: 0 })
   /** 转动：朝某个随机角度转过去再回来 */
@@ -216,8 +216,17 @@ export function useGraph(
 
       // ---- 空闲动效：用户停手 15 秒以上才出现 ----
       // 两个动效都不改动 cam 的基础朝向和位置，所以球的空间位置不变。
-      const idleFor = (now - lastInputRef.current) / 1000
-      const idle = idleFor >= IDLE_AFTER_S && !dragRef.current.active && !inter.hovered && inter.selected < 0
+      // 按「在这个路由停了多久」触发，不看鼠标活动：鼠标停在图谱上不动是登录页
+      // 最常见的状态，拿它当计时基准会让动效永远等不到。
+      // 只在拖拽时让路——拖拽和转动手势会打架。
+      const dwell = (now - mountedAtRef.current) / 1000
+      const idle = dwell >= IDLE_AFTER_S && !dragRef.current.active
+
+      // 空闲时把悬停状态清掉，否则停住的鼠标会让 tooltip 和高亮一直挂在节点上
+      if (idle && inter.hovered >= 0) {
+        inter.hovered = -1
+        if (onHover) onHover(null, 0, 0)
+      }
 
       // 呼吸：全部节点向球心收紧再散开
       const breathe = breatheRef.current
@@ -585,23 +594,7 @@ export function useGraph(
     canvas.addEventListener('mouseleave', onLeave)
     window.addEventListener('mousemove', onParallax)
 
-    // 任何输入都算「用户还在」，并打断正在进行的空闲动效
-    const onInput = () => {
-      lastInputRef.current = performance.now()
-      breatheRef.current.on = false
-      breatheRef.current.t = 0
-      nudgeRef.current.on = false
-      nudgeRef.current.t = 0
-    }
-    window.addEventListener('mousemove', onInput)
-    window.addEventListener('mousedown', onInput)
-    window.addEventListener('keydown', onInput)
-    window.addEventListener('touchstart', onInput)
     return () => {
-      window.removeEventListener('mousemove', onInput)
-      window.removeEventListener('mousedown', onInput)
-      window.removeEventListener('keydown', onInput)
-      window.removeEventListener('touchstart', onInput)
       window.removeEventListener('mousemove', onParallax)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mousedown', onDown)
