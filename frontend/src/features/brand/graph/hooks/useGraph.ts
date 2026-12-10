@@ -44,6 +44,8 @@ export interface UseGraphOptions {
   noteFor?: (index: number, cat: Category) => string
   // 球心放在画布宽度的哪个位置（0~1）。画布铺满整页而球要留在左栏时用。
   focusX?: number
+  // 漂动片段的数量；0 = 不画
+  fragmentCount?: number
 }
 
 export interface GraphApi {
@@ -180,7 +182,7 @@ export function useGraph(
       // 画布变了就重排片段：球的大小跟着变，能放片段的地方也跟着变
       fragmentsRef.current = makeFragments(
         opts.categories.map((c) => c.color),
-        100,
+        opts.fragmentCount ?? 100,
         7,
         { w: rect.width, h: rect.height, cx: cam.cx, cy: cam.cy, exclusion: cam.scale * 1.06 }
       )

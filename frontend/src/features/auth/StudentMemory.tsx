@@ -80,7 +80,7 @@ export function StudentMemory({ hidden }: { hidden: boolean }) {
       </header>
 
       <div className="student-memory-stage">
-        {mounted ? <BrandGraph className="student-memory-graph" /> : null}
+        {mounted ? <BrandGraph className="student-memory-graph" fragmentCount={0} /> : null}
       </div>
 
       <footer className="student-memory-deck">

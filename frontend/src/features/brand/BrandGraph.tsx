@@ -118,7 +118,7 @@ function pickTitle(cat: Category, seed: number): string {
   return titles[seed % titles.length];
 }
 
-export function BrandGraph({ className = "" }: { className?: string }) {
+export function BrandGraph({ className = "", fragmentCount }: { className?: string; fragmentCount?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selected, setSelected] = useState<{ node: NodeSpec; deg: number } | null>(null);
   const [hover, setHover] = useState<{ node: NodeSpec; x: number; y: number } | null>(null);
@@ -198,6 +198,7 @@ export function BrandGraph({ className = "" }: { className?: string }) {
       `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
     // 画布铺满整页，球留在左栏中心：右栏给卡片，左栏两侧给漂动片段
     focusX: 0.29,
+    fragmentCount,
   }), []);
 
   const graph = useGraph(
