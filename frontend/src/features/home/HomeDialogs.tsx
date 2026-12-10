@@ -55,6 +55,48 @@ export function NameDialog({
   );
 }
 
+/**
+ * 创建方式选择。
+ *
+ * 「创建流程」和「从文档创建」原本是工具栏上两个并列按钮，语义上却是同一个
+ * 动作的两种走法。收进一个对话框后，入口只有一个，差别在下一步才出现。
+ */
+export function CreateMethodDialog({
+  onCancel,
+  onDirect,
+  onFromDocument,
+}: {
+  onCancel: () => void;
+  onDirect: () => void;
+  onFromDocument: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <section
+        aria-labelledby="create-method-title"
+        className="rename-dialog create-method-dialog"
+        onClick={(event) => event.stopPropagation()}
+        role="dialog"
+      >
+        <h2 id="create-method-title">创建流程</h2>
+        <div className="create-method-options">
+          <button type="button" className="create-method-option" autoFocus onClick={onDirect}>
+            <strong>直接创建</strong>
+            <span>先起名，再进入设计器自己搭节点</span>
+          </button>
+          <button type="button" className="create-method-option" onClick={onFromDocument}>
+            <strong>从文档创建</strong>
+            <span>上传文档，由模型生成流程草稿</span>
+          </button>
+        </div>
+        <div className="dialog-actions">
+          <button onClick={onCancel}>取消</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function FlowDeleteDialog({
   error,
   name,

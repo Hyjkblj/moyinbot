@@ -679,3 +679,57 @@
   cursor: not-allowed;
 }
 
+
+/* --- 创建方式选择 ------------------------------------------------------- */
+/* Two stacked options, each a full-width button: the label is the choice, the
+   line under it says what happens next. */
+.create-method-dialog {
+  width: min(460px, calc(100vw - 40px));
+}
+
+.create-method-options {
+  display: grid;
+  gap: 10px;
+}
+
+.create-method-option {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.create-method-option strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.create-method-option span {
+  color: var(--ui-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.create-method-option:hover {
+  border-color: var(--ui-focus);
+  background: var(--ui-accent-fill);
+  box-shadow: 0 1px 2px rgb(24 38 60 / 8%), 0 4px 12px rgb(24 38 60 / 10%);
+}
+
+.create-method-option:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .create-method-option { transition: none; }
+}
+

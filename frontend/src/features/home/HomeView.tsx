@@ -6,7 +6,7 @@ import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flo
 import type { AuthIdentity } from "../auth/authApi";
 import { CompactWorkflowRow } from "./CompactWorkflowRow";
 import { FlowCloneDialog, type FlowCloneResult } from "./FlowCloneDialog";
-import { FlowDeleteDialog, NameDialog } from "./HomeDialogs";
+import { CreateMethodDialog, FlowDeleteDialog, NameDialog } from "./HomeDialogs";
 import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
 import { WorkflowGroupDialog } from "./WorkflowGroupDialog";
 import { WorkflowIcon } from "./WorkflowIcon";
@@ -67,6 +67,7 @@ export function AcademicFlowView({
   const [searchValue, setSearchValue] = useState("");
   const [processDialogOpen, setProcessDialogOpen] = useState(initiallyCreate);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [createMethodOpen, setCreateMethodOpen] = useState(false);
   const [createTargetGroupId, setCreateTargetGroupId] = useState<string | null>(null);
   const [processNameValue, setProcessNameValue] = useState("");
   const [processCreateError, setProcessCreateError] = useState("");
@@ -340,8 +341,7 @@ export function AcademicFlowView({
           <div className="drive-breadcrumb"><span>首页</span><span>›</span><strong>教务流程</strong></div>
           <div className="drive-tools workflow-page-tools">
             <button className="workflow-new-group" onClick={() => { setGroupDialog({ mode: "create", groupId: null }); setGroupNameValue(""); setGroupError(""); }} type="button"><WorkflowIcon name="folderPlus" />新建组</button>
-            <button className="ai-create" onClick={() => startCreateProcess(null)} type="button">创建流程</button>
-            <button className="ai-create" onClick={() => setImportDialogOpen(true)} type="button">从文档创建</button>
+            <button className="ai-create" onClick={() => setCreateMethodOpen(true)} type="button">创建流程</button>
           </div>
           {pageError ? <p className="workflow-page-error" role="alert">{pageError}</p> : null}
           {publishNotice ? <p className="workflow-publish-notice" role="status">{publishNotice}</p> : null}
@@ -391,6 +391,11 @@ export function AcademicFlowView({
         </section>}
       </section>
 
+      {createMethodOpen ? <CreateMethodDialog
+        onCancel={() => setCreateMethodOpen(false)}
+        onDirect={() => { setCreateMethodOpen(false); startCreateProcess(null); }}
+        onFromDocument={() => { setCreateMethodOpen(false); setImportDialogOpen(true); }}
+      /> : null}
       {processDialogOpen ? <NameDialog error={processCreateError} title="创建流程" value={processNameValue} placeholder="请输入采集流程名称" onCancel={() => setProcessDialogOpen(false)} onConfirm={() => void confirmCreateProcess()} onValueChange={(value) => { setProcessNameValue(value); setProcessCreateError(""); }} submitting={processCreating} /> : null}
       {groupDialog ? <WorkflowGroupDialog error={groupError} mode={groupDialog.mode} onCancel={() => setGroupDialog(null)} onConfirm={() => void confirmGroup()} onValueChange={(value) => { setGroupNameValue(value); setGroupError(""); }} submitting={groupSubmitting} value={groupNameValue} /> : null}
       {publishSource ? <PublishWorkflowDialog process={publishSource} onClose={() => setPublishSource(null)} onPublished={(name) => {
