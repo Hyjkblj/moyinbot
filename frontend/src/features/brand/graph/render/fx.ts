@@ -73,7 +73,8 @@ export function stepAndDrawFx(
   dtFrames: number,
   centroidOf: (catKey: string) => { x: number; y: number } | null
 ): FxResult {
-  ctx.clearRect(0, 0, w, h)
+  // 不在这里清画布：粒子和节点共用一张画布时，clearRect 会把调用方刚画好的
+  // 节点和连线一起擦掉。清场是调用方的事。
   const landed: Particle[] = []
 
   // 落地辉光：先画，压在粒子下面
