@@ -1,12 +1,11 @@
+/* The whole page sits on the brand's dark surface, so the left graph panel and
+   the right form column read as one picture instead of two blocks meeting at a
+   seam. The form card keeps its own white surface on top. */
 .role-auth-page {
   min-height: 100vh;
   display: grid;
   grid-template-columns: minmax(320px, 0.9fr) minmax(440px, 1.1fr);
-  background: var(--ui-page);
-}
-
-.role-auth-page:has(.role-auth-form[id$="-login-auth-form"]) {
-  background: #f3f5f8;
+  background: #152238;
 }
 
 .role-auth-brand {
@@ -67,6 +66,7 @@
   min-height: 100vh;
   place-items: center;
   padding: 32px;
+  background: #152238;
 }
 
 .role-auth-card {
