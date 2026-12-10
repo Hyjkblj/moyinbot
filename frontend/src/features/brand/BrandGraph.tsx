@@ -146,7 +146,7 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     noteFor: (index: number, cat: Category) =>
       `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
     // 画布铺满整页，球留在左栏中心：右栏给卡片，左栏两侧给漂动片段
-    focusX: 0.25,
+    focusX: 0.29,
   }), []);
 
   const graph = useGraph(
