@@ -8,6 +8,7 @@ import type { NodeSpec, LinkSpec, ScreenNode, Interaction } from '../core/types'
 import { drawBackdrop, drawHover } from './drawEffects'
 import { drawLinks, drawBridges } from './drawLinks'
 import { drawNodes } from './drawNodes'
+import { drawCloud } from './drawCloud'
 
 export interface DrawInput {
   ctx: CanvasRenderingContext2D
@@ -26,10 +27,12 @@ export interface DrawInput {
   mergeMode: boolean
   mergeT: number
   adjacency: number[][]
+  /** 0 = 看不见尘，1 = 节点散成点云 */
+  cloud: number
 }
 
 export function drawFrame(inp: DrawInput): void {
-  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency } = inp
+  const { ctx, w, h, cx, cy, scale, nodes, links, bridges, screen, visible, inter, time, mergeMode, mergeT, adjacency, cloud } = inp
 
   // 清屏
   ctx.clearRect(0, 0, w, h)
@@ -46,6 +49,8 @@ export function drawFrame(inp: DrawInput): void {
   if (mergeMode) {
     drawBridges({ ctx, nodes, bridges, screen, mergeT })
   }
+  // 点云压在节点下面：收紧时节点缩成一点，尘点留在原地堆成星云
+  drawCloud({ ctx, nodes, screen, cloud, time })
   drawNodes({ ctx, w, h, nodes, screen, visible, inter, selection, time })
   drawHover({ ctx, nodes, screen, hovered: inter.hovered })
 }

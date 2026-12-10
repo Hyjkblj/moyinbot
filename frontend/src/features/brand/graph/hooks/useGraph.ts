@@ -253,6 +253,8 @@ export function useGraph(
       }
 
       let breatheScale = 1
+      // 点云程度：节点越小，尘越明显；扩散后段节点重新凝出来，尘退掉
+      let cloud = 0
       if (breathe.on) {
         breathe.t += dt / BREATHE_SECONDS
         if (breathe.t >= 1) {
@@ -262,10 +264,12 @@ export function useGraph(
           // 收紧：加速收进，最后带着速度撞进球心一点
           const k = breathe.t / COLLAPSE_PORTION
           breatheScale = 1 - k * k
+          cloud = k
         } else {
           // 扩散：从球心猛地弹开，再缓缓停住
           const k = (breathe.t - COLLAPSE_PORTION) / (1 - COLLAPSE_PORTION)
           breatheScale = 1 - Math.pow(1 - k, 3)
+          cloud = 1 - k
         }
       }
 
@@ -334,7 +338,8 @@ export function useGraph(
         time: t,
         mergeMode: m.on,
         mergeT: m.t,
-        adjacency: adjacencyRef.current
+        adjacency: adjacencyRef.current,
+        cloud
       })
 
       // 粒子在节点之上、同一张画布上绘制：落地那一帧的闪光正好盖住新节点
