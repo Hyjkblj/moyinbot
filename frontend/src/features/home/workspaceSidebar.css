@@ -34,7 +34,7 @@
 .workspace-sidebar-close,
 .workspace-sidebar-trigger {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto;
-  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
+  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--ui-radius-control);
   color: var(--ui-secondary); background: transparent; cursor: pointer;
 }
 .workspace-sidebar-collapse:hover,
@@ -242,7 +242,7 @@
      expanded rail's so both marks end up on the same 20px. */
   margin-left: 0;
   padding: 0;
-  border-radius: 999px;
+  border-radius: var(--ui-radius-control);
 }
 
 /* Resting state on the collapsed rail: the mark shows, the icon is hidden. */
