@@ -89,9 +89,9 @@ const MOCK_NOTES = [
 
 const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定", "季节", "物件", "地方", "声音", "夏天", "冬天", "很久以后", "那天"];
 
-const NODE_COUNT = 420;
+const NODE_COUNT = 1284;
 const GROW_EVERY_MS = 5000;
-const GROW_LIMIT = 1200;
+const GROW_LIMIT = 1284;
 
 /** 常驻标签：只标少数几个节点，避免 400+ 节点全标 */
 /** 标签占位：宽按字数估算（11.5px 中文约等于一个字宽），高是药丸本身的高度 */
@@ -166,6 +166,8 @@ export function BrandGraph({ className = "" }: { className?: string }) {
     }).filter((n): n is NodeSpec => Boolean(n));
   }, []);
 
+  const { nodesRef, screenRef } = graph;
+
   // 每 5 秒发射一束粒子，落地时才真正长出节点——节点是飞进来的，不是在球面上
   // 凭空冒出来的。依赖 emit（useCallback 稳定）而不是 graph——后者每次渲染都是
   // 新对象，依赖它会让选中节点时的重渲染重置定时器。
@@ -174,6 +176,8 @@ export function BrandGraph({ className = "" }: { className?: string }) {
   useEffect(() => {
     let cursor = 0;
     const timer = window.setInterval(() => {
+      // 到上限就不再发射。之前 GROW_LIMIT 定义了却没被用上，会一直涨下去。
+      if (nodesRef.current.length >= GROW_LIMIT) return
       const cat = CATEGORIES[cursor % CATEGORIES.length];
       cursor += 1;
       emitRef.current(cat.key);
@@ -183,7 +187,6 @@ export function BrandGraph({ className = "" }: { className?: string }) {
 
   // 标签跟随节点位置：画布每帧都在转，标签需要跟着走。这里读 hook 暴露的屏幕
   // 坐标而不是自己投影，避免和渲染层算出两套位置。
-  const { nodesRef, screenRef } = graph;
   useEffect(() => {
     const id = window.setInterval(() => {
       const nodes = nodesRef.current;
