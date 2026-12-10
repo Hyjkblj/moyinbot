@@ -241,32 +241,6 @@ export function BrandGraph({ className = "" }: { className?: string }) {
           {hover.node.summary ? <div className="t-sum">{hover.node.summary}</div> : null}
         </div>
       ) : null}
-      {selected ? (
-        <aside
-          className="brand-graph-selbar"
-          style={{ ["--sel" as string]: selected.node.cat.color }}
-          aria-live="polite"
-        >
-          <span className="brand-graph-selbar-dot" />
-          <div className="brand-graph-selbar-main">
-            <div className="brand-graph-selbar-title">{selected.node.title}</div>
-            <div className="brand-graph-selbar-meta">
-              {selected.node.cat.zh} · <b>{selected.deg}</b> 条关联
-            </div>
-            {selected.node.summary ? (
-              <div className="brand-graph-selbar-note">{selected.node.summary}</div>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className="brand-graph-selbar-clear"
-            aria-label="取消选中"
-            onClick={() => graph.selectNode(-1)}
-          >
-            ×
-          </button>
-        </aside>
-      ) : null}
     </>
   );
 }
