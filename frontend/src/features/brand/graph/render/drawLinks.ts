@@ -29,7 +29,7 @@ export function drawLinks(inp: DrawLinksInput): void {
   // 收紧和扩散期间节点各自独立，不画连线
   if (linkAmount <= 0.01) return
 
-  ctx.lineWidth = 0.72
+  ctx.lineWidth = 0.6
   for (const ed of links) {
     if (!visible[ed.a] && !visible[ed.b]) continue
     const a = screen[ed.a]
@@ -38,7 +38,9 @@ export function drawLinks(inp: DrawLinksInput): void {
 
     const depth = (a.z + b.z) * 0.5
     const fade = Math.max(0, (depth + 1) * 0.5)
-    let alpha = (ed.kind === 'same' ? 0.62 : 0.12) * (0.16 + fade * 0.84)
+    // 2308 条线压在 1286 个节点上，按原来的不透明度会糊成一张网。整体压淡，
+    // 并让背面的线按平方衰减，只留前半球的结构。
+    let alpha = (ed.kind === 'same' ? 0.26 : 0.06) * (0.06 + fade * fade * 0.94)
 
     if (hovered >= 0 && ed.a !== hovered && ed.b !== hovered) alpha *= 0.32
 
@@ -62,7 +64,7 @@ export function drawLinks(inp: DrawLinksInput): void {
       ctx.strokeStyle = rgba(nodes[selected].cat.color, Math.min(1, 0.6 + selFade * 0.4))
       ctx.lineWidth = 0.72 + selFade * 2.0
     } else {
-      ctx.lineWidth = 0.72
+      ctx.lineWidth = 0.6
     }
 
     ctx.beginPath()
@@ -70,7 +72,7 @@ export function drawLinks(inp: DrawLinksInput): void {
     ctx.lineTo(b.x, b.y)
     ctx.stroke()
   }
-  ctx.lineWidth = 0.72
+  ctx.lineWidth = 0.6
 }
 
 export interface DrawBridgesInput {
