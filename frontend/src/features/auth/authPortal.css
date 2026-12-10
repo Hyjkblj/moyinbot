@@ -74,7 +74,9 @@
    两者互不遮挡，和两栏布局时一样。 */
 .role-auth-page.is-immersive {
   position: relative;
-  grid-template-columns: minmax(0, 1fr);
+  /* 两列：左边给球，右边给卡片。只留一列的话 grid-column: 2 会落进隐式列，
+     宽度随内容，卡片就贴到右边缘去了。 */
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.72fr);
   padding: 0;
   overflow: hidden;
 }
@@ -537,11 +539,13 @@
   margin-left: auto;
 }
 
+/* 负外边距要和 .role-auth-card .role-auth-form 的 padding 保持一致，否则页脚会
+   比卡片宽出一圈。 */
 .auth-role-footer {
-  margin: 24px -32px -32px;
-  padding: 14px 32px 15px;
+  margin: 14px -24px -24px;
+  padding: 10px 24px 11px;
   border-top: 1px solid #eaecf0;
-  border-radius: 0 0 13px 13px;
+  border-radius: 0 0 17px 17px;
   background: #fbfcfe;
   text-align: center;
 }
