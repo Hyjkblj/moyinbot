@@ -12,6 +12,15 @@ import { stepAndDrawFx, type Particle, type Flash } from '../render/fx'
 /** 俯仰上限，防止球体翻面 */
 const X_LIMIT = 1.25
 
+/** 用户停手多久后才出现空闲动效 */
+const IDLE_AFTER_S = 15
+/** 呼吸一轮的时长，以及收紧到多深（1 = 收到球心） */
+const BREATHE_SECONDS = 4.2
+const BREATHE_DEPTH = 0.34
+/** 转动一下的时长与幅度（弧度） */
+const NUDGE_SECONDS = 2.6
+const NUDGE_ANGLE = 0.5
+
 export interface UseGraphOptions {
   categories: Category[]
   layouts: {
@@ -79,6 +88,12 @@ export function useGraph(
   /** 视差目标：鼠标位置换算出的倾角 */
   const tiltRef = useRef({ x: 0, y: 0 })
   const lastMoveRef = useRef(0)
+  /** 最近一次用户输入的时间；空闲动效据此触发 */
+  const lastInputRef = useRef(performance.now())
+  /** 呼吸：0 → 1 → 0 的一轮，0 表示没有在呼吸 */
+  const breatheRef = useRef({ on: false, t: 0 })
+  /** 转动：朝某个随机角度转过去再回来 */
+  const nudgeRef = useRef({ on: false, t: 0, dx: 0, dy: 0 })
   const particlesRef = useRef<Particle[]>([])
   const flashesRef = useRef<Flash[]>([])
   /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
@@ -199,16 +214,70 @@ export function useGraph(
       cam.parX += (tiltRef.current.x - cam.parX) * 0.02
       cam.parY += (tiltRef.current.y - cam.parY) * 0.0008
 
+      // ---- 空闲动效：用户停手 15 秒以上才出现 ----
+      // 两个动效都不改动 cam 的基础朝向和位置，所以球的空间位置不变。
+      const idleFor = (now - lastInputRef.current) / 1000
+      const idle = idleFor >= IDLE_AFTER_S && !dragRef.current.active && !inter.hovered && inter.selected < 0
+
+      // 呼吸：全部节点向球心收紧再散开
+      const breathe = breatheRef.current
+      if (idle && !breathe.on && !nudgeRef.current.on) {
+        breathe.on = true
+        breathe.t = 0
+      }
+      let breatheScale = 1
+      if (breathe.on) {
+        breathe.t += dt / BREATHE_SECONDS
+        if (breathe.t >= 1) {
+          breathe.on = false
+          breathe.t = 0
+        } else {
+          // 0 → 1 → 0，用正弦保证两端速度为零，不会突然启停
+          const s = Math.sin(breathe.t * Math.PI)
+          breatheScale = 1 - BREATHE_DEPTH * s
+        }
+      }
+
+      // 转动：朝随机角度转一下再转回来
+      const nudge = nudgeRef.current
+      if (idle && !nudge.on && !breathe.on) {
+        nudge.on = true
+        nudge.t = 0
+        const ang = Math.random() * Math.PI * 2
+        nudge.dx = Math.cos(ang) * NUDGE_ANGLE
+        nudge.dy = Math.sin(ang) * NUDGE_ANGLE * 0.6
+      }
+      let nudgeX = 0
+      let nudgeY = 0
+      if (nudge.on) {
+        nudge.t += dt / NUDGE_SECONDS
+        if (nudge.t >= 1) {
+          nudge.on = false
+          nudge.t = 0
+        } else {
+          const s = Math.sin(nudge.t * Math.PI)
+          nudgeX = nudge.dx * s
+          nudgeY = nudge.dy * s
+        }
+      }
+
       // 新增节点的高亮随时间退去
       for (const n of nodesRef.current) {
         if (n.heat && n.heat > 0) n.heat = n.heat <= 0.012 ? 0 : n.heat - 0.012
       }
 
-      const proj = project(nodesRef.current, cam, {
+      // 转动走一份临时朝向，不写回 cam：球的基础位置和朝向都不变，转完就回到原处。
+      // 不能用 rotL/rotR——projection 只把它们加在 side !== 0 的节点上，而这里的
+      // 节点全是 side 0，加了等于没加。
+      const camForFrame = nudgeX || nudgeY
+        ? { ...cam, rotY: cam.rotY + nudgeX, rotX: cam.rotX + nudgeY }
+        : cam
+
+      const proj = project(nodesRef.current, camForFrame, {
         mergeMode: m.on,
         mergeT: m.t,
         mergeSep: m.sep,
-        formScale: opts.formScale,
+        formScale: opts.formScale * breatheScale,
         rotL: rotLRef.current,
         rotR: rotRRef.current
       })
@@ -515,7 +584,24 @@ export function useGraph(
     window.addEventListener('mouseup', onUp)
     canvas.addEventListener('mouseleave', onLeave)
     window.addEventListener('mousemove', onParallax)
+
+    // 任何输入都算「用户还在」，并打断正在进行的空闲动效
+    const onInput = () => {
+      lastInputRef.current = performance.now()
+      breatheRef.current.on = false
+      breatheRef.current.t = 0
+      nudgeRef.current.on = false
+      nudgeRef.current.t = 0
+    }
+    window.addEventListener('mousemove', onInput)
+    window.addEventListener('mousedown', onInput)
+    window.addEventListener('keydown', onInput)
+    window.addEventListener('touchstart', onInput)
     return () => {
+      window.removeEventListener('mousemove', onInput)
+      window.removeEventListener('mousedown', onInput)
+      window.removeEventListener('keydown', onInput)
+      window.removeEventListener('touchstart', onInput)
       window.removeEventListener('mousemove', onParallax)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mousedown', onDown)
