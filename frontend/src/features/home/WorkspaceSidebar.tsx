@@ -25,8 +25,13 @@ type SidebarContextValue = {
 };
 
 const SidebarContext = createContext<SidebarContextValue | null>(null);
-/** Both rails open at this width, so teacher and student match by default. */
-const DEFAULT_SIDEBAR_WIDTH = 292;
+/**
+ * Both rails open at this width, so teacher and student match by default.
+ *
+ * 220 is the clamp floor, not a value picked for looks: the student rail had
+ * been dragged all the way left, and this pins that as the shared default.
+ */
+const DEFAULT_SIDEBAR_WIDTH = 220;
 
 const clampWidth = (width: number) => Math.max(220, Math.min(420, width));
 
