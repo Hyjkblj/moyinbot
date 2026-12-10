@@ -14,9 +14,11 @@ const X_LIMIT = 1.25
 
 /** 在这个路由停留多久后开始出现动效 */
 const IDLE_AFTER_S = 10
-/** 呼吸一轮的时长，以及收紧到多深（1 = 收到球心） */
-const BREATHE_SECONDS = 4.2
-const BREATHE_DEPTH = 0.34
+/** 两轮动效之间的间隔：每 15 秒各触发一次 */
+const CYCLE_EVERY_MS = 15000
+/** 呼吸一轮的时长，以及收紧阶段占其中多少 */
+const BREATHE_SECONDS = 3.3
+const COLLAPSE_PORTION = 0.7
 /** 转动一下的时长与幅度（弧度） */
 const NUDGE_SECONDS = 2.6
 const NUDGE_ANGLE = 0.5
@@ -90,10 +92,16 @@ export function useGraph(
   const lastMoveRef = useRef(0)
   /** 进入这个路由的时间；动效按停留时长触发，不按鼠标活动 */
   const mountedAtRef = useRef(performance.now())
-  /** 呼吸：0 → 1 → 0 的一轮，0 表示没有在呼吸 */
+  /** 呼吸：收到球心一点再弹开，t 从 0 走到 1 */
   const breatheRef = useRef({ on: false, t: 0 })
-  /** 转动：朝某个随机角度转过去再回来 */
-  const nudgeRef = useRef({ on: false, t: 0, dx: 0, dy: 0 })
+  /** 转动：朝某个随机角度转过去再回来；queued 表示这一轮轮到它了 */
+  const nudgeRef = useRef({ on: false, t: 0, dx: 0, dy: 0, queued: false })
+  /** 下一轮动效的最早开始时间 */
+  const cycleRef = useRef({ nextAt: 0 })
+  /** 动效进行中：不发射节点，也不让粒子落地 */
+  const effectsActiveRef = useRef(false)
+  /** 当前帧的缩放。悬停和点击按它算，否则收紧时命中位置会错 */
+  const frameScaleRef = useRef(1)
   const particlesRef = useRef<Particle[]>([])
   const flashesRef = useRef<Flash[]>([])
   /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
@@ -214,42 +222,55 @@ export function useGraph(
       cam.parX += (tiltRef.current.x - cam.parX) * 0.02
       cam.parY += (tiltRef.current.y - cam.parY) * 0.0008
 
-      // ---- 空闲动效：用户停手 15 秒以上才出现 ----
-      // 两个动效都不改动 cam 的基础朝向和位置，所以球的空间位置不变。
+      // ---- 停留动效：进入路由 10 秒后开始，之后每 15 秒一轮 ----
+      // 两个动效都不写回 cam，所以球的空间位置不变，也不会和拖拽打架。
       // 按「在这个路由停了多久」触发，不看鼠标活动：鼠标停在图谱上不动是登录页
       // 最常见的状态，拿它当计时基准会让动效永远等不到。
-      // 只在拖拽时让路——拖拽和转动手势会打架。
       const dwell = (now - mountedAtRef.current) / 1000
       const idle = dwell >= IDLE_AFTER_S && !dragRef.current.active
 
-      // 空闲时把悬停状态清掉，否则停住的鼠标会让 tooltip 和高亮一直挂在节点上
+      // 动效开始前把悬停状态清掉，否则停住的鼠标会让 tooltip 和高亮一直挂在节点上
       if (idle && inter.hovered >= 0) {
         inter.hovered = -1
         if (onHover) onHover(null, 0, 0)
       }
 
-      // 呼吸：全部节点向球心收紧再散开
       const breathe = breatheRef.current
-      if (idle && !breathe.on && !nudgeRef.current.on) {
+      const nudge = nudgeRef.current
+      const cycle = cycleRef.current
+
+      // 一轮 = 呼吸一次 + 转动一次。已经跑起来的动效会跑完，中途拖拽不掐断它。
+      if (idle && !breathe.on && !nudge.on && !nudge.queued && now >= cycle.nextAt) {
+        cycle.nextAt = now + CYCLE_EVERY_MS
         breathe.on = true
         breathe.t = 0
+        nudge.queued = true
+        // 动效期间不长节点：把在飞的粒子和待插入的节点一起清掉，否则它们会在球
+        // 收到一点时落地，看起来像凭空冒出来。
+        particlesRef.current = []
+        flashesRef.current = []
+        pendingRef.current = {}
       }
+
       let breatheScale = 1
       if (breathe.on) {
         breathe.t += dt / BREATHE_SECONDS
         if (breathe.t >= 1) {
           breathe.on = false
           breathe.t = 0
+        } else if (breathe.t < COLLAPSE_PORTION) {
+          // 收紧：加速收进，最后带着速度撞进球心一点
+          const k = breathe.t / COLLAPSE_PORTION
+          breatheScale = 1 - k * k
         } else {
-          // 0 → 1 → 0，用正弦保证两端速度为零，不会突然启停
-          const s = Math.sin(breathe.t * Math.PI)
-          breatheScale = 1 - BREATHE_DEPTH * s
+          // 扩散：从球心猛地弹开，再缓缓停住
+          const k = (breathe.t - COLLAPSE_PORTION) / (1 - COLLAPSE_PORTION)
+          breatheScale = 1 - Math.pow(1 - k, 3)
         }
       }
 
-      // 转动：朝随机角度转一下再转回来
-      const nudge = nudgeRef.current
-      if (idle && !nudge.on && !breathe.on) {
+      if (idle && !breathe.on && !nudge.on && nudge.queued) {
+        nudge.queued = false
         nudge.on = true
         nudge.t = 0
         const ang = Math.random() * Math.PI * 2
@@ -282,11 +303,15 @@ export function useGraph(
         ? { ...cam, rotY: cam.rotY + nudgeX, rotX: cam.rotX + nudgeY }
         : cam
 
+      // 动效期间不发射节点；悬停和点击按当前缩放算，否则收紧时命中位置会错
+      effectsActiveRef.current = breathe.on || nudge.on
+      frameScaleRef.current = opts.formScale * breatheScale
+
       const proj = project(nodesRef.current, camForFrame, {
         mergeMode: m.on,
         mergeT: m.t,
         mergeSep: m.sep,
-        formScale: opts.formScale * breatheScale,
+        formScale: frameScaleRef.current,
         rotL: rotLRef.current,
         rotR: rotRRef.current
       })
@@ -327,7 +352,7 @@ export function useGraph(
           const pending = pendingRef.current[catKey]
           if (!pending) return null
           const p = project([pending], cam, {
-            mergeMode: m.on, mergeT: m.t, mergeSep: m.sep, formScale: opts.formScale,
+            mergeMode: m.on, mergeT: m.t, mergeSep: m.sep, formScale: frameScaleRef.current,
           }).screen[0]
           return { x: p.x, y: p.y }
         }
@@ -361,6 +386,8 @@ export function useGraph(
     const node = pendingRef.current[catKey]
     if (!node) return
     delete pendingRef.current[catKey]
+    // 动效期间不插节点：粒子照样落，但只留一道闪光
+    if (effectsActiveRef.current) return
 
     const nodes = nodesRef.current
     const index = nodes.length
@@ -389,6 +416,8 @@ export function useGraph(
   const emit = useCallback((catKey: string, count = 1) => {
     const cat = opts.categories.find((c) => c.key === catKey)
     if (!cat) return
+    // 动效期间不长节点：球收到一点时落下的节点会像凭空冒出来
+    if (effectsActiveRef.current) return
     const canvas = canvasRef.current
     if (!canvas) return
     const nodes = nodesRef.current
@@ -506,7 +535,7 @@ export function useGraph(
         mergeMode: mergeRef.current.on,
         mergeT: mergeRef.current.t,
         mergeSep: mergeRef.current.sep,
-        formScale: opts.formScale,
+        formScale: frameScaleRef.current,
         rotL: rotLRef.current,
         rotR: rotRRef.current
       })
