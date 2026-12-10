@@ -91,6 +91,8 @@ const MOCK_TAGS = ["心情", "时刻", "人物", "念头", "天气", "约定", "
 
 const NODE_COUNT = 1286;
 const LINK_COUNT = 2308;
+/** 实际画出来的连线数。比 LINK_COUNT 少，按度数从最密的地方删，不留孤立节点。 */
+const DRAWN_LINKS = 1300;
 const GROW_EVERY_MS = 5000;
 const GROW_LIMIT = 1286;
 
@@ -165,7 +167,27 @@ export function BrandGraph({ className = "" }: { className?: string }) {
           if (picked.length >= LINK_COUNT) break
           picked.push(l)
         }
-        return picked
+
+        // 第三遍：只画 DRAWN_LINKS 条。2308 条压在 1286 个节点上太密。
+        // 从最密的地方开始删（两端度数之和最大的边），并且只在两端都还留着别的线时
+        // 才删——隔一条删一条会留下上百个一条线都没有的节点。
+        if (picked.length <= DRAWN_LINKS) return picked
+        const deg = new Array<number>(nodes.length).fill(0)
+        for (const l of picked) { deg[l.a]++; deg[l.b]++ }
+        const byDensity = picked
+          .map((l, i) => ({ l, i, sum: deg[l.a] + deg[l.b] }))
+          .sort((p, q) => q.sum - p.sum || p.i - q.i)
+        const dropped = new Set<number>()
+        let toDrop = picked.length - DRAWN_LINKS
+        for (const { l, i } of byDensity) {
+          if (toDrop <= 0) break
+          if (deg[l.a] < 2 || deg[l.b] < 2) continue
+          dropped.add(i)
+          deg[l.a]--
+          deg[l.b]--
+          toDrop--
+        }
+        return picked.filter((_, i) => !dropped.has(i))
       },
       bridges: (left: NodeSpec[], right: NodeSpec[], t: number) => bridgePlan(left, right, t, 0.42, 16),
     },
