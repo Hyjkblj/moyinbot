@@ -114,7 +114,7 @@ export function AuthPortal({
   ) : null;
 
   return (
-    <main className="role-auth-page">
+    <main className="role-auth-page is-immersive">
       <section className="role-auth-brand">
         <BrandGraph className="role-auth-brand-graph" />
       </section>

@@ -69,6 +69,33 @@
   background: #152238;
 }
 
+/* --- 沉浸式登录页：图谱铺满整页，卡片浮在上面 ---------------------- */
+/* 去掉左右两栏：画布从左栏扩到整个视口，片段才有地方铺开。卡片居中浮在图谱
+   之上，自身保持白底，所以表单不受背后的节点影响。 */
+.role-auth-page.is-immersive {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  padding: 32px;
+  overflow: hidden;
+}
+
+.role-auth-page.is-immersive .role-auth-brand {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+.role-auth-page.is-immersive .role-auth-main {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  min-height: calc(100vh - 64px);
+  padding: 0;
+  background: none;
+}
+
 .role-auth-card {
   width: min(380px, 100%);
 }
