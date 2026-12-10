@@ -34,7 +34,7 @@
 .workspace-sidebar-close,
 .workspace-sidebar-trigger {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto;
-  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--ui-radius-control);
+  min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
   color: var(--ui-secondary); background: transparent; cursor: pointer;
 }
 .workspace-sidebar-collapse:hover,
@@ -59,7 +59,7 @@
 .workspace-sidebar .drive-secondary {
   display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box;
   width: 100%; min-width: 0; height: 46px; min-height: 46px; padding: 0 10px; margin-bottom: 0;
-  border: 0; border-radius: var(--ui-radius-control); background: transparent; color: var(--ui-text);
+  border: 0; border-radius: 999px; background: transparent; color: var(--ui-text);
   font-size: 15px; font-weight: 560; text-align: left; cursor: pointer;
 }
 .workspace-sidebar .drive-primary svg,.workspace-sidebar .drive-secondary svg { width: 16px; height: 16px; flex: 0 0 16px; }
@@ -67,7 +67,7 @@
 .workspace-sidebar :is(.drive-primary,.drive-secondary):focus-visible { outline: 3px solid #3973c9; outline-offset: 2px; }
 .workspace-sidebar .workspace-sidebar-actions + .drive-nav { margin-top: 0; }
 .workspace-sidebar .drive-nav { margin-top: 10px; }
-.workspace-sidebar .drive-nav button { min-width: 0; min-height: 46px; overflow: hidden; border-radius: var(--ui-radius-control); font-size: 15px; font-weight: 560; }
+.workspace-sidebar .drive-nav button { min-width: 0; min-height: 46px; overflow: hidden; border-radius: 999px; font-size: 15px; font-weight: 560; }
 .workspace-sidebar .drive-nav button:is([aria-current="page"], [aria-selected="true"]) { background: var(--ui-accent-fill); color: var(--ui-accent); font-weight: 650; }
 .workspace-sidebar .drive-nav button > svg { flex: 0 0 16px; }
 .workspace-sidebar-backdrop { display: none; }
@@ -242,7 +242,7 @@
      expanded rail's so both marks end up on the same 20px. */
   margin-left: 0;
   padding: 0;
-  border-radius: var(--ui-radius-control);
+  border-radius: 999px;
 }
 
 /* Resting state on the collapsed rail: the mark shows, the icon is hidden. */
