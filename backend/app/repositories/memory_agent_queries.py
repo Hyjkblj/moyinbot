@@ -131,14 +131,15 @@ def authorize_scope(scope, *, connection=None) -> str:
     return identity
 
 
-def _read_records(path: Path):
+def _read_records(path: Path, *, max_bytes=MAX_LEDGER_BYTES):
     root = path.parent
     if path.is_symlink() or any(p.is_symlink() for p in [root, root.parent]):
         raise MemoryAccessError("unavailable")
     try:
-        if path.stat().st_size > MAX_LEDGER_BYTES:
+        with path.open("rb") as stream:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise MemoryAccessError("limit_exceeded")
-        raw = path.read_bytes()
     except FileNotFoundError as exc:
         raise MemoryAccessError("unavailable") from exc
     boundary = raw.rfind(b"\n") + 1
@@ -151,10 +152,14 @@ def _read_records(path: Path):
     return records[0], records[1:], boundary < len(raw)
 
 
-def _chat_path(session_ref: str) -> Path:
+def chat_root() -> Path:
     configured = os.environ.get("MOYIN_MEMORY_CHAT_ROOT")
-    root = (Path(configured).expanduser().resolve() if configured else
+    return (Path(configured).expanduser().resolve() if configured else
             state_root().parent.parent.parent / "astrbot" / "data" / "memory-sessions") / "chat"
+
+
+def _chat_path(session_ref: str) -> Path:
+    root = chat_root()
     if not root.is_dir() or root.is_symlink():
         raise MemoryAccessError("unavailable")
     # Host supplied session IDs name files; model input never supplies paths.
@@ -171,6 +176,16 @@ def _chat_path(session_ref: str) -> Path:
     return matches[0]
 
 
+def chat_peer(platform_id, external_user_id):
+    return f"{platform_id}:FriendMessage:wecom_ai_bot_wecomai_{external_user_id}"
+
+
+def chat_directory_key(subject, chat):
+    return hashlib.sha256(json.dumps([subject["userId"], subject["accountGeneration"],
+        chat["bindingId"], chat["bindingGeneration"], chat["platformId"], chat["messageType"], chat["peerKey"]],
+        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
 def _chat_authorize(scope, subject, meta, path):
     binding_ref, chat = scope.get("bindingRef"), meta.get("chat")
     if not isinstance(binding_ref, dict) or not isinstance(chat, dict):
@@ -180,7 +195,7 @@ def _chat_authorize(scope, subject, meta, path):
     adapter_id = adapter_id or os.environ.get("MOYIN_MEMORY_CHAT_PLATFORM_ID")
     # AstrBot's MessageSession serializes platform:type:session. The WeCom
     # adapter formats a private session as wecom_ai_bot_wecomai_<userid>.
-    expected_peer = str(chat.get("platformId")) + ":FriendMessage:wecom_ai_bot_wecomai_" + str(row.get("externalUserId") if row else "")
+    expected_peer = chat_peer(chat.get("platformId"), row.get("externalUserId") if row else "")
     if (not row or row.get("status") != "active" or row.get("subjectKey") != subject
             or row.get("generation") != binding_ref["bindingGeneration"]
             or chat.get("bindingId") != binding_ref["bindingId"]
@@ -190,15 +205,14 @@ def _chat_authorize(scope, subject, meta, path):
             or chat.get("peerKey") != expected_peer
             or adapter_id and chat.get("platformId") != adapter_id):
         raise MemoryAccessError("forbidden")
-    identity = hashlib.sha256(json.dumps([scope["subject"]["userId"], scope["subject"]["accountGeneration"],
-        chat["bindingId"], chat["bindingGeneration"], chat["platformId"], chat["messageType"], chat["peerKey"]],
-        ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    identity = chat_directory_key(scope["subject"], chat)
     if path.parent.name != identity:
         raise MemoryAccessError("forbidden")
     return row, chat
 
 
-def load_session(scope, session_ref, *, connection=None, flow_only=False, retained_web_evidence=False) -> dict[str, Any]:
+def load_session(scope, session_ref, *, connection=None, flow_only=False, retained_web_evidence=False,
+                 retained_oa=False) -> dict[str, Any]:
     subject = authorize_scope(scope, connection=connection)
     if not _ref(session_ref) or session_ref not in scope["authorizedSessionRefs"]:
         raise MemoryAccessError("forbidden")
@@ -215,7 +229,7 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
             or meta.get("purpose") != "student_assistant" or meta.get("status") != "active"):
         raise MemoryAccessError("forbidden")
     session_type = meta.get("sessionType")
-    if flow_only and session_type != "moyin_flow_task":
+    if (flow_only or retained_oa) and session_type != "moyin_flow_task":
         raise MemoryAccessError("forbidden")
     binding = None
     if session_type == "moyin_flow_task":
@@ -227,7 +241,13 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
             if resolved is None or resolved[0] != scope["subject"]:
                 raise MemoryAccessError("forbidden")
             active_flow = resolved[1]
-            version_ids = memory_flow_sessions._flow_version_ids(conn, active_flow)
+            if retained_oa:
+                from app.repositories.memory_source_access import historical_version_ids
+                version_ids = historical_version_ids(conn, active_flow, int(scope["subject"]["userId"]))
+                if not version_ids:
+                    raise MemoryAccessError("forbidden")
+            else:
+                version_ids = memory_flow_sessions._flow_version_ids(conn, active_flow)
             expected_meta = memory_flow_sessions._meta(session_ref, scope["subject"], active_flow)
             if not memory_flow_sessions._same_scope(meta, expected_meta, version_ids=version_ids):
                 raise MemoryAccessError("forbidden")
@@ -294,7 +314,7 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
     for event in events[:watermark]:
         if session_type == "moyin_flow_task":
             from app.repositories.memory_document_sources import approved_event
-            if not approved_event(event, connection=connection):
+            if not approved_event(event, connection=connection, retained_oa=retained_oa):
                 continue
         if session_type == "stubuddy_chat" and (event["actor"] != "student" or not event.get("allowedUses")):
             continue

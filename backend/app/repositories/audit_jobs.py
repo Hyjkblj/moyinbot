@@ -203,6 +203,7 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
                 "nodeInstanceId": job["node_instance_id"], "nodeKey": job["node_key"],
                 "submissionId": job["submission_id"], "attemptNo": int(job["attempt_no"]),
                 "claimAttempt": int(job["attempt_count"]),
+                "policyVersion": int(json.loads(job["snapshot_json"]).get("policy", {}).get("schemaVersion", 0)),
                 **({"stepModelCardId": model_id} if model_id else {}),
             },
         )
@@ -425,6 +426,16 @@ def fail_audit_job(job_id: str, message: str, *, retry: bool = True) -> None:
         if _uses_live_review_parameters(connection, job):
             _record_execution(connection, 'audit_job', job_id,
                               {'attempt': job['attempt_count'], 'status': 'failed', 'error': message}, now_iso)
+        state = json.loads(job["snapshot_json"])
+        if job["script_id"] == CONSISTENCY_SCRIPT_ID and state.get("policy", {}).get("schemaVersion") == 3:
+            # Retry transient verification failures without turning them into content verdicts.
+            delay = min(300, 5 * 2 ** min(int(job["attempt_count"]), 6))
+            state["v3"] = {**state.get("v3", {}), "phase": "retry_wait"}
+            connection.execute(
+                """UPDATE audit_jobs SET status='pending', next_attempt_at=?, error_message=?,
+                   claimed_at=NULL, updated_at=?, snapshot_json=? WHERE id=?""",
+                ((now + timedelta(seconds=delay)).isoformat(), message, now_iso, canonical_json(state), job_id))
+            return
         attempt_count = int(job["attempt_count"])
         if job["script_id"] == CONSISTENCY_SCRIPT_ID:
             attempt_count -= json.loads(job["snapshot_json"]).get("retryFromAttempt", 0)
@@ -471,6 +482,151 @@ def cancel_audit_job(job_id: str, reason: str) -> list[str]:
         if changed:
             return [job_id]
     return _cancel_jobs("j.id = ?", (job_id,), reason)
+
+
+def _v3_job(connection, job_id):
+    job = _current_job_context(connection, job_id)
+    if job is None or json.loads(job["snapshot_json"]).get("policy", {}).get("schemaVersion") != 3:
+        return None
+    return job
+
+
+def finish_v3_audit(
+    job_id: str,
+    attempt: int,
+    target_fingerprint: str,
+    expected_epoch: str,
+    candidate_fingerprint: str,
+    evaluation: dict,
+) -> tuple | None:
+    """Persist a complete v3 evaluation without treating technical failure as a conflict."""
+    now = utc_now_iso()
+    from app.repositories.memory_consistency_progress import candidate_epoch_for
+    live_epoch = candidate_epoch_for(job_id)
+    if live_epoch is None or live_epoch != expected_epoch:
+        # Stale candidates go back to the queue; the student keeps reviewing.
+        resume_v3_claim(job_id, attempt)
+        with get_connection() as connection:
+            job = _v3_job(connection, job_id)
+            if job is not None:
+                connection.execute(
+                    "UPDATE node_submissions SET status='reviewing' WHERE id=? AND status IN ('reviewing','audit_error')",
+                    (job["submission_id"],))
+                connection.execute(
+                    "UPDATE node_instances SET status='reviewing', approved_at=NULL WHERE id=? AND status IN ('reviewing','audit_error')",
+                    (job["node_instance_id"],))
+                connection.commit()
+        return None
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        job = _v3_job(connection, job_id)
+        if job is None or job["job_status"] != "running" or int(job["attempt_count"]) != attempt:
+            return None
+        from app.repositories.memory_consistency import snapshot
+        # The epoch was read by the worker outside this SQL lock; re-reading the
+        # owner here would invert the lock order and can block a live service.
+        data = snapshot(connection, job_id)
+        stored = (json.loads(job["snapshot_json"]).get("v3") or {}).get("epoch")
+        if (data is None or data["fingerprint"] != target_fingerprint
+                or stored is None or stored != expected_epoch):
+            connection.execute(
+                """UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?, updated_at=?,
+                   snapshot_json=json_set(snapshot_json, '$.v3.phase', 'retry_wait') WHERE id=?
+                   AND status='running'""", (now, now, job_id))
+            return None
+        receipt = {"schemaVersion": 3, "outcome": evaluation["outcome"], "reasonCodes": evaluation["reasonCodes"],
+                   "conflicts": evaluation["conflicts"], "matchedRefs": evaluation["matchedRefs"],
+                   "coverage": evaluation["coverage"], "scopeFingerprint": target_fingerprint,
+                   "candidateFingerprint": candidate_fingerprint, "claimAttempt": attempt,
+                   "consistency": {"schemaVersion": 3,
+                                   "outcome": "step_passed" if evaluation["outcome"] == "passed" else evaluation["outcome"]}}
+        connection.execute(
+            """UPDATE audit_jobs SET status='succeeded', result_json=?, error_message=NULL, finished_at=?,
+               updated_at=?, snapshot_json=json_set(snapshot_json, '$.v3.phase', ?) WHERE id=?""",
+            (canonical_json(receipt), now, now, "awaiting_confirmation" if evaluation["outcome"] == "conflict" else "complete", job_id))
+        if not _is_current_attempt(job) or job["node_status"] not in {"reviewing", "audit_error"}:
+            return None
+        if evaluation["outcome"] == "conflict":
+            # A current content disagreement waits for the student. It never rejects other
+            # review material or marks a technical failure as a conflict.
+            connection.execute("UPDATE node_submissions SET status='rejected' WHERE id=?", (job["submission_id"],))
+            connection.execute("UPDATE node_instances SET status='rejected', approved_at=NULL WHERE id=?",
+                               (job["node_instance_id"],))
+            if data["node"]["kind"] == "form":
+                connection.execute(
+                    """INSERT INTO node_drafts (node_instance_id, payload, memory_fill_json, revision, updated_at)
+                       VALUES (?, ?, ?, 1, ?) ON CONFLICT(node_instance_id) DO NOTHING""",
+                    (job["node_instance_id"], data["row"]["payload_snapshot"], data["row"]["memory_fill_json"], now))
+            status, capture = "rejected", None
+        elif evaluation["outcome"] == "passed":
+            # Unlock, but never complete an independent visual/score/manual step.
+            has_review = connection.execute("SELECT 1 FROM audit_runs WHERE submission_id=?",
+                                            (job["submission_id"],)).fetchone()
+            has_other_job = connection.execute(
+                "SELECT 1 FROM audit_jobs WHERE submission_id=? AND id!=?",
+                (job["submission_id"], job_id)).fetchone()
+            if has_review or has_other_job:
+                state = connection.execute("SELECT status FROM node_submissions WHERE id=?",
+                                           (job["submission_id"],)).fetchone()
+                status = state["status"] if state and state["status"] in {"approved", "rejected"} else None
+                capture = ((job["student_account_id"], job["node_instance_id"], job["submission_id"], job_id,
+                            "system", status, now) if status else None)
+            else:
+                connection.execute("UPDATE node_submissions SET status='approved' WHERE id=?", (job["submission_id"],))
+                updated = connection.execute(
+                    """UPDATE node_instances SET status='approved', approved_at=? WHERE id=? AND status IN ('reviewing','audit_error')""",
+                    (now, job["node_instance_id"])).rowcount
+                status = "approved"
+                capture = ((job["student_account_id"], job["node_instance_id"], job["submission_id"], job_id,
+                            "system", status, now) if updated == 1 else None)
+                if updated == 1:
+                    from app.repositories.flow_runtime_state import advance_downstream, complete_flow_if_ready, version_config
+                    from app.services.notification_events import enqueue_review_event
+                    enqueue_review_event(connection, submission_id=job["submission_id"], status="approved")
+                    config = version_config(connection, job["flow_version_id"])
+                    advance_downstream(connection, job["flow_instance_id"], job["flow_version_id"], config)
+                    complete_flow_if_ready(connection, job["flow_instance_id"], now)
+        else:
+            connection.execute(
+                """UPDATE audit_jobs SET status='failed', error_message='一致性检查未完成', finished_at=?,
+                   updated_at=?, snapshot_json=json_set(snapshot_json, '$.v3.phase', 'paused_error') WHERE id=?""",
+                (now, now, job_id))
+            # Keep reviewing: unfinished verification is not conflict or approval.
+            status, capture = None, None
+        return capture
+
+
+def resume_v3_claim(job_id: str, attempt: int) -> None:
+    now = utc_now_iso()
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        job = _v3_job(connection, job_id)
+        if job is None or job["job_status"] != "running" or int(job["attempt_count"]) != attempt:
+            return
+        connection.execute(
+            """UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?,
+               updated_at=?, snapshot_json=json_set(snapshot_json, '$.v3.phase', 'retry_wait') WHERE id=?""",
+            (now, now, job_id))
+
+
+def cancel_v3_claim(job_id: str, attempt: int) -> None:
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        job = _v3_job(connection, job_id)
+        if job is None or job["job_status"] != "running" or int(job["attempt_count"]) != attempt:
+            return
+        connection.execute(
+            """UPDATE audit_jobs SET status='cancelled', cancellation_reason='claim_mismatch',
+               finished_at=?, updated_at=? WHERE id=?""", (utc_now_iso(), utc_now_iso(), job_id))
+
+
+def capture_v3_result(capture) -> None:
+    try:
+        from app.repositories.memory_flow_sessions import capture_review_transition
+        capture_review_transition(*capture)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Consistency v3 committed; Session capture deferred (%s)", capture[2])
 
 
 def _cancel_jobs(condition: str, values: tuple[object, ...], reason: str) -> list[str]:

@@ -796,8 +796,9 @@ def _submit_node_transaction(
             ):
                 raise RuntimeConflictError("当前节点不可提交")
             consistency = compile_consistency(node) if not preview else None
-            file_review_steps = node.get("fileReviewSteps") if not consistency else None
-            script_id = node.get("auditScriptId") if not consistency else None
+            preserve_reviews = bool(consistency and consistency.get("schemaVersion") == 3)
+            file_review_steps = node.get("fileReviewSteps") if not consistency or preserve_reviews else None
+            script_id = node.get("auditScriptId") if not consistency or preserve_reviews else None
             has_audit_script = (
                 node.get("kind") != "answer_sheet"
                 and isinstance(script_id, str)

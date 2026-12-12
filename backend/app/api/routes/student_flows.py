@@ -615,6 +615,17 @@ def excel_memory_state(node_id: str, response: Response, student=Depends(get_cur
         raise _excel_error(exc) from exc
 
 
+@router.post("/node-instances/{node_id}/excel-memory/retry")
+def retry_excel_memory(
+    node_id: str, response: Response, student: Annotated[dict, Depends(get_current_student)]
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return excel_memory_jobs.retry_failed(node_id, int(student["id"]))
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+        raise _excel_error(exc) from exc
+
+
 @router.get("/node-instances/{node_id}/excel-memory/{kind}/file")
 def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_current_student)):
     from urllib.parse import quote

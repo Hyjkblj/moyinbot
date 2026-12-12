@@ -40,19 +40,35 @@ def test_semantic_prefill_uses_only_verified_unique_source_spans():
     match = {"sources": [{"ref": "m1", "value": "软件工程专业"},
                          {"ref": "m2", "value": "软件工程专业"}]}
 
-    selected, value = memory_agent_fill._verified_semantic_prefill(match, memories)
+    selected, value = memory_agent_fill._verified_semantic_prefill(match, memories, "专业班级")
 
     assert selected["memoryRef"] == "record-1"
     assert value == "软件工程专业"
     assert memory_agent_fill._verified_semantic_prefill(
-        {"sources": [{"ref": "m1", "value": "网络工程"}]}, memories,
+        {"sources": [{"ref": "m1", "value": "网络工程"}]}, memories, "专业班级",
     ) is None
     assert memory_agent_fill._verified_semantic_prefill(
-        {"sources": [{"ref": "m1", "value": "工程"}]}, memories,
+        {"sources": [{"ref": "m1", "value": "工程"}]}, memories, "专业班级",
     ) is None
     assert memory_agent_fill._verified_semantic_prefill(
-        {"sources": [{"ref": "m1", "value": "软件工程专业"}]}, memories,
+        {"sources": [{"ref": "m1", "value": "软件工程专业"}]}, memories, "专业班级",
     ) is None
+
+
+def test_semantic_prefill_rejects_the_full_value_for_a_component_field():
+    memories = [{
+        "ref": "m1", "memoryRef": "record-1", "label": "专业班级",
+        "value": "24软件工程3班", "status": "active",
+    }]
+
+    assert memory_agent_fill._verified_semantic_prefill(
+        {"sources": [{"ref": "m1", "value": "24软件工程3班"}]}, memories, "专业名称",
+    ) is None
+    selected, value = memory_agent_fill._verified_semantic_prefill(
+        {"sources": [{"ref": "m1", "value": "软件工程"}]}, memories, "专业名称",
+    )
+    assert selected["memoryRef"] == "record-1"
+    assert value == "软件工程"
 
 
 def test_prefill_queue_targets_only_ready_forms_missing_text_values():
@@ -144,13 +160,19 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
     automatic = mode != "preview"
     database_path = str(tmp_path / "cross-flow.db")
     monkeypatch.setattr(settings, "database_path", database_path)
-    monkeypatch.setattr(settings, "assistant_chat_enabled", not automatic)
+    monkeypatch.setattr(settings, "assistant_chat_enabled", mode in {"preview", "on-open"})
+    monkeypatch.setattr(settings, "assistant_chat_base_url", "https://model.invalid")
     monkeypatch.setattr(settings, "assistant_chat_api_key", "test-only")
     monkeypatch.setattr(settings, "assistant_chat_model", "test-model")
     monkeypatch.setenv("DATABASE_PATH", database_path)
     created = "2026-01-02T10:00:00.000Z"
+    topic_pair = (
+        ("thesis_topic", "专业班级", "research_question", "专业名称", "24软件工程3班")
+        if mode == "on-open"
+        else ("thesis_topic", "研究主题", "research_question", "拟研究问题", "课题原值")
+    )
     pairs = (
-        ("thesis_topic", "论文主题", "research_question", "拟研究问题", "课题原值"),
+        topic_pair,
         ("thesis_advisor", "指导教师", "academic_supervisor", "论文导师", "导师原值"),
         ("thesis_category", "研究类别", "discipline_category", "所属学科门类", "类别原值"),
     )
@@ -168,7 +190,7 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
             ]}}
     if mode == "default":
         del main["memoryFill"]
-        main["infoFields"][0]["label"] = "论文主题"
+        main["infoFields"][0]["label"] = "研究主题"
         main["infoFields"][1]["label"] = "指导教师"
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
@@ -219,6 +241,20 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
     owner.offline({f"subjects/{subject}/memories/{key}": {**memory, "content": content}
                    for key, content in records.items()})
 
+    async def match_mapped_sources(task, _config, *, prefill=False, **_):
+        assert prefill is True
+        assert all(set(memory) == {"ref", "label", "value", "flowTitle", "nodeTitle"}
+                   for memory in task["memories"])
+        matches = {}
+        for field in task["fields"]:
+            source = next(item for item in task["memories"] if item["ref"] == field["sourceRef"])
+            value = "软件工程" if field["label"] == "专业名称" else source["value"]
+            matches[field["ref"]] = {"sources": [{"ref": source["ref"], "value": value}]}
+        return {"matches": matches}
+
+    if mode == "on-open":
+        monkeypatch.setattr(memory_consistency_runner, "_run_matching", match_mapped_sources)
+
     async def runner(job, **_):
         scope = job["scope"]
 
@@ -266,7 +302,8 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
                 assert response.headers["cache-control"] == "no-store"
                 filled = response.json()["nodeInstances"][0]
                 assert filled["draftRevision"] == 1
-                assert filled["draft"] == {"research_question": answers["thesis_topic"],
+                topic_value = "软件工程" if mode == "on-open" else answers["thesis_topic"]
+                assert filled["draft"] == {"research_question": topic_value,
                                            "academic_supervisor": answers["thesis_advisor"]}
                 assert {item["fieldId"] for item in filled["draftMemoryFill"]} == set(filled["draft"])
                 assert all("开题" in item["sourceDescription"] for item in filled["draftMemoryFill"])

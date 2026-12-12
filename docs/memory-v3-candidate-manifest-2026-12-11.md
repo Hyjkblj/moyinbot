@@ -1,0 +1,52 @@
+# MemoryAgent v3 实测候选文件清单
+
+基线：HEAD bd83fd4b9fff79c534ae73bbb7f6059ba2b3f32b；准备前检查点 refs/checkpoints/memory-v3-server-preparation-before（62828a29496bed6385f2f8e1f2500cfbec8bdc09）。
+
+本清单只包含 v3 一致性审核所需文件；仓库中其他并行改动的文件不在候选范围内。
+
+**这些文件尚未提交，也不得直接覆盖线上。** 服务器基线未经核实前，本清单仅用于核对文件身份：在服务器上对同路径文件执行 `git hash-object`（或 sha256）并与下表比对，确认一致才说明该文件已生效。
+
+## 文件身份（git blob SHA-1）
+
+```
+5be37ec4a625d68d8c0c95ab930058e90677bf37  backend/app/api/router.py
+84bbeb7cb4e051e2033daf7cd82dbcab2990db97  backend/app/api/routes/student_memory_consistency.py
+cc2af1142807c09ce32ffcfebf2992e976f08ad4  backend/app/core/config.py
+aac4abe4e7a8deb5507adb490388ccdc0359a27d  backend/app/core/database.py
+6f55b7ff78c27c14182ae10f69cffccb4c965321  backend/app/core/extension_state.py
+5462654c90f525ad81d7c9555b2b358d6afabbd1  backend/app/core/memory_consistency_migration.py
+b37a5fb5bba7a6eb82cd523f6ca23cc0bf05ea03  backend/app/domain/memory_consistency.py
+d874e0086ed4b7f60124f5ef0d384cd4daf2e8f9  backend/app/domain/memory_consistency_protocol.py
+6219fb56adcf7ae8f146bf238615367d56a510ad  backend/app/domain/memory_fact_semantics.py
+4d7a828c98ff87f639905889edd854e908da35f9  backend/app/repositories/audit_jobs.py
+f323782a7a833a8108e1474d1d969f262a343d49  backend/app/repositories/flow_instances.py
+893ddabf97e873a25f7405a6e95b2e7e1d94a565  backend/app/repositories/memory_agent_fill.py
+85e1b00bf8deb43088bf0339c2eecd4c83cc5d19  backend/app/repositories/memory_agent_jobs.py
+cb85be69a1f6c12fdb1a34302843e876fecaa9bd  backend/app/repositories/memory_agent_operations.py
+913dde97263842df927c028103fe077aaf5d7bcb  backend/app/repositories/memory_agent_queries.py
+5b508542a0023fc7dbacfd6d31e16200efbb27c9  backend/app/repositories/memory_candidate_supports.py
+d91d969b8f70d01d22b6324384337d8279d429ed  backend/app/repositories/memory_consistency.py
+2137c33756c702ecc9b647601bdeca15a4013d23  backend/app/repositories/memory_consistency_confirmations.py
+60204678dd8bc89f23d931693081576d53c8c63b  backend/app/repositories/memory_consistency_progress.py
+6f4561e7fdf788367888ab5e57ca0737fee6184d  backend/app/repositories/memory_consistency_sources.py
+4358c1589213f6008ae9c757db1ad3b15165a57a  backend/app/repositories/memory_document_sources.py
+f0ac7aeaf2fe900bf5ea71df7e95a8492a593ab4  backend/app/repositories/memory_history_backfill.py
+edbac5d5eafad5aece2b1e4270ac7322f2bd557e  backend/app/repositories/memory_lifecycle.py
+36da7424a4380941e4a4d7dad0b84ee52a2f29f6  backend/app/repositories/memory_source_access.py
+d2c63e3f5b6a1f36faaf117cb448990846e947b7  backend/app/repositories/memory_variable_projection.py
+9796023650d179bbde4ee31676145bc3381bba08  backend/app/services/audit_job_worker.py
+0099d7690aead4ea9335b7507019bfd630f9c4c5  backend/app/services/extension_worker.py
+8fe569c7e1ad909753f2ce9b9466f2394c139646  backend/app/services/memory_consistency_runner.py
+1fc9fe68014dc05b4b92d9de9a00f3255e384405  backend/app/services/memory_consistency_v3.py
+ae835f66414fac3701bea85ba32a8cda399a8606  backend/app/services/memory_submission_projection.py
+d0b973ae9f0387b9b9e91a3a40f679ae2373e2f0  backend/runtime/memory-agent/audit-job-runner.mts
+1914c4b77091d40e062165653c8b8046331b339c  backend/runtime/memory-agent/consistency-protocol.mts
+64a8d615715c7969a50d17e359bb20aca71bc0da  deploy/memory_v3_preflight.py
+141a181c31aedee8d7afecd2c3ac49d103fd5d4f  frontend/src/features/academic-flow/StudentRuntimePage.tsx
+f473d4c77a0c1c3218c7a3d6d222f1a6189dc959  frontend/src/features/academic-flow/api.ts
+8ae4fa71aeb79edf0e3c1ef52c9ab226532f83b8  frontend/src/features/academic-flow/runtimeTypes.ts
+```
+
+## 与“检查点”的关系
+
+`git stash create` 生成的检查点只包含已跟踪文件的改动，**不包含**上面标为新增的未跟踪源码。因此不能把任一检查点当作完整发布版本；服务器同步必须以本清单为准逐项核对。

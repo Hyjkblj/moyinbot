@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from functools import lru_cache
 from io import BytesIO
+import logging
 import re
 import unicodedata
 
@@ -14,10 +15,13 @@ from app.domain.memory_fill_workbook import workbook_fill_fields
 from app.services.memory_document_parser import _cell_value, _sheet_rows
 from app.services.memory_fill_artifacts import _verified_template, _write_for, _PROBE_VALUES
 from app.services.memory_fill_workbook import apply_xlsx_cell_values
+from app.services.content_template_engine import run_engine
+from app.services.memory_consistency_runner import model_config
 from app.services.object_storage import get_object_storage
 
 _MAX_CELLS = 20_000
 _MAX_FIELDS = 20
+logger = logging.getLogger(__name__)
 
 
 def label_key(value):
@@ -76,19 +80,128 @@ def _potential_fields(layout, node):
             cell = sheet.get((row, col))
             yield {**field, "styleId": cell[3] if cell else 0}
         return
+    yield from workbook_fields(layout, node)
+
+
+
+
+_DATA_TYPES = {"text", "number", "boolean", "date"}
+_MAX_LABEL = 60
+
+
+def _sheet_payload(layout):
+    return [{"name": name, "cells": [
+        {"ref": _address(position), "value": value if isinstance(value, str) else str(value),
+         "kind": kind}
+        for position, (value, kind, _, _) in sorted(sheet.items()) if value is not None]}
+        for name, sheet in layout.items()]
+
+
+def _validated_llm_fields(layout, payload):
+    headers = payload.get("headers")
+    if not isinstance(headers, list) or len(headers) > 8:
+        raise ValueError("header result unusable")
+    fields = []
+    seen = set()
+    for sheet in headers:
+        if not isinstance(sheet, dict) or not isinstance(sheet.get("columns"), list):
+            raise ValueError("header result unusable")
+        cells = layout.get(sheet.get("sheetName"))
+        if cells is None:
+            raise ValueError("header result references unknown sheet")
+        for column in sheet["columns"]:
+            if not isinstance(column, dict):
+                raise ValueError("header result unusable")
+            header_cell, target_cell = column.get("headerCell"), column.get("targetCell")
+            label, data_type = column.get("label"), column.get("dataType")
+            if not isinstance(header_cell, str) or not isinstance(target_cell, str):
+                raise ValueError("header result address invalid")
+            if not isinstance(label, str) or not label.strip() or len(label) > _MAX_LABEL:
+                raise ValueError("header result label invalid")
+            if data_type not in _DATA_TYPES:
+                raise ValueError("header result type invalid")
+            try:
+                header_position = coordinate_to_tuple(header_cell.upper())
+                target_position = coordinate_to_tuple(target_cell.upper())
+            except ValueError as error:
+                raise ValueError("header result address invalid") from error
+            source = cells.get(header_position)
+            if source is None or label_key(source[0]) != label_key(label):
+                raise ValueError("header result label mismatch")
+            target = cells.get(target_position)
+            if target is not None and target[0] is not None:
+                raise ValueError("header result target occupied")
+            address = _address(target_position)
+            if (sheet["sheetName"], address) in seen:
+                raise ValueError("header result duplicate target")
+            seen.add((sheet["sheetName"], address))
+            fields.append({"fieldId": sheet["sheetName"] + "!" + address,
+                           "sheetName": sheet["sheetName"], "cellAddress": address,
+                           "fieldLabel": label.strip().rstrip(chr(65306) + chr(58)).strip(),
+                           "predicate": label.strip(), "dataType": data_type,
+                           "anchor": [header_position[0], header_position[1]],
+                           "anchorLabel": source[0], "styleId": target[3] if target else 0})
+    if len(fields) > _MAX_FIELDS:
+        raise ValueError("header result too many fields")
+    return fields
+
+
+def _llm_workbook_fields(layout, node):
+    model = model_config()
+    result = run_engine({"action": "identify_workbook_fields",
+                         "context": node.get("title") or "",
+                         "sheets": _sheet_payload(layout)}, model=model)
+    return _validated_llm_fields(layout, result)
+
+
+def workbook_fields(layout, node):
+    if node.get("memoryFill") is not None:
+        yield from _potential_fields(layout, node)
+        return
+    try:
+        fields = _llm_workbook_fields(layout, node)
+    except (ValueError, KeyError, OSError) as exc:
+        logger.warning("Workbook header model unavailable (%s)", type(exc).__name__)
+    else:
+        if fields:
+            yield from fields
+            return
+    yield from rule_workbook_fields(layout)
+
+
+def rule_workbook_fields(layout):
+    """Derive writable fields from a repeated header row without any registration.
+
+    A row holding at least two text cells is treated as a header row. Each header
+    column is written one row below; a column is skipped when that cell is already
+    occupied, so existing example data is never overwritten.
+    """
+    emitted = 0
     for sheet_name, sheet in layout.items():
-        counts = Counter(label_key(value) for value, kind, _, _ in sheet.values() if _is_label(value, kind))
-        for (row, column), (label, kind, _, _) in sheet.items():
-            position = row, column + 1
-            right = sheet.get(position)
-            if (not _is_label(label, kind) or counts[label_key(label)] != 1
-                    or right is None or right[0] is not None or right[1] != "n" or not right[3]):
+        rows = Counter(position[0] for position, (value, kind, _, _) in sheet.items() if _is_label(value, kind))
+        headers = sorted(row for row, count in rows.items() if count >= 2)
+        if not headers:
+            continue
+        header_row = headers[0]
+        columns = sorted(position[1] for position, (value, kind, _, _) in sheet.items()
+                         if position[0] == header_row and _is_label(value, kind))
+        for column in columns:
+            if emitted >= _MAX_FIELDS:
+                return
+            label, kind, _, _ = sheet[(header_row, column)]
+            target = header_row + 1, column
+            cell = sheet.get(target)
+            if cell is not None and cell[0] is not None:
                 continue
-            data_type = "date" if is_date_format(right[2]) else "number" if right[2] in {"0.00", "0.0"} else "text"
-            addr = _address(position)
-            yield {"fieldId": f"{sheet_name}!{addr}", "sheetName": sheet_name, "cellAddress": addr,
-                   "fieldLabel": label.strip().rstrip("：:").strip(), "dataType": data_type,
-                   "anchor": [row, column], "anchorLabel": label, "styleId": right[3] if right else 0}
+            style = cell[2] if cell else "General"
+            style_id = cell[3] if cell else 0
+            data_type = "date" if is_date_format(style) else "number" if style in {"0.00", "0.0"} else "text"
+            address = _address(target)
+            emitted += 1
+            yield {"fieldId": f"{sheet_name}!{address}", "sheetName": sheet_name, "cellAddress": address,
+                   "fieldLabel": label.strip().rstrip("：:").strip(), "predicate": label.strip(),
+                   "dataType": data_type, "anchor": [header_row, column], "anchorLabel": label,
+                   "styleId": style_id}
 
 
 @lru_cache(maxsize=64)

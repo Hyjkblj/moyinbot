@@ -342,7 +342,10 @@ def _read_mapped_source_node(connection, account_id: int, target: dict, mapping:
             or record["flowId"] == target["identity"]["flow_id"]
             or record["instance_status"] not in {"in_progress", "completed"}):
         return None
-    return record
+    flow = connection.execute("SELECT name FROM flows WHERE id=?", (record["flowId"],)).fetchone()
+    if flow is None:
+        return None
+    return {**record, "flowTitle": flow["name"]}
 
 
 def _mapped_sources(connection, account_id: int, target: dict) -> dict:
@@ -376,7 +379,8 @@ def _mapped_sources(connection, account_id: int, target: dict) -> dict:
             "sessionRef": session_ref, "submissionId": record["submission_id"],
             "nodeInstanceId": record["node_instance_id"], "attemptNo": record["attempt_no"],
             "answerKey": answer["answerKey"], "value": value, "submittedAt": record["submitted_at"],
-            "nodeTitle": record["node"].get("title") or mapping["nodeKey"], "fieldLabel": answer["label"],
+            "flowTitle": record["flowTitle"], "nodeTitle": record["node"].get("title") or mapping["nodeKey"],
+            "fieldLabel": answer["label"],
         }
     return sources
 
@@ -855,34 +859,104 @@ def _save_prefilled_fields(connection, target, options):
         connection.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
 
 
+def _mapped_prefill_snapshot(connection, node_instance_id: str, account_id: int, target=None):
+    if target is None:
+        target = _target_snapshot(connection, node_instance_id, account_id, None, "form")
+    if not target["fields"]:
+        return None
+    try:
+        subject = subject_key("student", account_id, connection)
+    except ValueError as exc:
+        raise MemoryFillAccessError("ѧ�������ѱ仯") from exc
+    sources = _mapped_sources(connection, account_id, target)
+    if not sources:
+        return None
+    scope, refs = _private_source_scope(subject, account_id, target["fields"], sources)
+    context = {"accountId": account_id, "sourceScope": scope, "memoryRefs": refs}
+    records = _current_memories(context, refs)
+    if not records:
+        return None
+    flow = connection.execute("SELECT name FROM flows WHERE id=?", (target["identity"]["flow_id"],)).fetchone()
+    if flow is None:
+        return None
+    node_title = target["node"].get("title") or target["identity"]["node_key"]
+    items, fields, memories = [], [], []
+    for index, field in enumerate(target["fields"], 1):
+        field_id = field["fieldId"]
+        source = sources.get(field_id)
+        if source is None:
+            continue
+        _, resolution = _resolve_fill_value(context, field, source, records, connection)
+        if resolution is None:
+            continue
+        memory_ref = f"m{len(items) + 1}"
+        field_ref = f"f{index}"
+        memory = {
+            **resolution,
+            "ref": memory_ref,
+            "label": source["fieldLabel"],
+            "flowTitle": source["flowTitle"],
+            "nodeTitle": source["nodeTitle"],
+        }
+        memories.append({key: memory[key] for key in (
+            "ref", "label", "value", "flowTitle", "nodeTitle",
+        )})
+        fields.append({"ref": field_ref, "label": field["fieldLabel"], "sourceRef": memory_ref})
+        items.append({
+            "fieldId": field_id,
+            "fieldRef": field_ref,
+            "targetLabel": field["fieldLabel"],
+            "memory": memory,
+            "resolution": resolution,
+        })
+    if not items:
+        return None
+    task = {"flowTitle": flow["name"], "nodeTitle": node_title, "fields": fields, "memories": memories}
+    fingerprint = memory_queries.digest([target["targetHash"], task, items])
+    return {"target": target, "task": task, "items": items, "fingerprint": fingerprint}
+
+
+@command(read_only=True)
+def read_mapped_form_prefill(node_instance_id: str, account_id: int) -> dict:
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _target_snapshot(connection, node_instance_id, account_id, None, "form")
+        snapshot = _mapped_prefill_snapshot(connection, node_instance_id, account_id, target)
+        return {
+            "instanceId": target["identity"]["instance_id"],
+            "snapshot": None if snapshot is None else {
+                "fingerprint": snapshot["fingerprint"], "task": snapshot["task"], "items": snapshot["items"],
+            },
+        }
+
+
 @command
-def prefill_mapped_form(node_instance_id: str, account_id: int) -> str:
-    """Apply verified, explicitly mapped memories when the student opens a form."""
+def apply_mapped_form_prefill(
+    node_instance_id: str, account_id: int, fingerprint: str, matches: dict,
+) -> None:
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        try:
-            subject = subject_key("student", account_id, connection)
-        except ValueError as exc:
-            raise MemoryFillAccessError("学生身份已变化") from exc
-        target = _target_snapshot(connection, node_instance_id, account_id, None, "form")
-        instance_id = target["identity"]["instance_id"]
-        sources = _mapped_sources(connection, account_id, target)
-        if not sources:
-            return instance_id
-        scope, refs = _private_source_scope(subject, account_id, target["fields"], sources)
-        context = {"accountId": account_id, "sourceScope": scope, "memoryRefs": refs}
-        records = _current_memories(context, refs)
-        if not records:
-            return instance_id
-
+        snapshot = _mapped_prefill_snapshot(connection, node_instance_id, account_id)
+        if snapshot is None or fingerprint != snapshot["fingerprint"]:
+            return
+        target = snapshot["target"]
         options = {}
-        for field in target["fields"]:
-            field_id = field["fieldId"]
-            _, option = _resolve_fill_value(context, field, sources.get(field_id), records, connection)
-            if option is not None:
-                options[field_id] = option
+        for item in snapshot["items"]:
+            resolved = _verified_semantic_prefill(
+                matches.get(item["fieldId"]), [item["memory"]], item["targetLabel"],
+            )
+            if resolved is None:
+                continue
+            _, value = resolved
+            field = next(field for field in target["fields"] if field["fieldId"] == item["fieldId"])
+            if not _fits_text_field(value, field["formField"]):
+                continue
+            options[item["fieldId"]] = {
+                **item["resolution"],
+                "value": value,
+                "valueHash": _draft_value_hash(value),
+            }
         _save_prefilled_fields(connection, target, options)
-        return instance_id
 
 
 def _default_prefill_snapshot(connection, node_instance_id, account_id):
@@ -904,7 +978,30 @@ def _default_prefill_snapshot(connection, node_instance_id, account_id):
     return target, memory["items"], fingerprint
 
 
-def _verified_semantic_prefill(match, memories):
+def _field_core(label: str) -> str:
+    value = " ".join(unicodedata.normalize("NFKC", label).strip().split()).casefold()
+    prefixes = ("学生", "本人", "当前", "所学", "计划", "拟", "所属", "所在")
+    suffixes = ("名称", "名字", "信息", "内容", "情况", "类别", "类型", "字段", "填写", "名")
+    while value:
+        previous = value
+        prefix = next((item for item in prefixes if value.startswith(item)), None)
+        suffix = next((item for item in suffixes if value.endswith(item)), None)
+        if prefix:
+            value = value[len(prefix):]
+        if suffix and value.endswith(suffix):
+            value = value[:-len(suffix)]
+        if value == previous:
+            break
+    return value
+
+
+def _requires_component_extraction(target_label: str, source_label: str) -> bool:
+    target = _field_core(target_label)
+    source = _field_core(source_label)
+    return len(target) >= 2 and len(source) > len(target) and target in source
+
+
+def _verified_semantic_prefill(match, memories, target_label: str):
     if not isinstance(match, dict) or set(match) != {"sources"}:
         return None
     sources = match["sources"]
@@ -925,7 +1022,8 @@ def _verified_semantic_prefill(match, memories):
         extracted = source["value"]
         if (not isinstance(original, str) or not extracted.strip()
                 or extracted not in original
-                or original.index(extracted) != original.rindex(extracted)):
+                or original.index(extracted) != original.rindex(extracted)
+                or (extracted == original and _requires_component_extraction(target_label, item.get("label", "")))):
             return None
         selected.append(item)
         values.append(extracted)
@@ -940,6 +1038,8 @@ def _verified_semantic_prefill(match, memories):
     }
     if seen != required_refs or len({_draft_value_hash(value) for value in values}) != 1:
         return None
+    # Candidate unions that still disagree keep the field blank; frequency never
+    # picks a winner. Different semantic labels never merge into one group.
     chosen = min(selected, key=lambda item: (item["status"] != "active", item["memoryRef"]))
     return chosen, values[0]
 
@@ -973,7 +1073,7 @@ def apply_default_form_prefill(node_instance_id: str, account_id: int, fingerpri
         target, memories, _ = snapshot
         options = {}
         for index, field in enumerate(target["fields"], 1):
-            resolved = _verified_semantic_prefill(matches.get(f"f{index}"), memories)
+            resolved = _verified_semantic_prefill(matches.get(f"f{index}"), memories, field["fieldLabel"])
             if resolved is None:
                 continue
             item, value = resolved

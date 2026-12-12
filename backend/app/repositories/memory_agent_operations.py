@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from app.core.extension_state import current_state
 from app.domain.sequence_contract import digest, encode, now
 from app.repositories import memory_agent_queries as queries
+from app.repositories import memory_candidate_supports as supports
 from app.repositories.student_companion import ALLOWED_MEMORY_TYPES, _check_capacity, _content
 from app.repositories import memory_agent_jobs as jobs
 
@@ -229,6 +230,10 @@ def _evaluate(patch, scope, subject):
         from_chat = bool(scope.get("bindingRef")) or any(
             evidence[ref]["event"].get("sessionType") in {"astrbot_chat", "stubuddy_chat"} for ref in candidate_refs
         )
+        oa_fact = (not from_chat and candidate["memoryType"] == "fact"
+                   and isinstance(content := candidate["content"], dict) and content.get("category") == "fact"
+                   and all(event.get("sessionType") == "moyin_flow_task" for event in candidate_events))
+        support = supports.prepare_candidate_supports(candidate, evidence) if oa_fact else None
         record = None
         target = candidate.get("expectedMemoryRef")
         if target is not None:
@@ -243,7 +248,7 @@ def _evaluate(patch, scope, subject):
             _require(record["memoryType"] == candidate["memoryType"], "conflict")
             _require(target not in update_targets, "conflict")
             update_targets.add(target)
-            _require(record.get("status") != "active" or (
+            _require((record.get("status") != "active" and support is None) or (
                 record["content"] == candidate["content"] and all(
                     candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate)), "conflict")
         else:
@@ -265,7 +270,7 @@ def _evaluate(patch, scope, subject):
         content_key = _content_key(candidate["memoryType"], content, local_entities, scope)
         comparison = _comparison_key(content, local_entities, scope)
         value_hash = digest(content.get("value")) if comparison else None
-        if comparison:
+        if comparison and support is None:
             _require(comparison not in seen_keys or seen_keys[comparison] == value_hash, "conflict")
             seen_keys[comparison] = value_hash
         duplicate = seen_content.get(content_key)
@@ -293,7 +298,7 @@ def _evaluate(patch, scope, subject):
             if previous_key == content_key:
                 _require(all(candidate.get(field) == previous.get(field) for field in ("validFrom", "validUntil") if field in candidate), "ambiguous")
                 duplicate = previous_ref
-            if comparison and previous.get("comparisonKey") == comparison:
+            if support is None and comparison and previous.get("comparisonKey") == comparison:
                 _require(digest(previous["content"].get("value")) == value_hash, "conflict")
         if record is not None and record["content"] == content and all(
                 candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate):
@@ -302,6 +307,8 @@ def _evaluate(patch, scope, subject):
                 "sourceType": "chat_extraction" if from_chat else "business_event"}
         if duplicate:
             item["duplicateRef"] = duplicate
+        if support is not None:
+            item["sourceSupport"] = support
         if comparison:
             item["comparisonKey"] = comparison
         prepared.append(item)
@@ -447,6 +454,10 @@ def _apply(subject, prepared, patch, evidence, scope, validation_hash):
         _check_capacity(subject, ref, record)
         tx.put(key, record)
         revisions[ref] = record["version"]
+    for candidate in prepared:
+        support = candidate.get("sourceSupport")
+        if support is not None:
+            supports.merge_support(subject, local_refs[candidate["localRef"]], support)
     for ref in local_refs.values():
         if ref not in revisions:
             record = tx.get(f"subjects/{subject}/memories/" + ref)

@@ -1,11 +1,13 @@
-import { validateRequirementPlan, workflowRequirementPlanSchema } from './requirement-plan.js';
-const MAX_VALIDATIONS = 3;
+import { normalizeWorkflowRequirementPlan, validateRequirementPlan, workflowRequirementPlanSchema, } from './requirement-plan.js';
+const MAX_VALIDATIONS = 8;
 const MAX_TOOL_ARGUMENT_BYTES = 256 * 1024;
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 export function registerWorkflowRequirementTools(registry, visibleEvidenceRefs) {
     let validations = 0;
+    let lastValidPlan = null;
+    let lastIssueCodes = [];
     registry.register({
         name: 'validate_requirement_plan',
         description: 'Validate a proposed set of source-cited atomic workflow requirements. This tool never writes a Moyin workflow.',
@@ -44,9 +46,15 @@ export function registerWorkflowRequirementTools(registry, visibleEvidenceRefs) 
                         }],
                 };
             }
-            return validateRequirementPlan(plan, visibleEvidenceRefs);
+            const normalized = normalizeWorkflowRequirementPlan(plan);
+            const candidate = normalized ?? plan;
+            const validation = validateRequirementPlan(candidate, visibleEvidenceRefs);
+            if (validation.status === 'valid')
+                lastValidPlan = candidate;
+            lastIssueCodes = [...new Set(validation.issues.map(issue => issue.code))].slice(0, 10);
+            return validation;
         },
     });
-    return () => validations > 0;
+    return () => ({ validations, lastValidPlan, lastIssueCodes });
 }
 //# sourceMappingURL=tools.js.map

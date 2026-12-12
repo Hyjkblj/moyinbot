@@ -30,7 +30,7 @@ class GlobalVariableCollection(TypedDict):
     fingerprint: str
 
 
-def _approved_source(connection, target, source):
+def _approved_source(connection, target, source, *, historical=False, cross_teacher=False):
     source_id = source.get("submissionId")
     if not source_id or source_id == target["submission_id"]:
         return None
@@ -43,14 +43,16 @@ def _approved_source(connection, target, source):
            JOIN flow_versions older ON older.flow_id=f.id AND older.version_no<=v.version_no
            WHERE s.id=? AND s.attempt_no=? AND s.attempt_no=n.attempt_no
              AND s.attempt_no>n.attempt_reset_no AND n.id=? AND n.node_key=? AND n.id!=?
-             AND i.id=? AND older.id=? AND f.id=? AND i.student_account_id=? AND f.owner_id=?
+             AND i.id=? AND older.id=? AND f.id=? AND i.student_account_id=? AND (? OR f.owner_id=?)
              AND older.status IN ('published','disabled')
-             AND i.status IN ('in_progress','completed') AND v.status='published'
-             AND f.status='published' AND f.kind='normal' AND n.status='approved' AND s.status='approved'""",
+             AND ((? AND i.status='completed' AND i.completed_at IS NOT NULL AND v.status IN ('published','disabled'))
+                  OR (NOT ? AND i.status IN ('in_progress','completed') AND v.status='published' AND f.status='published'))
+             AND f.kind='normal' AND n.status='approved' AND s.status='approved'""",
         (source_id, source.get("attemptNo"), source.get("nodeInstanceId"), source.get("nodeKey"),
          target["node_instance_id"], source.get("flowInstanceId"),
          source.get("publishedFlowVersionId", source.get("flowVersionId")),
-         source.get("flowId"), target["student_account_id"], target["owner_id"]),
+         source.get("flowId"), target["student_account_id"], int(cross_teacher), target["owner_id"],
+         int(historical), int(historical)),
     ).fetchone()
     if row is None:
         return None

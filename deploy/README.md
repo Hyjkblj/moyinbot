@@ -1,5 +1,7 @@
 # 本地进程部署
 
+从指定本地 Git 提交更新现有无 sudo 服务器，见[本地提交服务器更新规范](release-update.md)。
+
 适用：Ubuntu 22.04/24.04，项目通过 tmux 手动运行。访问地址和站点配置由部署者按实际环境确定。
 本文沿用 deploy/nginx.conf：前端直接构建到配置中的 `root` 目录，Nginx 从该目录读取静态文件，API 转发至本机 8000。无需安装 moyin.service.template。
 以下示例使用 HTTP 端口 8888；实际入口以部署者的 Nginx 配置为准。

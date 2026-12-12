@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from contextlib import closing
 
 from app.core.database import get_connection
@@ -117,7 +118,8 @@ def snapshot(connection, job_id):
             "fingerprint": fingerprint, "subject": subject, "state": state, "template": template}
 
 
-def _active_attempt(data, attempt):
+def _active_attempt(data, attempt):  # noqa: C901 - explicit v3 phases remain readable
+
     if not data or data["row"]["status"] != "running" or data["row"]["attempt_count"] != attempt:
         return False
     status = data["row"]["node_status"]
@@ -134,11 +136,16 @@ def read_audit_input(job_id, attempt):
         data = snapshot(connection, job_id)
         if not _active_attempt(data, attempt):
             return None
+        from app.repositories import memory_consistency_confirmations as confirmations
+        confirmed = None
+        if data["policy"].get("schemaVersion") == 3:
+            confirmed = confirmations.confirmed_items(data["row"]["submission_id"], data["row"]["node_instance_id"])
         return {
             "payload": data["row"]["payload_snapshot"], "node": data["node"],
             "policy": data["policy"], "files": data["files"], "fingerprint": data["fingerprint"],
             "template": data["template"],
             "memory": audit_memories(connection, data),
+            "confirmations": confirmed,
         }
 
 
@@ -183,7 +190,29 @@ def _workbook_values(files, cells):
             value = fragments[0]["displayValue"]
         result.append((f"{cell['sheet']}!{cell['cell']}", cell["label"], value))
     return result
+# Labels that carry no comparable fact and would only add noise to the audit.
+_NON_FACT_LABEL = re.compile(
+    r"(?:备注|说明|其它|其他|附件|补充|意见|建议|留言|评语|签名|签字|日期|时间|序号|编号)$"
+)
 
+
+def _derived_variables(fields):
+    """Build one comparison target per submitted field that carries a real value."""
+    seen = set()
+    variables = []
+    for field in fields.values():
+        label, value = field.get("label"), field.get("value")
+        if not isinstance(label, str) or not label.strip() or label in seen:
+            continue
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if _NON_FACT_LABEL.search(label.strip()):
+            continue
+        seen.add(label)
+        variables.append({"ref": f"v{len(variables) + 1}", "expression": label})
+        if len(variables) >= 8:
+            break
+    return variables
 
 def project(data):
     node, policy = data["node"], data["policy"]
@@ -196,8 +225,15 @@ def project(data):
     memory = data["memory"]
     fields = {f"f{index}": {"id": field_id, "label": label, "value": value}
               for index, (field_id, label, value) in enumerate((values or [])[:MAX_FIELDS], 1)}
+    # A rule written without {{variable}} references still has to say what to
+    # compare, so fall back to the submitted field labels.
+    variables = policy["variables"] or _derived_variables(fields)
+    import logging
+    logging.getLogger(__name__).warning(
+        "memory-consistency project: kind=%s policy_vars=%d fields=%d derived=%d",
+        node["kind"], len(policy["variables"]), len(fields), len(variables))
     task = {
-        "ruleText": policy["ruleText"], "variables": policy["variables"], "context": node["title"],
+        "ruleText": policy["ruleText"], "variables": variables, "context": node["title"],
         "fields": [{"ref": ref, "label": field["label"], "value": field["value"]}
                    for ref, field in fields.items()],
         "memories": [{key: item[key] for key in _AUDIT_CANDIDATE_FIELDS if key in item and item[key] is not None}
@@ -259,6 +295,9 @@ def evaluate(task, fields, decisions, *, complete):
                 if field["value"] is not None and field["value"] != "":
                     item["status"] = status
         items.append(item)
+    if not task["variables"]:
+        # A rule without variable references has nothing to compare.
+        return {"outcome": "step_passed", "coverage": "complete" if complete else "partial", "items": []}
     statuses = {item["status"] for item in items}
     outcome = "inconclusive"
     if "conflict" in statuses:
@@ -411,6 +450,31 @@ def _requeue(connection, job_id, state):
     )
 
 
+def _v3_audit_view(connection, submission_id, status, job, state, result):
+    outcome = result.get("outcome")
+    phase = state.get("v3", {}).get("phase")
+    confirmed = connection.execute(
+        """SELECT COUNT(*) AS count FROM memory_consistency_confirmations
+           WHERE submission_id=? AND node_instance_id=?""",
+        (submission_id, connection.execute("SELECT node_instance_id FROM node_submissions WHERE id=?",
+                                            (submission_id,)).fetchone()["node_instance_id"])).fetchone()["count"]
+    reason = None
+    if outcome == "conflict" and not confirmed:
+        reason = "本次填写与本人已有信息存在差异，请修改后重新提交，或确认本次填写正确"
+    elif job["status"] == "failed":
+        reason = "暂时无法完成核对，请稍后重新审核"
+    elif job["status"] in {"pending", "running"}:
+        reason = "正在核对本次填写与本人记忆"
+    items = (result.get("conflicts") or []) if outcome == "conflict" and not confirmed else []
+    return {"status": status, "reason": reason, "attemptCount": job["attempt_count"], "details": None,
+            "consistencyOutcome": outcome, "protocolVersion": 3, "processingState": phase,
+            "canRetry": job["status"] == "failed",
+            "confirmation": ({"submissionId": submission_id, "targetFingerprint": result.get("scopeFingerprint"),
+                              "conflictFingerprint": digest(result.get("conflicts")),
+                              "items": [{"itemRef": item["itemRef"], "locator": item["locator"]} for item in items]}
+                             if items else None)}
+
+
 def audit_view(connection, submission_id, status):
     job = connection.execute(
         "SELECT status, snapshot_json, result_json, attempt_count FROM audit_jobs WHERE submission_id=? AND script_id=?",
@@ -422,6 +486,8 @@ def audit_view(connection, submission_id, status):
     if state["policy"]["mode"] != "enforce" or state.get("recheckingAmendment") or job["status"] == "cancelled":
         return None
     result = json.loads(job["result_json"] or "{}")
+    if state["policy"].get("schemaVersion") == 3:
+        return _v3_audit_view(connection, submission_id, status, job, state, result)
     outcome = result.get("consistency", {}).get("outcome")
     if outcome == "needs_review":
         outcome = "inconclusive"

@@ -1,6 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import {
   DeepSeekProvider,
+  ProviderError,
+  WorkflowAuthoringStepLimitError,
+  WorkflowRequirementPlanError,
   runWorkflowAuthoringJob,
   type LlmProvider,
   type LlmRequestOptions,
@@ -35,6 +38,95 @@ const MAX_DOCUMENT_BLOCKS = 2_000;
 const INSPECT_PAGE_SIZE = 100;
 const READ_BYTES = 24 * 1024;
 const THINKING_KEYS = new Set(['thinking', 'reasoning_effort', 'enable_thinking', 'thinking_budget']);
+const REQUEST_BODY_KEYS = new Set([...THINKING_KEYS, 'max_tokens']);
+const TRACE_ID_PATTERN = /^[a-f0-9]{16}$/u;
+let currentPhase: 'request' | 'model' | 'agent' = 'request';
+const diagnosticStats: DiagnosticStats = {
+  modelCalls: 0,
+  documentInspections: 0,
+  evidenceReads: 0,
+  planValidations: 0,
+};
+
+type DiagnosticCode =
+  | 'invalid_request'
+  | 'model_configuration_invalid'
+  | 'provider_http_error'
+  | 'provider_response_invalid'
+  | 'provider_transport_error'
+  | 'provider_timeout'
+  | 'agent_timeout'
+  | 'agent_steps_exhausted'
+  | 'requirement_plan_not_validated'
+  | 'requirement_plan_invalid'
+  | 'agent_error';
+
+type DiagnosticReasonCode =
+  | 'plan_output_limit'
+  | 'plan_invalid_json'
+  | 'invalid_plan_shape'
+  | 'invalid_plan_requirements'
+  | 'invalid_plan_questions'
+  | 'invalid_requirement_plan'
+  | 'invalid_requirement_shape'
+  | 'invalid_requirement_identity'
+  | 'invalid_requirement_values'
+  | 'invalid_requirement_references'
+  | 'invalid_dependency_ids'
+  | 'invalid_target_requirement_ids'
+  | 'invalid_evidence_references'
+  | 'invalid_submission_group_id'
+  | 'invalid_requirement_fields'
+  | 'invalid_requirement_materials'
+  | 'invalid_requirement_branches'
+  | 'invalid_requirement_action_shape'
+  | 'invalid_requirement_form_action'
+  | 'invalid_requirement_file_action'
+  | 'invalid_requirement_review_action'
+  | 'invalid_requirement_choice_action'
+  | 'invalid_requirement_unsupported_action'
+  | 'invalid_requirement_instruction_action'
+  | 'duplicate_requirement_id'
+  | 'action_without_evidence'
+  | 'unknown_requirement_reference'
+  | 'self_dependency'
+  | 'review_target_not_upload'
+  | 'branch_target_not_submission'
+  | 'duplicate_branch_target'
+  | 'dependency_cycle'
+  | 'operation_group_deadline_conflict'
+  | 'submission_group_order_conflict'
+  | 'form_field_conflict'
+  | 'material_format_conflict'
+  | 'validation_budget_exhausted';
+
+type DiagnosticStats = {
+  modelCalls: number;
+  documentInspections: number;
+  evidenceReads: number;
+  planValidations: number;
+};
+
+class WorkflowAuthoringDiagnosticError extends Error {
+  readonly code: DiagnosticCode;
+  readonly status?: number;
+  readonly reasons?: readonly DiagnosticReasonCode[];
+  readonly stats?: DiagnosticStats;
+
+  constructor(
+    code: DiagnosticCode,
+    status?: number,
+    reasons?: readonly DiagnosticReasonCode[],
+    stats?: DiagnosticStats,
+  ) {
+    super(code);
+    this.code = code;
+    this.status = status;
+    this.reasons = reasons;
+    this.stats = stats;
+    this.name = 'WorkflowAuthoringDiagnosticError';
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -215,6 +307,7 @@ function workspaceGateway(request: Request): WorkflowDocumentGateway {
 }
 
 async function main(): Promise<void> {
+  currentPhase = 'request';
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const part of process.stdin) {
@@ -224,6 +317,7 @@ async function main(): Promise<void> {
     chunks.push(chunk);
   }
   const request = parseRequest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
+  currentPhase = 'model';
   const baseUrl = process.env.DEEPSEEK_BASE_URL ?? '';
   const apiKey = process.env.DEEPSEEK_API_KEY ?? '';
   const model = process.env.DSH_MODEL ?? '';
@@ -240,23 +334,84 @@ async function main(): Promise<void> {
   }
   const rawProvider = new DeepSeekProvider({ apiKey, baseUrl, requestBodyOptions });
   const provider: LlmProvider = {
-    complete(request, options: LlmRequestOptions = {}) {
-      const timeout = AbortSignal.timeout(providerTimeoutMs);
-      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-      return rawProvider.complete(request, { ...options, signal });
+    async complete(request, options: LlmRequestOptions = {}) {
+      const providerTimeout = AbortSignal.timeout(providerTimeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, providerTimeout]) : providerTimeout;
+      try {
+        const message = await rawProvider.complete(request, { ...options, signal });
+        diagnosticStats.modelCalls += 1;
+        for (const call of message.toolCalls ?? []) {
+          if (call.name === 'inspect_document') diagnosticStats.documentInspections += 1;
+          else if (call.name === 'read_evidence') diagnosticStats.evidenceReads += 1;
+          else if (call.name === 'validate_requirement_plan') diagnosticStats.planValidations += 1;
+        }
+        return message;
+      } catch (error) {
+        if (signal.aborted) {
+          throw new WorkflowAuthoringDiagnosticError(
+            providerTimeout.aborted ? 'provider_timeout' : 'agent_timeout',
+          );
+        }
+        if (error instanceof ProviderError) {
+          const status = error.status;
+          if (typeof status === 'number' && status >= 400 && status <= 599) {
+            throw new WorkflowAuthoringDiagnosticError('provider_http_error', status);
+          }
+          if (typeof status === 'number') {
+            throw new WorkflowAuthoringDiagnosticError('provider_response_invalid', status);
+          }
+        }
+        throw new WorkflowAuthoringDiagnosticError('provider_transport_error');
+      }
     },
   };
   const signal = AbortSignal.timeout(jobTimeoutMs);
-  const result = await runWorkflowAuthoringJob({
-    input: request.input,
-    documents: request.documents,
-    allowedEvidenceRefs: request.allowedEvidenceRefs,
-    gateway: workspaceGateway(request),
-    provider,
-    model,
-    signal,
-    maxSteps: 8,
-  });
+  currentPhase = 'agent';
+  let result: Awaited<ReturnType<typeof runWorkflowAuthoringJob>>;
+  try {
+    result = await runWorkflowAuthoringJob({
+      input: request.input,
+      documents: request.documents,
+      allowedEvidenceRefs: request.allowedEvidenceRefs,
+      gateway: workspaceGateway(request),
+      provider,
+      model,
+      signal,
+      maxSteps: 20,
+    });
+  } catch (error) {
+    if (error instanceof WorkflowAuthoringDiagnosticError) throw error;
+    if (error instanceof WorkflowAuthoringStepLimitError) {
+      throw new WorkflowAuthoringDiagnosticError(
+        'agent_steps_exhausted',
+        undefined,
+        error.reasonCodes.filter((code): code is DiagnosticReasonCode => isDiagnosticReasonCode(code)).slice(0, 10),
+        { ...diagnosticStats },
+      );
+    }
+    if (error instanceof WorkflowRequirementPlanError) {
+      throw new WorkflowAuthoringDiagnosticError(
+        'requirement_plan_invalid',
+        undefined,
+        error.reasonCodes.filter((code): code is DiagnosticReasonCode => isDiagnosticReasonCode(code)).slice(0, 10),
+        { ...diagnosticStats },
+      );
+    }
+    if (signal.aborted) throw new WorkflowAuthoringDiagnosticError('agent_timeout');
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'Workflow authoring agent exhausted its bounded steps') {
+      throw new WorkflowAuthoringDiagnosticError(
+        'agent_steps_exhausted', undefined, undefined, { ...diagnosticStats },
+      );
+    }
+    if (message === 'Workflow authoring agent did not validate its requirement plan') {
+      throw new WorkflowAuthoringDiagnosticError('requirement_plan_not_validated');
+    }
+    if (message === 'Workflow authoring agent returned an invalid requirement plan') {
+      throw new WorkflowAuthoringDiagnosticError('requirement_plan_invalid');
+    }
+    throw new WorkflowAuthoringDiagnosticError('agent_error');
+  }
   const response = JSON.stringify({
     status: 'completed', plan: result.plan, steps: result.steps, evidenceCoverage: result.evidenceCoverage,
   });
@@ -267,8 +422,12 @@ async function main(): Promise<void> {
 function parseRequestBodyOptions(raw: string): Record<string, unknown> {
   if (Buffer.byteLength(raw, 'utf8') > 8_192) throw new Error('Model request options exceed limit');
   const value: unknown = JSON.parse(raw);
-  if (!isRecord(value) || Object.keys(value).some(key => !THINKING_KEYS.has(key))) {
+  if (!isRecord(value) || Object.keys(value).some(key => !REQUEST_BODY_KEYS.has(key))) {
     throw new Error('Unsupported model request options');
+  }
+  if (value.max_tokens !== undefined
+    && (!Number.isSafeInteger(value.max_tokens) || Number(value.max_tokens) < 256 || Number(value.max_tokens) > 16_384)) {
+    throw new Error('Invalid model output token limit');
   }
   if (value.thinking !== undefined && (!isRecord(value.thinking)
     || Object.keys(value.thinking).some(key => key !== 'type')
@@ -289,9 +448,45 @@ function parseRequestBodyOptions(raw: string): Record<string, unknown> {
   return value;
 }
 
+function isDiagnosticReasonCode(value: string): value is DiagnosticReasonCode {
+  return [
+    'plan_output_limit', 'plan_invalid_json', 'invalid_requirement_plan', 'duplicate_requirement_id',
+    'invalid_plan_shape', 'invalid_plan_requirements', 'invalid_plan_questions', 'invalid_requirement_shape',
+    'invalid_requirement_identity', 'invalid_requirement_values', 'invalid_requirement_references',
+    'invalid_dependency_ids', 'invalid_target_requirement_ids', 'invalid_evidence_references',
+    'invalid_submission_group_id',
+    'invalid_requirement_fields', 'invalid_requirement_materials', 'invalid_requirement_branches',
+    'invalid_requirement_action_shape',
+    'invalid_requirement_form_action', 'invalid_requirement_file_action', 'invalid_requirement_review_action',
+    'invalid_requirement_choice_action', 'invalid_requirement_unsupported_action',
+    'invalid_requirement_instruction_action',
+    'action_without_evidence', 'unknown_requirement_reference', 'self_dependency', 'review_target_not_upload',
+    'branch_target_not_submission', 'duplicate_branch_target', 'dependency_cycle',
+    'operation_group_deadline_conflict', 'submission_group_order_conflict', 'form_field_conflict',
+    'material_format_conflict',
+    'validation_budget_exhausted',
+  ].includes(value);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void main().catch(() => {
-    process.stderr.write('Workflow authoring failed.\n');
+  void main().catch(error => {
+    const diagnostic = error instanceof WorkflowAuthoringDiagnosticError
+      ? error
+      : new WorkflowAuthoringDiagnosticError(
+        currentPhase === 'request' ? 'invalid_request'
+          : currentPhase === 'model' ? 'model_configuration_invalid'
+            : 'agent_error',
+      );
+    const traceId = process.env.MOYIN_COREAGENT_TRACE_ID ?? '';
+    const payload = {
+      code: diagnostic.code,
+      ...(diagnostic.status === undefined ? {} : { status: diagnostic.status }),
+      ...(diagnostic.reasons === undefined || diagnostic.reasons.length === 0
+        ? {} : { reasons: diagnostic.reasons }),
+      ...(diagnostic.stats === undefined ? {} : { stats: diagnostic.stats }),
+      ...(TRACE_ID_PATTERN.test(traceId) ? { traceId } : {}),
+    };
+    process.stderr.write(`COREAGENT_DIAGNOSTIC ${JSON.stringify(payload)}\n`);
     process.exitCode = 1;
   });
 }

@@ -5,6 +5,7 @@ import re
 SCRIPT_ID = "memory-consistency"
 CONSISTENCY_STEP = 2_147_483_647
 SEMANTIC_VERSION = 2
+PROTOCOL_VERSION = 3
 _VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
 _LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
 
@@ -21,10 +22,32 @@ def private_submission(node: dict) -> bool:
     return node.get("kind") in CONSISTENCY_KINDS
 
 
+def should_run_consistency(node: dict, files: list[dict]) -> dict:
+    """Select the supported parts of a formal submission, independently of visibility."""
+    from pathlib import PurePosixPath
+
+    admitted = []
+    excluded = set()
+    if node.get("kind") == "file":
+        for file in files:
+            suffix = PurePosixPath(str(file.get("original_name", ""))).suffix.lower()
+            if suffix == ".xlsx":
+                admitted.append(file["id"])
+            else:
+                excluded.add(suffix or "unknown")
+    return {"applicable": node.get("kind") == "form" or bool(admitted),
+            "admittedFileIds": admitted, "excludedFormats": sorted(excluded)}
+
+
 def compile_consistency(node: dict) -> dict | None:
     if node.get("kind") not in CONSISTENCY_KINDS:
         return None
+    from app.core.config import settings
     rule = node.get("consistencyReview")
+    if settings.memory_consistency_v3_enabled and node.get("kind") in {"form", "file"}:
+        cells = rule.get("cells", []) if isinstance(rule, dict) else []
+        return {"schemaVersion": PROTOCOL_VERSION, "mode": "enforce", "ruleText": DEFAULT_RULE_TEXT,
+                "variables": [], "cells": cells}
     if rule is None:
         return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce",
                 "ruleText": DEFAULT_RULE_TEXT, "variables": [], "cells": []}

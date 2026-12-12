@@ -104,8 +104,39 @@ def _queue(target, previous=None):
 def _ensure(target):
     old = current_state().get(target["key"])
     if old and old["epoch"] == _epoch(target) and old["templateFingerprint"] == target["templateFingerprint"]:
-        return old
+        if old.get("status") not in {"empty", "failed"}:
+            return old
+        if old.get("recheckAt", "") > utc_now_iso():
+            return old
+        _diag(f"recheck stale terminal key={target['key'][:60]} status={old.get('status')}")
     return _queue(target, old)
+
+
+def _retry_failed_job(target):
+    old = current_state().get(target["key"])
+    if not old or old.get("status") != "failed":
+        raise StateConflict("当前副本不需要重试，请刷新状态")
+    return _queue(target, old)
+
+
+
+
+_DIAG_PATH = None
+
+
+def _diag(message):
+    """Append a diagnostic line to storage/excel-memory-diag.log, ignoring failures."""
+    global _DIAG_PATH
+    try:
+        if _DIAG_PATH is None:
+            from app.core.config import settings
+            from pathlib import Path
+            _DIAG_PATH = Path(settings.database_path).resolve().parent / "excel-memory-diag.log"
+        from datetime import UTC, datetime
+        with _DIAG_PATH.open("a", encoding="utf-8") as stream:
+            stream.write(f"{datetime.now(UTC).isoformat()} {message}\n")
+    except Exception:
+        pass
 
 
 @command
@@ -130,17 +161,31 @@ def discover_jobs(limit=32):
                ORDER BY a.id,v.id LIMIT ?""",
             (f'%"{POLICY}"%', *cursor, limit),
         ).fetchall()
+        if rows or tx.get("control/excelMemoryDiscoveryCursor") != [0, ""]:
+            _diag(f"discover rows={len(rows)}")
         for row in rows:
-            config = version_config(connection, row["version_id"])
+            try:
+                config = version_config(connection, row["version_id"])
+            except Exception as exc:
+                _diag(f"config failed version={row['version_id']} {type(exc).__name__}: {exc}")
+                continue
             for node in config["nodes"]:
                 if not automatic_excel(config, node):
                     continue
+                _diag(f"candidate account={row['account_id']} version={row['version_id']} node={node.get('id')}")
                 try:
                     target = _target(connection, row["account_id"], row["version_id"], node, row)
-                except (KeyError, ValueError, RosterAccessError):
+                except Exception as exc:
+                    _diag(f"target failed node={node.get('id')} {type(exc).__name__}: {exc}")
                     continue
-                if target["nodeStatus"] not in _CLOSED:
+                if target["nodeStatus"] in _CLOSED:
+                    _diag(f"closed node={node.get('id')} status={target['nodeStatus']}")
+                    continue
+                try:
                     _ensure(target)
+                    _diag(f"queued key={target['key'][:60]}")
+                except Exception as exc:
+                    _diag(f"ensure failed node={node.get('id')} {type(exc).__name__}: {exc}")
     last = rows[-1] if len(rows) == limit else None
     tx.put("control/excelMemoryDiscoveryCursor", [last["account_id"], last["version_id"]] if last else [0, ""])
 
@@ -265,6 +310,15 @@ def read_state(node_id, account_id):
         connection.execute("BEGIN")
         target = _open_target(connection, node_id, account_id)
         return _view(target, _current(connection, target))
+
+
+@command
+def retry_failed(node_id, account_id):
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _open_target(connection, node_id, account_id)
+        job = _retry_failed_job(target)
+        return _view(target, job)
 
 
 def _file(target, job, kind):

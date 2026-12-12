@@ -40,6 +40,11 @@ def run_student_assessment():
     save_assessment(snapshot, emotion, release["fingerprint"], learning["objectiveSignals"])
 
 
+def _discover_history_backfill():
+    from app.repositories.memory_history_backfill import discover_backfill_subjects
+    return discover_backfill_subjects()
+
+
 async def run_extension_worker(stop: asyncio.Event):
     from app.services.memory_agent_worker import run_memory_agent_worker
     from app.services.memory_agent_fill_worker import run_memory_fill_worker
@@ -76,7 +81,8 @@ async def run_extension_worker(stop: asyncio.Event):
         while not stop.is_set():
             for operation in (ingest_business_events, maintenance, ingest_task_audits,
                               reconcile_task_sources, reconcile_private_state,
-                              drain_flow_session_outbox, reconcile_source_memories, maintain_archive):
+                              drain_flow_session_outbox, reconcile_source_memories, maintain_archive,
+                              _discover_history_backfill):
                 try:
                     await asyncio.to_thread(operation)
                 except Exception:

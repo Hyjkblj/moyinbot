@@ -131,8 +131,8 @@ async def _worker_loop(stop_event: asyncio.Event) -> None:
         except AuditScriptExecutionError:
             logger.warning("Audit job %s failed: script_execution", job.id)
             await asyncio.to_thread(fail_audit_job, job.id, "审核脚本执行失败")
-        except Exception as exc:
-            logger.error("Audit job %s failed: %s", job.id, type(exc).__name__)
+        except Exception:
+            logger.exception("Audit job %s failed", job.id)
             await asyncio.to_thread(fail_audit_job, job.id, "自动审核服务异常")
         finally:
             with _cancellation_lock:

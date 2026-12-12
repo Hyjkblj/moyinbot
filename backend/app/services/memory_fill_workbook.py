@@ -25,6 +25,24 @@ _PACKAGE_LIMIT = 100 * 1024 * 1024
 _XML_LIMIT = 16 * 1024 * 1024
 _ZIP_ENTRY_LIMIT = 4096
 _MERGE_LIMIT = 8192
+_ALLOWED_EXTENSION_NAMESPACES = frozenset(
+    {
+        _MAIN_NS,
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main",
+        "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac",
+        "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
+        "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac",
+        "http://schemas.microsoft.com/office/spreadsheetml/2014/revision",
+        "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2",
+        "http://schemas.microsoft.com/office/spreadsheetml/2016/revision6",
+        "http://schemas.microsoft.com/office/spreadsheetml/2016/revision10",
+        "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+        "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "http://www.w3.org/XML/1998/namespace",
+    }
+)
 
 
 def apply_xlsx_cell_values(template_bytes: bytes, writes: list[dict]) -> bytes:
@@ -288,14 +306,44 @@ def _relationship_source(relationship_part: str) -> str:
     return f"{directory}/{filename[:-5]}"
 
 
+_WORKSHEET_NS = _MAIN_NS
+
+
 def _reject_worksheet_extensions(root: etree._Element) -> None:
+    """Reject unknown foreign-namespace content while keeping standard Excel extensions.
+
+    Excel and WPS write markup-compatibility wrappers (mc:AlternateContent, x15, xr*)
+    into workbook parts by default, so a blanket namespace ban rejects ordinary files.
+    Only the worksheet extLst container and foreign namespaces outside the known
+    extension set are refused; everything else is preserved verbatim on save.
+    """
     for element in root.iter():
+        if not isinstance(element.tag, str):
+            continue
         if element.tag == f"{{{_MAIN_NS}}}extLst":
-            raise ValueError("worksheet extensions are not supported")
-        if isinstance(element.tag, str) and element.tag.startswith("{"):
-            namespace = element.tag[1:].split("}", 1)[0]
-            if namespace != _MAIN_NS:
-                raise ValueError("unknown worksheet extensions are not supported")
+            is_worksheet_part = root.tag == f"{{{_WORKSHEET_NS}}}worksheet"
+            if is_worksheet_part or not _is_known_extension_list(element):
+                raise ValueError("worksheet extensions are not supported")
+            continue
+        if not element.tag.startswith("{"):
+            continue
+        namespace = element.tag[1:].split("}", 1)[0]
+        if namespace not in _ALLOWED_EXTENSION_NAMESPACES:
+            raise ValueError("unknown worksheet extensions are not supported")
+
+
+
+def _is_known_extension_list(element: etree._Element) -> bool:
+    """Accept an extLst only when every extension declares a known Excel namespace."""
+    descendants = [child for child in element.iter() if child is not element]
+    if not descendants:
+        return False
+    for child in descendants:
+        if not isinstance(child.tag, str) or not child.tag.startswith("{"):
+            return False
+        if child.tag[1:].split("}", 1)[0] not in _ALLOWED_EXTENSION_NAMESPACES:
+            return False
+    return True
 
 
 def _normalize_writes(writes: list[dict]) -> list[tuple[str, str, object, str]]:

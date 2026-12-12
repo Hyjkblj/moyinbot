@@ -47,7 +47,7 @@ def test_memory_audit_has_one_enforced_mode(mode):
 
     assert compile_consistency(node)["mode"] == "enforce"
     assert private_submission(node)
-    assert not private_submission({"kind": "form"})
+    assert private_submission({"kind": "form"})
 
 
 @pytest.mark.parametrize("rule", ["核对 {{ }}", "核对 {{日期", "核对 {{math()}}"])

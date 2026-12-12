@@ -10,7 +10,7 @@ FRAGMENT_TYPE = "flow.document_fragment"
 MAX_FRAGMENTS = 200
 
 
-def approved_event(event, *, connection=None, completed_only=False):
+def approved_event(event, *, connection=None, completed_only=False, retained_oa=False):
     """The ledger preserves rejected history; only current approvals are evidence."""
     if event.get("sessionType") != "moyin_flow_task":
         return True
@@ -31,10 +31,12 @@ def approved_event(event, *, connection=None, completed_only=False):
                WHERE s.id=? AND n.id=? AND n.node_key=? AND i.id=? AND f.id=?
                  AND s.attempt_no=? AND s.attempt_no=n.attempt_no AND s.attempt_no>n.attempt_reset_no
                  AND s.status='approved' AND n.status='approved'
-                 AND i.status IN ('completed','in_progress') AND (?=0 OR i.status='completed') AND v.status='published'
-                 AND f.status='published' AND f.kind='normal'""",
+                 AND i.status IN ('completed','in_progress') AND (?=0 OR i.status='completed')
+                 AND ((? AND i.status='completed' AND i.completed_at IS NOT NULL AND v.status IN ('published','disabled'))
+                      OR (NOT ? AND v.status='published' AND f.status='published')) AND f.kind='normal'""",
             (source.get("submissionId"), source.get("nodeInstanceId"), source.get("nodeKey"),
-             source.get("flowInstanceId"), source.get("flowId"), source.get("attemptNo"), int(completed_only)),
+             source.get("flowInstanceId"), source.get("flowId"), source.get("attemptNo"), int(completed_only),
+             int(retained_oa), int(retained_oa)),
         ).fetchone()
         if row is None:
             return False
@@ -146,17 +148,17 @@ def issue_document_read(scope, reference, prepared, result, *, action="read", of
     return response
 
 
-def resolve_fragment(scope, reference, snapshots=None):
+def resolve_fragment(scope, reference, snapshots=None, *, connection=None, retained_oa=False):
     from app.repositories import memory_agent_queries as q
-    subject = q.authorize_scope(scope)
+    subject = q.authorize_scope(scope, connection=connection)
     item = current_state().get(_prefix(subject) + reference)
     if not isinstance(item, dict) or item.get("sessionRef") not in scope["authorizedSessionRefs"]:
         return None
     session = item["sessionRef"]
     snapshot = snapshots.get(session) if snapshots else None
-    snapshot = snapshot or q.load_session(scope, session)
+    snapshot = snapshot or q.load_session(scope, session, connection=connection, retained_oa=retained_oa)
     parent = next((e for e in snapshot["events"] if e["eventId"] == item["parentRef"]), None)
-    if (parent is None or q.digest(parent) != item["parentHash"] or not approved_event(parent)
+    if (parent is None or q.digest(parent) != item["parentHash"] or not approved_event(parent, connection=connection, retained_oa=retained_oa)
             or scope["sourceWatermarks"][session] < item["event"]["sessionSeq"]
             or q.digest(item["event"]) != item["eventHash"]):
         raise q.MemoryAccessError("stale_reference")

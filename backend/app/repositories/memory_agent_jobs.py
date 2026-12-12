@@ -363,6 +363,16 @@ def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
     job.pop("leaseUntil", None)
     job.pop("workerId", None)
     job.pop("pendingCommit", None)
+    # A historical flow finishes exactly once per range; record the receipt under
+    # its own key so discovery stops re-queueing it and coverage stays auditable.
+    flow_instance = job.get("flowInstanceId")
+    if isinstance(flow_instance, str) and flow_instance:
+        tx.put("subjects/" + job["subjectKey"] + "/memoryAgent/backfillCoverage/" + flow_instance, {
+            "flowInstanceId": flow_instance, "jobId": job["jobId"], "runId": job.get("backfillRunId"),
+            "status": "completed", "outcome": status, "completedAt": job["completedAt"],
+            "documentCoverage": job.get("documentCoverage", "partial"),
+            "documentCount": job.get("documentCount", 0),
+        })
     tx.put(key, job)
     return {"status": status}
 

@@ -341,3 +341,60 @@ def test_cleanup_claim_fences_stage_and_preserves_an_attached_file(tmp_path, mon
         )
         is None
     )
+
+
+_EXTENSION_CASES = {
+    "alternate-content": (
+        b'<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        b'<mc:Choice Requires="x15"><x15ac:absPath xmlns:x15ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac" url="/tmp/x"/></mc:Choice>'
+        b"<mc:Fallback/></mc:AlternateContent>"
+    ),
+    "x14-data-validation": (
+        b'<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" '
+        b'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'
+        b'<x14:dataValidations count="1"><x14:dataValidation type="list"/></x14:dataValidations></ext>'
+        b"</extLst>"
+    ),
+}
+
+
+def test_accepts_standard_excel_workbook_extensions():
+    template = _workbook_bytes(_base_workbook())
+    workbook_xml = _read_member(template, "xl/workbook.xml")
+    extended = workbook_xml.replace(
+        b"</workbook>",
+        b"".join(_EXTENSION_CASES.values()) + b"</workbook>",
+    )
+
+    result = apply_xlsx_cell_values(
+        _replace_member(template, "xl/workbook.xml", extended),
+        [{"sheetName": "Form", "cellAddress": "A2", "value": "kept", "dataType": "text"}],
+    )
+
+    written = _read_member(result, "xl/workbook.xml")
+    for payload in _EXTENSION_CASES.values():
+        assert payload in written
+    reopened = load_workbook(BytesIO(result))
+    assert reopened["Form"]["A2"].value == "kept"
+
+
+def test_still_rejects_unknown_foreign_workbook_namespace():
+    template = _workbook_bytes(_base_workbook())
+    workbook_xml = _read_member(template, "xl/workbook.xml")
+    polluted = workbook_xml.replace(
+        b"</workbook>",
+        b'<evil xmlns="urn:attacker:payload">x</evil></workbook>',
+    )
+
+    with pytest.raises(ValueError):
+        apply_xlsx_cell_values(_replace_member(template, "xl/workbook.xml", polluted), [])
+
+    sheet_xml = _read_member(template, "xl/worksheets/sheet1.xml")
+    polluted_sheet = sheet_xml.replace(
+        b"</worksheet>",
+        b'<evil xmlns="urn:attacker:payload">x</evil></worksheet>',
+    )
+    with pytest.raises(ValueError):
+        apply_xlsx_cell_values(
+            _replace_member(template, "xl/worksheets/sheet1.xml", polluted_sheet), []
+        )

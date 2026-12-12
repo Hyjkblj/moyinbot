@@ -1,0 +1,109 @@
+"""Location-preserving, read-only observations from formal submissions."""
+import json
+from io import BytesIO
+from zipfile import BadZipFile
+
+from openpyxl import load_workbook
+from openpyxl.utils.cell import coordinate_to_tuple
+from openpyxl.utils.exceptions import InvalidFileException
+
+from app.domain.memory_consistency import should_run_consistency
+from app.domain.sequence_contract import digest, encode
+from app.repositories.memory_consistency import _form_values
+from app.services.memory_document_parser import _check_package, _DocumentError, _sheet_entries
+from app.services.memory_fill_artifacts import _verified_template
+from app.services.object_storage import get_object_storage
+
+MAX_CELLS = 20_000
+MAX_PAGE_BYTES = 24 * 1024
+
+
+def _observation(locator, label, value, source_hash, context=None):
+    return {"observationRef": digest([source_hash, locator]), "locator": locator,
+            "label": label, "value": value, "context": context or {}, "sourceHash": source_hash}
+
+
+def workbook_observations(data, file_ref, checksum, registered_cells=()):
+    """Enumerate actual cells, including cells beyond any prefill capacity."""
+    names = _check_package(data, "xlsx")
+    if any(name.lower().startswith("xl/externallinks/") for name in names):
+        raise ValueError("External workbook links are unsupported")
+    workbook = load_workbook(BytesIO(data), read_only=True, data_only=False, keep_links=False)
+    observations = []
+    labels = {(entry["sheet"], entry["cell"]): entry["label"] for entry in registered_cells}
+    try:
+        if len(workbook.sheetnames) != len(workbook.worksheets):
+            raise ValueError("Workbook includes unreadable sheets")
+        for sheet in workbook.worksheets:
+            entries = {}
+            for entry in _sheet_entries(sheet, None):
+                if entry.get("valueType") in {"formula", "error"}:
+                    raise ValueError("Workbook includes unverified cells")
+                value = entry.get("displayValue", entry.get("value"))
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    continue
+                cell = entry["locator"]["cell"]
+                entries.setdefault(cell, []).append((entry, value))
+                if len(entries) + len(observations) > MAX_CELLS:
+                    raise ValueError("Workbook exceeds review cell budget")
+            by_position = {coordinate_to_tuple(cell): parts[0][1] for cell, parts in entries.items()}
+            for cell, parts in entries.items():
+                row, column = coordinate_to_tuple(cell)
+                side = by_position.get((row, column - 1))
+                header = by_position.get((row - 1, column))
+                label = labels.get((sheet.title, cell), "")
+                for index, (entry, value) in enumerate(parts):
+                    locator = {**entry["locator"], "fileId": file_ref}
+                    if len(parts) != 1:
+                        locator["part"] = index
+                    context = {"sheet": sheet.title, "left": side if isinstance(side, str) else None,
+                               "above": header if isinstance(header, str) else None}
+                    observations.append(_observation(locator, label, value, checksum, context))
+    finally:
+        workbook.close()
+    return observations
+
+
+def project_submission(data, cursor=None, limit=32):
+    node, files = data["node"], data["files"]
+    admission = should_run_consistency(node, files)
+    fingerprint = data["fingerprint"]
+    observations = []
+    try:
+        if node["kind"] == "form":
+            payload = json.loads(data["payload"])
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid form snapshot")
+            for field_id, label, value in _form_values(node, payload):
+                if value is not None:
+                    observations.append(_observation({"fieldId": field_id}, label, value, fingerprint,
+                                                     {"nodeTitle": node.get("title", "")}))
+        elif admission["applicable"]:
+            storage = get_object_storage()
+            admitted = set(admission["admittedFileIds"])
+            for file in files:
+                if file["id"] not in admitted:
+                    continue
+                checked = _verified_template(storage, file["storage_key"],
+                                             {"sizeBytes": file["size_bytes"], "sha256": file["sha256"]})
+                observations.extend(workbook_observations(checked, file["id"], file["sha256"],
+                                                          data["policy"].get("cells", ())))
+    except (ValueError, OSError, BadZipFile, InvalidFileException, _DocumentError, KeyError, TypeError, OverflowError):
+        return {**admission, "observations": [], "coverage": "partial", "nextCursor": None,
+                "issues": ["submission_projection_unavailable"]}
+    offset = 0 if cursor is None else cursor
+    if type(offset) is not int or not 0 <= offset <= len(observations):
+        raise ValueError("Invalid submission observation cursor")
+    page, size = [], 0
+    for item in observations[offset:offset + min(max(1, limit), 32)]:
+        item_size = len(encode(item))
+        if item_size > MAX_PAGE_BYTES and not page:
+            return {**admission, "observations": [], "coverage": "partial", "nextCursor": None,
+                    "issues": ["observation_too_large"]}
+        if size + item_size > MAX_PAGE_BYTES:
+            break
+        page.append(item)
+        size += item_size
+    after = offset + len(page)
+    return {**admission, "observations": page, "coverage": "complete",
+            "nextCursor": after if after < len(observations) else None, "issues": []}

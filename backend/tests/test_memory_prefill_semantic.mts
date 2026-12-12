@@ -18,26 +18,74 @@ function modelResponse(content: unknown, inspect?: (body: Record<string, unknown
   };
 }
 
-test('matches a semantic field and extracts the exact major from a major-plus-class source', async () => {
+test('extracts the major component from a combined major-and-class value', async () => {
   let sentValue = false;
   const result = await matchFormFields({
     flowTitle: '第二学年信息',
     nodeTitle: '专业信息确认',
-    fields: [{ ref: 'f1', label: '所学专业' }],
+    fields: [{ ref: 'f1', label: '专业名称' }],
     memories: [
-      { ref: 'm1', label: '专业班级', value: '软件工程专业，2024级1班', flowTitle: '第一学年信息', nodeTitle: '学生信息收集' },
+      { ref: 'm1', label: '专业班级', value: '24软件工程3班', flowTitle: '第一学年信息', nodeTitle: '学生信息收集' },
     ],
   }, config, modelResponse({
-    matches: { f1: { sources: [{ ref: 'm1', value: '软件工程专业' }] } },
+    matches: { f1: { sources: [{ ref: 'm1', value: '软件工程' }] } },
   }, (body) => {
     const messages = body.messages as { content: string }[];
-    sentValue = messages[1].content.includes('软件工程专业，2024级1班');
+    sentValue = messages[1].content.includes('24软件工程3班');
   }));
 
   assert.equal(sentValue, true);
   assert.deepEqual(result.matches.f1, {
-    sources: [{ ref: 'm1', value: '软件工程专业' }],
+    sources: [{ ref: 'm1', value: '软件工程' }],
   });
+});
+
+test('rejects a whole compound major-and-class value for a major-only field', async () => {
+  const result = await matchFormFields({
+    flowTitle: '学生信息收集确认',
+    nodeTitle: '学籍信息',
+    fields: [{ ref: 'f1', label: '专业名称' }],
+    memories: [
+      { ref: 'm1', label: '专业班级', value: '24软件工程3班', flowTitle: '学生信息收集', nodeTitle: '基本信息' },
+    ],
+  }, config, modelResponse({
+    matches: { f1: { sources: [{ ref: 'm1', value: '24软件工程3班' }] } },
+  }));
+
+  assert.deepEqual(result.matches, {});
+});
+
+test('uses a pinned source field directly when both labels have the same meaning', async () => {
+  const result = await matchFormFields({
+    flowTitle: '导师信息确认',
+    nodeTitle: '导师信息',
+    fields: [{ ref: 'f1', label: '导师姓名', sourceRef: 'm1' }],
+    memories: [
+      { ref: 'm1', label: '导师姓名', value: '李老师', flowTitle: '导师信息收集', nodeTitle: '基本信息' },
+    ],
+  }, { ...config, apiKey: '', model: '' }, async () => {
+    throw new Error('An exact pinned field does not need a model call');
+  });
+
+  assert.deepEqual(result.matches.f1, {
+    sources: [{ ref: 'm1', value: '李老师' }],
+  });
+});
+
+test('keeps semantic extraction within the sourceForm-pinned memory', async () => {
+  const result = await matchFormFields({
+    flowTitle: '专业信息确认',
+    nodeTitle: '专业信息',
+    fields: [{ ref: 'f1', label: '专业名称', sourceRef: 'm1' }],
+    memories: [
+      { ref: 'm1', label: '专业班级', value: '24软件工程3班', flowTitle: '学生信息收集', nodeTitle: '学籍信息' },
+      { ref: 'm2', label: '专业名称', value: '教育管理', flowTitle: '专业信息确认', nodeTitle: '补充信息' },
+    ],
+  }, config, modelResponse({
+    matches: { f1: { sources: [{ ref: 'm2', value: '教育管理' }] } },
+  }));
+
+  assert.deepEqual(result.matches, {});
 });
 
 test('leaves ambiguous extracted source text blank', async () => {

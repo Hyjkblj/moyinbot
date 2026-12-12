@@ -719,6 +719,8 @@ def initialize_database() -> None:
         remove_manual_source_reviews(connection)
     with get_connection() as connection:
         remove_manual_node_rejections(connection)
+    from app.core.memory_consistency_migration import ensure_confirmations
+    ensure_confirmations()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:

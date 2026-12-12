@@ -44,26 +44,69 @@ async def _run_matching(task, config, *, prefill=False, cancelled=None):
                MOYIN_AUDIT_TIMEOUT_MS=str(round(config["timeoutSeconds"] * 1000)))
     arguments = ("--form-prefill",) if prefill else ()
     process = await asyncio.create_subprocess_exec(node, str(runner), *arguments, stdin=asyncio.subprocess.PIPE,
-                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                    env=env, limit=32_768)
 
+    async def read_bounded(stream, budget):
+        chunks = bytearray()
+        truncated = False
+        while chunk := await stream.read(4096):
+            remaining = budget - len(chunks)
+            chunks.extend(chunk[:remaining])
+            truncated = truncated or len(chunk) > remaining
+        return bytes(chunks), truncated
+
+    def failure_detail(stderr, truncated):
+        detail = stderr.decode("utf-8", errors="replace")
+        for secret in (config["apiKey"], config["baseUrl"]):
+            if secret:
+                if truncated:
+                    # Retention may cut through a credential. Remove a trailing
+                    # prefix as well as complete occurrences before logging.
+                    for length in range(min(len(secret), len(detail)), 0, -1):
+                        if detail.endswith(secret[:length]):
+                            detail = detail[:-length] + "[redacted]"
+                            break
+                detail = detail.replace(secret, "[redacted]")
+        detail = "".join(char if char.isprintable() or char in "\n\t" else "?" for char in detail).strip()
+        return (detail or "no stderr") + (" [stderr truncated]" if truncated else "")
+
     async def exchange():
-        process.stdin.write(raw)
-        await process.stdin.drain()
-        process.stdin.close()
-        data = await process.stdout.read(32_769)
-        chunks = bytearray(data)
-        while data and len(chunks) <= 32_768:
-            data = await process.stdout.read(32_769 - len(chunks))
-            chunks.extend(data)
-        if len(chunks) > 32_768 or await process.wait():
-            raise ValueError("Audit runner result unavailable")
-        return json.loads(chunks)
+        # Drain both pipes while sending input: a failing child may fill stderr
+        # before it reads stdin. Retention is bounded even for a noisy runtime.
+        stdout_task = asyncio.create_task(read_bounded(process.stdout, 32_768))
+        stderr_task = asyncio.create_task(read_bounded(process.stderr, 8192))
+        try:
+            try:
+                process.stdin.write(raw)
+                await process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The exit code and stderr explain early child termination.
+            finally:
+                process.stdin.close()
+            (stdout, oversized), (stderr, stderr_truncated) = await asyncio.gather(stdout_task, stderr_task)
+            returncode = await process.wait()
+            if oversized or returncode:
+                reason = "output exceeds budget" if oversized else "non-zero exit"
+                raise ValueError(
+                    f"Audit runner result unavailable ({reason}, exit={returncode}): "
+                    f"{failure_detail(stderr, stderr_truncated)}"
+                )
+            try:
+                return json.loads(stdout)
+            except (ValueError, UnicodeDecodeError):
+                raise ValueError("Audit runner returned invalid JSON") from None
+        finally:
+            for reader in (stdout_task, stderr_task):
+                if not reader.done():
+                    reader.cancel()
+            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
 
     response = asyncio.create_task(exchange())
     try:
         if cancelled is None:
-            result = await asyncio.wait_for(response, timeout=config["timeoutSeconds"] + 3)
+            # Keep pipe readers alive until the child is killed and reaped.
+            result = await asyncio.wait_for(asyncio.shield(response), timeout=config["timeoutSeconds"] + 3)
         else:
             deadline = time.monotonic() + config["timeoutSeconds"] + 5
             while not response.done():
@@ -94,10 +137,8 @@ async def _compare(task, config, cancelled):
 
 
 async def prefill_form(node_instance_id: str, account_id: int) -> str:
-    instance_id = await asyncio.to_thread(memory_agent_fill.prefill_mapped_form, node_instance_id, account_id)
-    snapshot = await asyncio.to_thread(memory_agent_fill.read_default_form_prefill, node_instance_id, account_id)
-    if snapshot is None:
-        return instance_id
+    mapped = await asyncio.to_thread(memory_agent_fill.read_mapped_form_prefill, node_instance_id, account_id)
+    instance_id = mapped["instanceId"]
     config = {"baseUrl": "", "apiKey": "", "model": "", "timeoutSeconds": 1}
     if settings.assistant_chat_enabled:
         try:
@@ -105,6 +146,28 @@ async def prefill_form(node_instance_id: str, account_id: int) -> str:
             config["timeoutSeconds"] = min(8, config["timeoutSeconds"])
         except ValueError:
             pass
+    mapped_snapshot = mapped.get("snapshot")
+    if isinstance(mapped_snapshot, dict):
+        try:
+            result = await _run_matching(mapped_snapshot["task"], config, prefill=True)
+        except (OSError, ValueError, TimeoutError):
+            logger.warning("Student mapped form matcher unavailable")
+        else:
+            raw_matches = result.get("matches") if isinstance(result, dict) else None
+            if isinstance(raw_matches, dict) and raw_matches:
+                field_ids = {item["fieldRef"]: item["fieldId"] for item in mapped_snapshot["items"]}
+                matches = {field_ids[ref]: match for ref, match in raw_matches.items() if ref in field_ids}
+                if matches:
+                    await asyncio.to_thread(
+                        memory_agent_fill.apply_mapped_form_prefill,
+                        node_instance_id,
+                        account_id,
+                        mapped_snapshot["fingerprint"],
+                        matches,
+                    )
+    snapshot = await asyncio.to_thread(memory_agent_fill.read_default_form_prefill, node_instance_id, account_id)
+    if snapshot is None:
+        return instance_id
     try:
         result = await _run_matching(snapshot["task"], config, prefill=True)
     except (OSError, ValueError, TimeoutError):
@@ -158,6 +221,12 @@ def _finish(job_id, attempt, fingerprint, memory_fingerprint, result):
 
 
 async def run(job, cancelled):
+    from app.core.config import settings
+    # The frozen job policy selects its protocol; this flag only admits new jobs.
+    if job.context.get("policyVersion") == 3:
+        from app.services.memory_consistency_v3 import run_comparison
+        await run_comparison(job, cancelled, _run_matching, model_config)
+        return
     attempt = job.context["claimAttempt"]
     data = await asyncio.to_thread(memory_consistency.read_audit_input, job.id, attempt)
     if data is None:

@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     audit_scripts_root: str = str(Path(__file__).resolve().parents[2] / "scripts")
     audit_script_max_bytes: int = 1_048_576
     audit_node_executable: str = "node"
+    memory_consistency_v3_enabled: bool = False
+    memory_history_backfill_enabled: bool = False
     audit_node_modules_path: str = str(
         Path(__file__).resolve().parents[2] / "runtime" / "javascript" / "node_modules"
     )
@@ -63,6 +65,7 @@ class Settings(BaseSettings):
     assistant_chat_api_key: str = ""
     assistant_chat_model: str = "deepseek-flash"
     assistant_chat_timeout_seconds: float = Field(default=30.0, ge=1, le=60)
+    core_agent_provider_timeout_seconds: int = Field(default=120, ge=1, le=180)
     assistant_chat_max_output_tokens: int = Field(default=1200, ge=128, le=4096)
     assistant_chat_per_minute: int = Field(default=6, ge=1, le=60)
     assistant_chat_per_day: int = Field(default=60, ge=1, le=1000)
