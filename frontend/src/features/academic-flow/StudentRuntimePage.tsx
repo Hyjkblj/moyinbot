@@ -396,6 +396,28 @@ export function StudentRuntimePage({
     return drafts[runtime.id] ?? runtime.draft;
   };
 
+  const confirmConsistency = async (runtime: RuntimeNodeInstance) => {
+    const confirmation = runtime.audit?.confirmation;
+    if (!confirmation) return;
+    setBusyNodeId(runtime.id);
+    setNotice("");
+    setActionWarning("");
+    try {
+      await workflowApi.confirmConsistency(runtime.id, {
+        operationId: crypto.randomUUID(),
+        submissionId: confirmation.submissionId,
+        targetFingerprint: confirmation.targetFingerprint,
+        conflictFingerprint: confirmation.conflictFingerprint,
+        items: confirmation.items.map((item) => ({ itemRef: item.itemRef })),
+      });
+      setInstance(await workflowApi.getInstance(instanceId));
+    } catch (reason) {
+      setActionWarning(reason instanceof Error ? reason.message : "确认失败，请稍后重试");
+    } finally {
+      setBusyNodeId(null);
+    }
+  };
+
   const retryAudit = async (runtime: RuntimeNodeInstance) => {
     setBusyNodeId(runtime.id);
     setNotice("");
@@ -521,6 +543,7 @@ export function StudentRuntimePage({
           onMemoryFillApplied={() => refreshRuntimeDraft(activeRuntime.id)}
           onSave={() => void save(activeRuntime)}
           onRetryAudit={() => void retryAudit(activeRuntime)}
+          onConfirmConsistency={() => void confirmConsistency(activeRuntime)}
           onRefreshGrade={async () => { setInstance(await workflowApi.getInstance(instanceId)); }}
           onValidationFailed={(errors) => sequenceCapture.validation(activeRuntime.id, errors)}
           onSubmit={() => void submit(activeRuntime)}
@@ -579,6 +602,7 @@ function RuntimeNodeDialog({
   onMemoryFillApplied,
   onSave,
   onRetryAudit,
+  onConfirmConsistency,
   onRefreshGrade,
   onSubmit,
   onValidationFailed,
@@ -604,6 +628,7 @@ function RuntimeNodeDialog({
   onMemoryFillApplied: () => Promise<void>;
   onSave: () => void;
   onRetryAudit: () => void;
+  onConfirmConsistency: () => void;
   onRefreshGrade: () => Promise<void>;
   onSubmit: () => void;
   onValidationFailed: (errors: Record<string, string>) => void;
@@ -1253,16 +1278,18 @@ function RuntimeNodeDialog({
                 onChange={() => void updateExcel(() => workflowApi.confirmExcelCopy(runtime.id, excelCopy.fileId))} />
               我已核对记忆填写副本
             </label>
-          </> : <small className="runtime-material-note" role="status">
+          </> : <div className="runtime-material-note">
+            <span role="status">
             {excelState?.status === "empty" ? "暂无可自动填写的内容，可下载原始模板手工填写。"
-              : excelState?.status === "failed" ? <>
-                副本生成失败，可下载原始模板手工填写。
-                <button className="runtime-material-retry" type="button" disabled={excelAction || busy}
-                  onClick={() => void updateExcel(() => workflowApi.retryExcelMemory(runtime.id))}>重新生成</button>
-              </>
+              : excelState?.status === "failed" ? "副本生成失败，可下载原始模板手工填写。"
                 : excelState ? "正在准备记忆填写副本。你可以先下载原始模板并上传最终稿。"
                   : "正在获取副本状态。"}
-          </small>}
+            </span>
+            {excelState?.status === "failed" && effectivelyWritable ? <>
+              {" "}<button type="button" disabled={excelAction || busy}
+                onClick={() => void updateExcel(() => workflowApi.retryExcelMemory(runtime.id))}>重新生成</button>
+            </> : null}
+          </div>}
           {excelError ? <small className="runtime-material-note" role="alert">{excelError}</small> : null}
         </> : null}
       </section>
@@ -1320,7 +1347,8 @@ function RuntimeNodeDialog({
         <div data-assistant-review tabIndex={-1}>
         {runtime.audit && !replacingAuditMaterial && (runtime.audit.consistencyOutcome
           || (!awaitingReview && !(["file", "confirmation"].includes(node.kind) && runtime.reviewTimeline?.length && runtime.status !== "audit_error")))
-          ? <AuditResult audit={runtime.audit} /> : null}
+          ? <AuditResult audit={runtime.audit} busy={busy}
+              onConfirm={onConfirmConsistency} /> : null}
         {(node.kind === "file" || (node.kind === "confirmation" && Boolean(node.fileReviewSteps?.length))) && !awaitingReview ? <ReviewProgress runtime={runtime} onPreviewReview={onPreviewReview} /> : null}
         {["file", "confirmation"].includes(node.kind) && runtime.status === "approved" ? <CompletedReviewFeedback runtime={runtime} /> : null}
         {["file", "confirmation"].includes(node.kind) && !runtime.reviewTimeline?.length ? <ManualFeedbackList feedback={(runtime.feedback ?? []).filter((item) => !item.historical)} student /> : null}
@@ -2052,7 +2080,11 @@ function AuditMarkdown({ value }: { value: string }) {
   );
 }
 
-function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"]> }) {
+function AuditResult({ audit, onConfirm, busy }: {
+  audit: NonNullable<RuntimeNodeInstance["audit"]>;
+  onConfirm: () => void;
+  busy: boolean;
+}) {
   const reason = audit.reason?.trim() ?? "";
   const visibleReason = audit.status === "reviewing" && !audit.consistencyOutcome
     ? ""
@@ -2069,6 +2101,14 @@ function AuditResult({ audit }: { audit: NonNullable<RuntimeNodeInstance["audit"
           : audit.status === "reviewing" ? `自动审核中（第 ${audit.attemptCount || 1} 次执行）` : "审核结果"}
       </strong>
       {visibleReason ? <AuditMarkdown value={visibleReason} /> : null}
+      {audit.confirmation ? (
+        <button className="primary-action" disabled={busy} onClick={onConfirm} type="button">
+          确认本次填写正确
+        </button>
+      ) : null}
+      {audit.processingState === "paused_error" && audit.canRetry ? (
+        <p className="runtime-state-hint">核对暂时未能完成，当前提交仍在审核中。</p>
+      ) : null}
     </section>
   );
 }

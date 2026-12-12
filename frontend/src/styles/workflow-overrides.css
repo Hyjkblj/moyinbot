@@ -905,6 +905,18 @@ html:has(.audit-test-dialog[open]), body:has(.audit-test-dialog[open]) { overflo
 .runtime-material-row button:disabled { opacity: .55; cursor: not-allowed; }
 .runtime-material-row > .dialog-error { grid-column: 2 / -1; margin: 0; color: #b91c1c; }
 .runtime-material-note { margin-top: -4px; color: #64748b; font-size: 12px; }
+.runtime-material-note button {
+  min-height: 32px;
+  padding: 2px 8px;
+  border: 1px solid #bfdbfe;
+  border-radius: 5px;
+  background: #fff;
+  color: #1d4ed8;
+  font-size: 12px;
+  cursor: pointer;
+}
+.runtime-material-note button:hover:not(:disabled) { background: #eff6ff; }
+.runtime-material-note button:disabled { opacity: .55; cursor: not-allowed; }
 .runtime-material-dialog .runtime-upload-step-title { margin-top: 4px; font-size: 14px; }
 .runtime-material-dialog .runtime-file-workspace { min-height: 80px; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 12px; padding: 12px; }
 .runtime-material-dialog .runtime-file-workspace-icon { width: 34px; height: 34px; font-size: 21px !important; }

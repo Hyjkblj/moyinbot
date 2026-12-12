@@ -522,6 +522,21 @@ export const workflowApi = {
       { method: "POST" },
     );
   },
+  confirmConsistency(
+    nodeInstanceId: string,
+    payload: {
+      operationId: string;
+      submissionId: string;
+      targetFingerprint: string;
+      conflictFingerprint: string;
+      items: { itemRef: string }[];
+    },
+  ) {
+    return request<{ operationId: string; status: string; submissionId: string }>(
+      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-consistency/confirm`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
   uploadFile(nodeInstanceId: string, file: File) {
     return request<UploadedFile>(
       `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/file`,

@@ -138,6 +138,22 @@
   box-shadow: none;
 }
 
+/* type="search" keeps a UA border/background of its own; strip it so only the
+   wrapper's ring is visible when the field is focused. */
+.drive-search input {
+  border: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.drive-search input::-webkit-search-decoration,
+.drive-search input::-webkit-search-cancel-button,
+.drive-search input::-webkit-search-results-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .drive-panel {
   min-height: calc(100vh - 100px);
   position: relative;

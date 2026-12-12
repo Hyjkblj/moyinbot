@@ -68,6 +68,14 @@ export type RuntimeNodeAudit = {
   details: Record<string, unknown> | null;
   reason: string | null;
   status: RuntimeNodeStatus;
+  protocolVersion?: number;
+  processingState?: string | null;
+  confirmation?: {
+    submissionId: string;
+    targetFingerprint: string;
+    conflictFingerprint: string;
+    items: { itemRef: string; locator: { fieldId?: string; sheet?: string; cell?: string } }[];
+  } | null;
 };
 
 export type MemoryFillItem = {
