@@ -56,3 +56,72 @@
   .role-auth-page .role-auth-chooser { animation: none; transform: none; filter: none; }
   .login-intro-wordmark { transition: none; }
 }
+
+/* Reserve a separate action area. Canvas projection, labels and wordmark
+   share the same reduced viewport, keeping the sphere above the buttons. */
+.role-auth-page.is-immersive {
+  --login-action-space: clamp(150px, 22vh, 210px);
+  background: #080f20;
+}
+.role-auth-page.is-immersive .role-auth-brand {
+  inset: 0 0 var(--login-action-space);
+  min-height: 0;
+  background:
+    radial-gradient(ellipse at 50% 48%, #172d50 0%, #101c35 38%, #080f20 76%);
+}
+.role-auth-page.is-immersive .role-auth-brand::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent 72%, #080f20);
+}
+.role-auth-page.is-immersive .brand-graph-halo {
+  width: min(76vw, 92vh);
+  opacity: 1;
+  background:
+    radial-gradient(circle at 32% 42%, rgb(71 146 255 / 32%), transparent 48%),
+    radial-gradient(circle at 68% 38%, rgb(114 101 244 / 26%), transparent 48%),
+    radial-gradient(circle at 50% 68%, rgb(56 207 222 / 19%), transparent 45%);
+  filter: blur(36px);
+}
+.role-auth-page.is-immersive .role-auth-brand-graph {
+  filter: saturate(1.32) brightness(1.2);
+}
+.role-auth-page .login-intro-wordmark {
+  bottom: var(--login-action-space);
+  font-size: clamp(52px, 12vmin, 132px);
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-shadow:
+    0 2px 2px rgb(5 12 28 / 40%),
+    0 0 36px rgb(135 190 255 / 48%),
+    0 12px 64px rgb(29 88 193 / 40%);
+}
+.role-auth-page .role-auth-chooser {
+  bottom: max(38px, env(safe-area-inset-bottom, 0px) + 24px);
+}
+.role-auth-page .role-auth-chooser .auth-role-login {
+  min-height: 60px;
+  border-radius: 16px;
+  font-size: 17px;
+  font-weight: 600;
+  box-shadow: 0 12px 34px rgb(0 0 0 / 24%);
+}
+.role-auth-page .role-auth-chooser .auth-role-login[aria-pressed="true"] {
+  background: #2979f2;
+  border-color: #609eff;
+  box-shadow: 0 0 28px rgb(45 121 247 / 26%), 0 12px 34px rgb(0 0 0 / 24%);
+}
+@media (max-width: 560px) {
+  .role-auth-page.is-immersive { --login-action-space: 210px; }
+  .role-auth-page .login-intro-wordmark { font-size: clamp(48px, 13vw, 72px); }
+  .role-auth-page .role-auth-chooser {
+    bottom: max(24px, env(safe-area-inset-bottom, 0px) + 16px);
+  }
+}
+@media (max-height: 540px) and (min-width: 561px) {
+  .role-auth-page.is-immersive { --login-action-space: 110px; }
+  .role-auth-page .role-auth-chooser { bottom: 20px; }
+  .role-auth-page .role-auth-chooser .auth-role-login { min-height: 50px; }
+}
