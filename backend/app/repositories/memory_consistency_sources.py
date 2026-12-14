@@ -208,6 +208,16 @@ def _document_source(content, evidence, source):
             "documentSource": "；".join(dict.fromkeys(source_description(event) for event in fragments))}
 
 
+def _prefill_candidates(items):
+    """Prefer the verified field fact when its entity repeats the same answer."""
+    def answer(item):
+        label = normalize_predicate(item["label"]) or item["label"]
+        return (item["sourceRefs"][0], item["submissionId"], item["fieldId"], label, item["value"])
+
+    facts = {answer(item) for item in items if item["memoryKind"] == "fact"}
+    return [item for item in items if item["memoryKind"] != "entity" or answer(item) not in facts]
+
+
 def read_global_variable_collection(
     connection, subject, target, *, purpose: VariablePurpose,
 ) -> GlobalVariableCollection:
@@ -347,7 +357,7 @@ def read_global_variable_collection(
             item = _project(content, authorized_sources[0][0])
         if item is None:
             continue
-        if len(eligible) == MAX_CANDIDATES:
+        if not for_prefill and len(eligible) == MAX_CANDIDATES:
             complete = False
             break
         item.update(
@@ -365,6 +375,16 @@ def read_global_variable_collection(
             elif isinstance(content.get("subjectMemoryRef"), str):
                 fact_subjects.append((item, content["subjectMemoryRef"]))
         provenance.append([key, record.get("version"), record["status"], content, hashes, versions])
+
+    if for_prefill:
+        # A matching fact may occur after its entity in the bounded record scan.
+        # Keep all verified provenance in the fingerprint, including hidden entities.
+        eligible = _prefill_candidates(eligible)
+        if len(eligible) > MAX_CANDIDATES:
+            complete = False
+            eligible = eligible[:MAX_CANDIDATES]
+        for index, item in enumerate(eligible, 1):
+            item["ref"] = f"m{index}"
 
     for item, subject_memory_ref in fact_subjects:
         if subject_memory_ref in entity_refs:

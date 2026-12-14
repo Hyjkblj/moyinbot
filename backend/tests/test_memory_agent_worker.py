@@ -2,6 +2,8 @@ import asyncio
 import json
 import sys
 
+import pytest
+
 from app.services import memory_agent_worker as worker
 
 
@@ -16,6 +18,22 @@ def test_runner_request_contains_scope_but_no_session_content():
     assert "session-1" in raw
     assert "Session content" not in raw
     assert "student transcript" not in raw
+
+
+def test_metrics_only_accept_known_modes_and_bounded_counters():
+    metrics = {"mode": "structured_form", "totalMs": 100, "modelCalls": 1, "modelMs": 50,
+               "readMs": 10, "readCalls": 1, "validateMs": 20, "validateCalls": 1, "commitMs": 20, "commitCalls": 1}
+    job = {"operationId": "op"}
+
+    def parse(**changes):
+        response = {**job, "status": "committed", "validationHash": "a" * 64, "metrics": {**metrics, **changes}}
+        return worker._parse_response(json.dumps(response).encode(), job)
+
+    assert parse()["metrics"] == metrics
+    for invalid in ({"mode": "text"}, {"answer": "text"}, {"modelCalls": False}, {"totalMs": -1},
+                    {"readMs": 2**32}, {"modelMs": 1.5}):
+        with pytest.raises(ValueError):
+            parse(**invalid)
 
 
 def test_runtime_path_is_the_fixed_packaged_core_entry():

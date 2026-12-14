@@ -21,6 +21,8 @@ from typing import Any
 
 from app.core.database import get_connection
 from app.core.extension_state import current_state, state_root, subject_key
+from app.domain.form_fields import FormFieldConfigError, normalize_form_fields
+from app.domain.memory_semantic_parts import normalize_predicate
 from app.repositories import memory_flow_sessions
 from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
 
@@ -548,6 +550,86 @@ def _inputs(action, input):
     return {k: v for k, v in input.items() if k != "cursor"}
 
 
+def simple_form_submission(events):
+    """Only a routing hint. The read must still bind the evidence to the published version."""
+    if (not events or len(events) > PAGE_SIZE or events[-1].get("eventType") != "flow.completed"
+            or any(event.get("eventType") not in {
+                "flow.entered", "flow.node_submitted", "flow.node_approved", "flow.completed",
+            } or event.get("contentOmitted") for event in events)):
+        return None
+    submitted = [event for event in events if event.get("eventType") == "flow.node_submitted"]
+    if len(submitted) != 1:
+        return None
+    event = submitted[0]
+    payload = event.get("payload")
+    answers = payload.get("payloadSnapshot") if isinstance(payload, dict) else None
+    if (event.get("sessionType") != "moyin_flow_task" or event.get("actor") != "student"
+            or not isinstance(payload, dict) or set(payload) != {"payloadSnapshot"}
+            or not isinstance(answers, dict) or not 1 <= len(answers) <= 8
+            or any(not isinstance(v, str) or not v.strip() or len(v) > 128 or len(v.splitlines()) != 1
+                   for v in answers.values())):
+        return None
+    return event
+
+
+def _structured_form(event, student_id):
+    """Attach only verified labels. Answers and evidence stay in the original Session event."""
+    source = event.get("sourceRef")
+    payload = event.get("payload")
+    if (not isinstance(source, dict) or not isinstance(payload, dict)
+            or not all(isinstance(source.get(key), str) and source.get(key).strip() for key in
+                       ("flowId", "flowInstanceId", "flowVersionId", "nodeKey", "nodeInstanceId", "submissionId"))
+            or type(source.get("attemptNo")) is not int or source["attemptNo"] < 1
+            or not isinstance(event.get("eventId"), str)):
+        return None
+    version = source.get("publishedFlowVersionId", source["flowVersionId"])
+    answers = payload.get("payloadSnapshot")
+    try:
+        with closing(get_connection()) as conn:
+            row = conn.execute(
+                """SELECT v.config_snapshot, s.payload_snapshot FROM node_submissions s
+                   JOIN node_instances n ON n.id=s.node_instance_id
+                   JOIN flow_instances i ON i.id=n.flow_instance_id
+                   JOIN flow_versions v ON v.id=i.flow_version_id
+                   WHERE v.id=? AND v.flow_id=? AND i.id=? AND i.student_account_id=?
+                     AND n.id=? AND n.node_key=? AND s.id=? AND s.attempt_no=? AND n.attempt_no=s.attempt_no
+                     AND v.status='published' AND i.status='completed' AND i.completed_at IS NOT NULL
+                     AND n.status='approved' AND s.status='approved'
+                     AND NOT EXISTS (SELECT 1 FROM student_uploaded_files WHERE submission_id=s.id)""",
+                (version, source["flowId"], source["flowInstanceId"], student_id,
+                 source["nodeInstanceId"], source["nodeKey"], source["submissionId"], source["attemptNo"]),
+            ).fetchone()
+        if row is None or json.loads(row["payload_snapshot"]) != answers:
+            return None
+        config = json.loads(row["config_snapshot"])
+        nodes = config.get("nodes") if isinstance(config, dict) else None
+        if not isinstance(nodes, list):
+            return None
+        matches = [n for n in nodes if isinstance(n, dict) and n.get("id") == source["nodeKey"]]
+        if len(matches) != 1 or matches[0].get("kind") != "form":
+            return None
+        node = matches[0]
+        fields = normalize_form_fields(node.get("infoFields"))
+    except (sqlite3.Error, TypeError, json.JSONDecodeError, FormFieldConfigError):
+        return None
+    title = node.get("title")
+    if not isinstance(title, str) or not title.strip() or len(title) > 128 or len(fields) != len(answers):
+        return None
+    labels, seen = [], set()
+    for field in fields:
+        key, label = field["answerKey"], field.get("label")
+        predicate = normalize_predicate(label)
+        if (field.get("type") != "text" or key not in answers or not key.strip() or len(key) > 100
+                or predicate not in {"class_name", "grade_name", "major_name", "college_name", "campus_name",
+                                     "enrollment_year", "student_no"} or predicate in seen or len(label) > 64):
+            return None
+        seen.add(predicate)
+        labels.append({"key": key, "label": label, "predicate": predicate})
+    if {item["key"] for item in labels} != set(answers):
+        return None
+    return {"eventId": event["eventId"], "title": title, "fields": labels}
+
+
 def _query(action, input, scope):
     subject = authorize_scope(scope)
     filters = _inputs(action, input)
@@ -568,6 +650,16 @@ def _query(action, input, scope):
             response["nextCursor"] = _cursor(scope, action, filters, snapshot["sessionHash"], offset + len(response["data"]["events"]))
         visible_ids = {e.get("eventId") for e in response["data"]["events"] if not e.get("contentOmitted")}
         response["evidenceRefs"] = [ref for ref in evidence if ref in visible_ids]
+        if (scope["taskKind"] == "extract" and not scope.get("bindingRef") and response["status"] == "ok"
+                and not input.get("cursor") and not response.get("nextCursor")
+                and lower == 1 and upper == snapshot["asOfSessionSeq"]):
+            event = simple_form_submission(response["data"]["events"])
+            if event and event["eventId"] in response["evidenceRefs"]:
+                form = _structured_form(event, scope["subject"]["userId"])
+                if form:
+                    response["data"]["structuredForm"] = form
+                    if len(canonical(response)) > MAX_RESPONSE_BYTES:
+                        del response["data"]["structuredForm"]
         return response
     if action == "search_sessions":
         if input.get("sessionType") not in {None, "astrbot_chat", "moyin_flow_task", "stubuddy_chat"}:

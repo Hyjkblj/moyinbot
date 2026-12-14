@@ -263,6 +263,9 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
             "sourceFingerprint": fingerprint, "scope": scope, "status": "queued", "attempts": 0,
             "createdAt": now, "nextAttemptAt": now,
         }
+        if (primary["sessionType"] == "moyin_flow_task" and primary_snapshot["coverage"] == "complete"
+                and queries.simple_form_submission(primary_snapshot["events"])):
+            job["tryStructuredForm"] = True
         tx.put(_job_key(subject_key, job_id), job)
         tx.put(cursor_key, {"subjectKey": subject_key, "sessionRef": primary["sessionRef"],
                             "sessionType": primary["sessionType"],

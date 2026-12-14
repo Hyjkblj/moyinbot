@@ -62,6 +62,67 @@ def test_completed_flow_session_creates_one_durable_scoped_job_immediately(query
     assert jobs.discover_memory_agent_jobs()["queued"] == 0
 
 
+def test_form_hint_is_scoped_and_read_labels_are_bound_to_the_approved_snapshot(query_state, monkeypatch):
+    from app.repositories import memory_agent_queries as queries
+    from app.services.memory_agent_worker import _request
+
+    tx, (first, _) = query_state
+    _seed_discovery_boundary(tx)
+    monkeypatch.setattr(jobs.settings, "assistant_chat_enabled", True)
+    monkeypatch.setattr(jobs.settings, "assistant_chat_api_key", "test-key")
+    monkeypatch.setattr(jobs.settings, "assistant_chat_model", "deepseek-flash")
+    path = first["path"]
+    path.write_text(path.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
+    now = datetime.now(UTC).isoformat()
+    answers = {"field-1": "24软件工程3班"}
+    config = {"nodes": [{"id": "form", "kind": "form", "title": "学籍登记",
+                          "infoFields": [{"id": "field-1", "type": "text", "label": "班级名"}]}]}
+    with closing(get_connection()) as conn, conn:
+        conn.execute("UPDATE flow_versions SET config_snapshot=?", (json.dumps(config),))
+        conn.execute("""INSERT INTO node_instances(id,flow_instance_id,node_key,status,attempt_no)
+                        VALUES ('node','instance-1','form','approved',1)""")
+        conn.execute("""INSERT INTO node_submissions
+                        (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at)
+                        VALUES ('sub','node',1,'submit',?,'approved',?)""", (json.dumps(answers), now))
+    event = memory_flow_sessions._append_flow_event(
+        path, first["meta"], first["flow"], event_type="flow.node_submitted", key="submit",
+        actor="student", occurred_at=now, payload={"payloadSnapshot": answers},
+        source={"entityType": "node_submission", "nodeKey": "form", "nodeInstanceId": "node",
+                "submissionId": "sub", "attemptNo": 1, "sourceRevision": 1})
+    _complete_flow(first)
+    assert jobs.discover_memory_agent_jobs()["queued"] == 1
+    job = tx.scan("subjects/" + first["subject"] + "/memoryAgent/jobs/")[0][1]
+    assert _request(job)["sourceSessionRef"] == first["sid"]
+    assert "软件工程" not in json.dumps(job, ensure_ascii=False)
+    assert "sourceSessionRef" not in _request({**job, "sourceSessionRef": "foreign"})
+    assert "sourceSessionRef" not in _request({**job, "pendingCommit": {}})
+
+    def read(**filters):
+        return dispatch_query("get_session_events", {"sessionRef": first["sid"], **filters}, job["scope"])
+
+    page = read()
+    assert page["data"]["structuredForm"] == {
+        "title": "学籍登记", "eventId": event["eventId"],
+        "fields": [{"label": "班级名", "key": "field-1", "predicate": "class_name"}],
+    }
+    assert page["data"]["events"][0] == event and event["eventId"] in page["evidenceRefs"]
+    assert "structuredForm" not in read(throughSeq=1)["data"]
+    assert queries._structured_form(event, 2) is None
+    for change in ({"actor": "teacher"}, {"contentOmitted": True},
+                   {"payload": {**event["payload"], "memoryDerivedFields": ["field-1"]}}):
+        assert not queries.simple_form_submission([{**event, **change}, page["data"]["events"][-1]])
+    assert not queries.simple_form_submission([event, {"eventType": "attachment.registered"},
+                                               page["data"]["events"][-1]])
+    with closing(get_connection()) as conn, conn:
+        conn.execute("UPDATE node_submissions SET payload_snapshot='{}'")
+    assert "structuredForm" not in read()["data"]
+    config["nodes"][0]["infoFields"][0]["label"] = "同学的班级"
+    with closing(get_connection()) as conn, conn:
+        conn.execute("UPDATE node_submissions SET payload_snapshot=?", (json.dumps(answers),))
+        conn.execute("UPDATE flow_versions SET config_snapshot=?", (json.dumps(config),))
+    assert "structuredForm" not in read()["data"]
+
+
 def test_missing_chat_directory_does_not_block_flow_jobs(query_state, monkeypatch):
     tx, (first, _) = query_state
     _seed_discovery_boundary(tx)

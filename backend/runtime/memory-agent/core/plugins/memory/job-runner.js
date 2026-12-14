@@ -1,7 +1,7 @@
 import { DeepSeekProvider } from '../../core/llm/deepseek-provider.js';
 import { createPythonMemoryGateway } from './python-gateway.js';
 import { MemoryExtractionJobError, runMemoryExtractionJob } from './run-memory-job.js';
-import { freezeMemoryTaskScope, parseMemoryInput } from './protocol.js';
+import { ACTIONS, freezeMemoryTaskScope, parseMemoryInput } from './protocol.js';
 import { pathToFileURL } from 'node:url';
 const MAX_INPUT_BYTES = 65_536;
 const MAX_OUTPUT_BYTES = 16_384;
@@ -13,11 +13,14 @@ export function parseMemoryJobRequest(raw) {
     if (Buffer.byteLength(raw, 'utf8') > MAX_INPUT_BYTES)
         throw new TypeError('Memory job request exceeds limit');
     const value = JSON.parse(raw);
-    if (!record(value) || Object.keys(value).some(key => !['input', 'scope', 'pendingCommit'].includes(key))
+    if (!record(value) || Object.keys(value).some(key => !['input', 'scope', 'pendingCommit', 'sourceSessionRef'].includes(key))
         || typeof value.input !== 'string' || !value.input.trim() || !record(value.scope)) {
         throw new TypeError('Invalid Memory job request');
     }
     const scope = freezeMemoryTaskScope(value.scope);
+    if (value.sourceSessionRef !== undefined && (scope.bindingRef || value.pendingCommit !== undefined
+        || !scope.authorizedSessionRefs.includes(value.sourceSessionRef)))
+        throw new TypeError('Invalid Memory form source');
     let pendingCommit;
     if (value.pendingCommit !== undefined) {
         const pending = value.pendingCommit;
@@ -34,6 +37,7 @@ export function parseMemoryJobRequest(raw) {
     return {
         input: value.input,
         scope,
+        ...(value.sourceSessionRef === undefined ? {} : { sourceSessionRef: value.sourceSessionRef }),
         ...(pendingCommit === undefined ? {} : { pendingCommit }),
     };
 }
@@ -54,6 +58,36 @@ function response(status, scope, validationHash, pendingCommit) {
     return value;
 }
 export async function runMemoryJobRequest(request, dependencies) {
+    // Only fixed counters cross the process boundary. Never retain model or gateway arguments.
+    const start = performance.now();
+    const metrics = { mode: request.pendingCommit ? 'recovery' : 'agent', totalMs: 0,
+        modelCalls: 0, modelMs: 0, readCalls: 0, readMs: 0, validateCalls: 0, validateMs: 0, commitCalls: 0, commitMs: 0 };
+    const measure = (stage, fn) => async (...args) => {
+        const before = performance.now();
+        metrics[stage + 'Calls']++;
+        try {
+            return await fn(...args);
+        }
+        finally {
+            metrics[stage + 'Ms'] += Math.round(performance.now() - before);
+        }
+    };
+    const gateway = {};
+    for (const name of [...Object.values(ACTIONS), 'documentEvidence']) {
+        const method = dependencies.gateway[name];
+        if (method) {
+            const stage = name === 'validateMemoryPatch' ? 'validate' : name === 'commitMemoryPatch' ? 'commit' : 'read';
+            gateway[name] = measure(stage, method.bind(dependencies.gateway));
+        }
+    }
+    const result = await executeJob(request, { ...dependencies, gateway }, measure, metrics);
+    metrics.totalMs = Math.round(performance.now() - start);
+    const output = { ...result, metrics };
+    if (Buffer.byteLength(JSON.stringify(output)) > MAX_OUTPUT_BYTES)
+        return result;
+    return output;
+}
+async function executeJob(request, dependencies, measure, metrics) {
     if (request.pendingCommit !== undefined) {
         const pending = request.pendingCommit;
         if (pending.scope.taskId !== request.scope.taskId || pending.scope.operationId !== request.scope.operationId
@@ -67,18 +101,21 @@ export async function runMemoryJobRequest(request, dependencies) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('Memory job deadline exceeded')), dependencies.timeoutMs ?? JOB_TIMEOUT_MS);
     try {
-        const boundedProvider = {
-            complete(request, options) {
+        const bounded = provider => ({
+            complete: measure('model', (request, options) => {
                 const providerSignal = AbortSignal.timeout(dependencies.providerTimeoutMs ?? 60_000);
                 const signal = options?.signal ? AbortSignal.any([options.signal, providerSignal]) : providerSignal;
-                return dependencies.provider.complete(request, { signal });
-            },
-        };
+                return provider.complete(request, { signal });
+            }),
+        });
         const result = await runMemoryExtractionJob({
             input: request.input,
             scope: request.scope,
             gateway: dependencies.gateway,
-            provider: boundedProvider,
+            provider: bounded(dependencies.provider),
+            formProvider: bounded(dependencies.formProvider ?? dependencies.provider),
+            sourceSessionRef: request.sourceSessionRef,
+            metrics,
             model: process.env.DSH_MODEL?.trim() || 'deepseek-flash',
             maxSteps: 16,
             signal: controller.signal,
@@ -133,9 +170,14 @@ export async function main() {
     const pythonExecutable = process.env.MOYIN_BACKEND_PYTHON;
     if (!apiKey || !backendDirectory || !pythonExecutable)
         throw new TypeError('Memory job runtime is not configured');
-    const provider = new DeepSeekProvider({ apiKey,
+    const providerOptions = { apiKey,
         ...(process.env.DEEPSEEK_BASE_URL ? { baseUrl: process.env.DEEPSEEK_BASE_URL } : {}),
-    });
+    };
+    const provider = new DeepSeekProvider(providerOptions);
+    const formProvider = (process.env.DSH_MODEL?.trim() || 'deepseek-flash').toLowerCase().startsWith('deepseek-')
+        ? new DeepSeekProvider({ ...providerOptions, requestBodyOptions: {
+            thinking: { type: 'disabled' }, response_format: { type: 'json_object' },
+        } }) : provider;
     const gateway = createPythonMemoryGateway({ pythonExecutable, backendDirectory });
     const providerTimeout = Number(process.env.MEMORY_AGENT_PROVIDER_TIMEOUT_MS ?? 30_000);
     if (!Number.isInteger(providerTimeout) || providerTimeout < 1000 || providerTimeout > 60_000) {
@@ -145,7 +187,7 @@ export async function main() {
     if (!Number.isInteger(jobTimeout) || jobTimeout < 1000 || jobTimeout > JOB_TIMEOUT_MS) {
         throw new TypeError('Memory job timeout is invalid');
     }
-    const result = await runMemoryJobRequest(request, { provider, gateway, providerTimeoutMs: providerTimeout,
+    const result = await runMemoryJobRequest(request, { provider, formProvider, gateway, providerTimeoutMs: providerTimeout,
         timeoutMs: jobTimeout });
     process.stdout.write(JSON.stringify(result));
 }

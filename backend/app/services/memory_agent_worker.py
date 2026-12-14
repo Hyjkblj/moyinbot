@@ -44,6 +44,10 @@ def _request(job: dict) -> dict:
     else:
         value = {"input": "Extract evidence-backed reusable candidate memories from the authorized source Sessions.",
                  "scope": job["scope"]}
+        source = job.get("sourceSessionRef")
+        if (job.get("tryStructuredForm") is True and source in job["scope"].get("authorizedSessionRefs", [])
+                and not job.get("chatSessionRefs") and not job["scope"].get("bindingRef")):
+            value["sourceSessionRef"] = source
     if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_REQUEST_BYTES:
         raise ValueError("MemoryAgent job request exceeds size limit")
     return value
@@ -55,8 +59,16 @@ def _parse_response(raw: bytes, job: dict) -> dict:
     value = json.loads(raw.decode("utf-8", errors="strict"))
     if (not isinstance(value, dict) or value.get("status") not in {"committed", "no_change", "incomplete", "retry"}
             or value.get("operationId") != job["operationId"]
-            or set(value) - {"status", "operationId", "validationHash", "pendingCommit"}):
+            or set(value) - {"status", "operationId", "validationHash", "pendingCommit", "metrics"}):
         raise ValueError("MemoryAgent runner output is invalid")
+    if "metrics" in value:
+        metrics = value["metrics"]
+        counters = {"totalMs", "modelMs", "modelCalls", "readMs", "readCalls", "validateMs", "validateCalls",
+                    "commitMs", "commitCalls"}
+        if (not isinstance(metrics, dict) or set(metrics) != counters | {"mode"}
+                or metrics["mode"] not in ("agent", "structured_form", "fallback", "recovery")
+                or any(type(metrics[k]) is not int or not 0 <= metrics[k] <= 2**31 - 1 for k in counters)):
+            raise ValueError("Invalid MemoryAgent metrics")
     pending = value.get("pendingCommit")
     if pending is not None:
         if (not isinstance(pending, dict) or not isinstance(pending.get("input"), dict)
@@ -149,7 +161,10 @@ async def _run_process(job: dict, *, node_executable: str | None = None,
             await asyncio.gather(communicate, return_exceptions=True)
     if process.returncode != 0:
         raise RuntimeError("MemoryAgent Core runner returned nonzero exit status")
-    return _parse_response(stdout, job)
+    result = _parse_response(stdout, job)
+    if "metrics" in result:
+        logger.info("MemoryAgent %s metrics %s", result["status"], result["metrics"])
+    return result
 
 
 async def run_one_memory_agent_job(*, stop: asyncio.Event | None = None,
