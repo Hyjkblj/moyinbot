@@ -62,18 +62,30 @@ def confirm(submission_id, node_instance_id, account_id, operation_id, target_fi
         from app.repositories.memory_consistency import snapshot
         data = snapshot(connection, job["id"])
         result = json.loads(job["result_json"] or "{}")
-        if (data is None or data["fingerprint"] != target_fingerprint
-                or result.get("scopeFingerprint") != target_fingerprint
+        if (data is None or result.get("scopeFingerprint") != target_fingerprint
                 or result.get("outcome") != "conflict"
                 or digest(result.get("conflicts")) != conflict_fingerprint):
+            raise ConfirmationConflict("当前提交或差异已经变化，请刷新后重试")
+        context_version = data["policy"].get("alignmentContextVersion")
+        if context_version != 1 and data["fingerprint"] != target_fingerprint:
             raise ConfirmationConflict("当前提交或差异已经变化，请刷新后重试")
         pending = {item["itemRef"] for item in result.get("conflicts", [])}
         if not set(refs) <= pending:
             raise ConfirmationConflict("确认内容与当前差异不一致")
+        accepted = refs
+        if context_version == 1:
+            from app.repositories.memory_candidate_supports import candidate_epoch
+            from app.repositories.memory_variable_projection import read_candidate_fingerprint
+
+            current_epoch = candidate_epoch(data["subject"])
+            current_candidates = read_candidate_fingerprint(connection, data)
+            if (data["fingerprint"] != target_fingerprint or current_epoch != result.get("candidateEpoch")
+                    or current_candidates != result.get("candidateFingerprint")):
+                accepted = []
         identity = subject_key("student", int(account_id), connection)
         created_at = utc_now_iso()
-        receipt = {"operationId": operation_id, "status": "confirmed", "submissionId": submission_id,
-                   "confirmedItems": len(items), "instance": row["flow_instance_id"]}
+        receipt = {"operationId": operation_id, "status": "confirmed" if accepted else "rechecking",
+                   "submissionId": submission_id, "confirmedItems": len(accepted), "instance": row["flow_instance_id"]}
         connection.execute(
             """INSERT INTO memory_consistency_confirmations
                (id, student_account_id, subject_generation, node_instance_id, submission_id, attempt_no,
@@ -81,7 +93,7 @@ def confirm(submission_id, node_instance_id, account_id, operation_id, target_fi
                 receipt_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (digest([identity, node_instance_id, operation_id]), int(account_id), identity.rsplit(":", 1)[-1],
              node_instance_id, submission_id, int(row["attempt_no"]), operation_id, request_hash,
-             target_fingerprint, conflict_fingerprint, json.dumps([{"itemRef": ref} for ref in refs]),
+             target_fingerprint, conflict_fingerprint, json.dumps([{"itemRef": ref} for ref in accepted]),
              json.dumps(receipt, ensure_ascii=False, sort_keys=True), created_at))
         # Confirmation is never approval: rerun against the current authorized candidates.
         connection.execute("UPDATE node_submissions SET status='reviewing' WHERE id=?", (submission_id,))
@@ -93,7 +105,7 @@ def confirm(submission_id, node_instance_id, account_id, operation_id, target_fi
             (created_at, created_at, job["id"]))
         current_state().put(f"subjects/{identity}/memoryAgent/confirmations/{operation_id}", {
             **receipt, "targetFingerprint": target_fingerprint, "conflictFingerprint": conflict_fingerprint,
-            "itemRefs": refs, "createdAt": created_at})
+            "itemRefs": accepted, "createdAt": created_at})
     return receipt
 
 

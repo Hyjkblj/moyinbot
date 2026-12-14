@@ -74,9 +74,16 @@
 - [ ] Derive separate historical comparison groups from verified entity IDs. Never merge distinct IDs or fall back to the value currently under comparison as entity identity.
 - [ ] Add the context fields to the TypeScript `ComparisonPair` type and prompt. Continue to validate model result references and coverage with the existing protocol.
 
-## Final Verification
+## Implementation results
 
-- [ ] Run the focused Python tests for `test_memory_submission_projection.py`, `test_memory_consistency_v3_upgrade.py`, `test_memory_variable_projection.py`, `test_memory_consistency_v3_protocol.py`, `test_memory_consistency_v3_runtime.py`, and `test_memory_consistency_v3_transitions.py` with the project Python environment, no bytecode or pytest cache.
-- [ ] Run `test_memory_consistency_v3_protocol.mts` with the pinned project Node 24.18.0 runtime. Run the Node audit runner's existing focused tests and project type/build verification available in this checkout.
-- [ ] Review the final diff for B12 behavior, historical job compatibility, authorized-source boundaries, input budgets and unrelated file changes.
-- [ ] Record whether the real DeepSeek/business-flow test could run locally. Code tests and a synthetic model do not prove a production model result or server deployment.
+- New V3 jobs freeze context version 1. Older jobs keep their original projection, fingerprints, and provider prompt.
+- Current form and XLSX values carry identifier and period evidence when the field or row is unambiguous. Historical candidates recover context from the approved fact source or a linked entity with independently authorized evidence.
+- Terminal writes recheck historical candidates inside the owner and SQL transaction. Confirmation requeues a changed snapshot and leaves new conflicts available for confirmation.
+- The host settles unambiguous unrelated pairs. The v1 model call returns only one judgment, which the Node runner binds to the issued pair and validates as a V3 page.
+
+## Verification
+
+- 123 focused Python tests and 28 Node 24.18.0 tests passed. The Python run emitted the existing Starlette TestClient deprecation warning.
+- The local development entry point returned HTTP 200 for the health check and student shell. Three authenticated form submissions through the Vite proxy used real DeepSeek with isolated synthetic history. The same project matched, a changed name entered confirmation and then passed, and a different project produced zero conflicts.
+- The two-row XLSX upload and submission used the production HTTP handlers in ASGI, an isolated storage double, and real DeepSeek. Only the expected project matched.
+- Production deployment, browser interaction, live OSS, and automatic extraction followed by another real-model match remain outside the verified results.

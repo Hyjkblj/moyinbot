@@ -119,6 +119,37 @@ test('still rejects an invalid identity judgement after binding its issued refer
   await assert.rejects(reviewConsistencyBatch(alignBatch, modelConfig, request), /Invalid consistency alignment/u);
 });
 
+test('context v1 binds a single judgment to the issued pair without model reference echoes', async () => {
+  const alignBatch = { ...batch, phase: 'align' as const, alignmentContextVersion: 1 as const };
+  const request = async (_url: string | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.messages[0].content, /\{"identity":"same_fact"\}/u);
+    assert.deepEqual(JSON.parse(body.messages[1].content), { phase: 'align', pair });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: {
+      content: JSON.stringify({ identity: 'same_fact', pairRef: 'unsolicited' }),
+    } }] });
+  };
+
+  assert.deepEqual(await reviewConsistencyBatch(alignBatch, modelConfig, request), {
+    protocolVersion: 3, phase: 'align', snapshotRef: 's1', batchRef: 'b1',
+    alignments: [{ pairRef: 'p1', targetRefs: ['g1'], observationRef: 'o1', identity: 'same_fact' }],
+    decisions: [], coveredPairs: ['p1'], remainingPairs: [],
+  });
+});
+
+test('context v1 requires a valid judgment for the issued phase', async () => {
+  const contextBatch = { ...batch, alignmentContextVersion: 1 as const };
+  const reply = (value: object) => async () => Response.json({ choices: [{
+    finish_reason: 'stop', message: { content: JSON.stringify(value) },
+  }] });
+  await assert.rejects(reviewConsistencyBatch(contextBatch, modelConfig, reply({ identity: 'same_fact' })),
+    /Missing single comparison judgment/u);
+  await assert.rejects(reviewConsistencyBatch(contextBatch, modelConfig, reply({ status: 'guess' })),
+    /Invalid consistency candidate/u);
+  const page = await reviewConsistencyBatch(contextBatch, modelConfig, reply({ status: 'value_unresolved' }));
+  assert.equal(page.decisions[0].status, 'value_unresolved');
+});
+
 const modelFailures = [
   { name: 'truncated', reason: 'length', content: privateText, detail: 'finish_reason=length, contentLength=28, hasReasoning=true' },
   { name: 'reasoning only', reason: 'stop', content: null, detail: 'finish_reason=stop, contentLength=0, hasReasoning=true' },

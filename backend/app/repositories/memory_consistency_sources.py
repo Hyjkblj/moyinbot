@@ -35,7 +35,7 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
     if not source_id or source_id == target["submission_id"]:
         return None
     row = connection.execute(
-        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, older.config_snapshot,
+        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, f.id AS flow_id, older.config_snapshot,
                   f.name AS flow_title, s.submitted_at
            FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id

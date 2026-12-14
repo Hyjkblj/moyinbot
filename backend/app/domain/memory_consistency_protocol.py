@@ -77,7 +77,7 @@ def validate_comparison_page(batch: dict, output: dict) -> dict:
     return output
 
 
-def evaluate_pairs(groups, observations, pages, confirmations, coverage) -> dict:
+def evaluate_pairs(groups, observations, pages, confirmations, coverage, *, confirmation_scope=None) -> dict:
     """Aggregate validated pages and keep the entire job open if any work is missing."""
     result = {"outcome": "incomplete", "reasonCodes": [], "conflicts": [], "matchedRefs": [],
               "skippedPairs": [], "coverage": coverage,
@@ -128,7 +128,10 @@ def evaluate_pairs(groups, observations, pages, confirmations, coverage) -> dict
             result["matchedRefs"].extend(matches)
             continue
         candidate_refs = sorted({row["candidateRef"] for row in rows})
-        item_ref = digest([obs, semantic_key, candidate_refs])
+        conflict_scope = [obs, semantic_key, candidate_refs]
+        if confirmation_scope is not None:
+            conflict_scope.append(confirmation_scope)
+        item_ref = digest(conflict_scope)
         if item_ref not in confirmed:
             result["conflicts"].append({"itemRef": item_ref, "observationRef": obs,
                                         "locator": observation_index[obs]["locator"],

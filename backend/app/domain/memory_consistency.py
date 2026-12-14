@@ -47,7 +47,7 @@ def compile_consistency(node: dict) -> dict | None:
     if settings.memory_consistency_v3_enabled and node.get("kind") in {"form", "file"}:
         cells = rule.get("cells", []) if isinstance(rule, dict) else []
         return {"schemaVersion": PROTOCOL_VERSION, "mode": "enforce", "ruleText": DEFAULT_RULE_TEXT,
-                "variables": [], "cells": cells}
+                "variables": [], "cells": cells, "alignmentContextVersion": 1}
     if rule is None:
         return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce",
                 "ruleText": DEFAULT_RULE_TEXT, "variables": [], "cells": []}

@@ -498,9 +498,15 @@ def finish_v3_audit(
     expected_epoch: str,
     candidate_fingerprint: str,
     evaluation: dict,
+    *,
+    context_version: int = 0,
 ) -> tuple | None:
     """Persist a complete v3 evaluation without treating technical failure as a conflict."""
     now = utc_now_iso()
+    if context_version == 1:
+        from app.repositories.memory_variable_projection import finish_context_audit
+        return finish_context_audit(job_id, attempt, target_fingerprint, expected_epoch,
+                                    candidate_fingerprint, evaluation)
     from app.repositories.memory_consistency_progress import candidate_epoch_for
     live_epoch = candidate_epoch_for(job_id)
     if live_epoch is None or live_epoch != expected_epoch:
@@ -517,18 +523,31 @@ def finish_v3_audit(
                     (job["node_instance_id"],))
                 connection.commit()
         return None
+    return _persist_v3_audit(job_id, attempt, target_fingerprint, expected_epoch, candidate_fingerprint, evaluation, now)
+
+
+def _persist_v3_audit(job_id, attempt, target_fingerprint, expected_epoch, candidate_fingerprint,
+                      evaluation, now, *, verify_context=False):
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         job = _v3_job(connection, job_id)
         if job is None or job["job_status"] != "running" or int(job["attempt_count"]) != attempt:
             return None
         from app.repositories.memory_consistency import snapshot
-        # The epoch was read by the worker outside this SQL lock; re-reading the
-        # owner here would invert the lock order and can block a live service.
         data = snapshot(connection, job_id)
         stored = (json.loads(job["snapshot_json"]).get("v3") or {}).get("epoch")
-        if (data is None or data["fingerprint"] != target_fingerprint
-                or stored is None or stored != expected_epoch):
+        current = data is not None and data["fingerprint"] == target_fingerprint and stored == expected_epoch
+        if current and verify_context:
+            from app.repositories.memory_candidate_supports import candidate_epoch
+            from app.repositories.memory_variable_projection import read_candidate_fingerprint
+            current = (data["policy"].get("alignmentContextVersion") == 1
+                       and candidate_epoch(data["subject"]) == expected_epoch)
+            if current:
+                live_candidates = read_candidate_fingerprint(connection, data)
+                if live_candidates is None:
+                    raise ValueError("Candidate projection incomplete before finalization")
+                current = live_candidates == candidate_fingerprint
+        if not current:
             connection.execute(
                 """UPDATE audit_jobs SET status='pending', claimed_at=NULL, next_attempt_at=?, updated_at=?,
                    snapshot_json=json_set(snapshot_json, '$.v3.phase', 'retry_wait') WHERE id=?
@@ -540,6 +559,8 @@ def finish_v3_audit(
                    "candidateFingerprint": candidate_fingerprint, "claimAttempt": attempt,
                    "consistency": {"schemaVersion": 3,
                                    "outcome": "step_passed" if evaluation["outcome"] == "passed" else evaluation["outcome"]}}
+        if verify_context:
+            receipt["candidateEpoch"] = expected_epoch
         connection.execute(
             """UPDATE audit_jobs SET status='succeeded', result_json=?, error_message=NULL, finished_at=?,
                updated_at=?, snapshot_json=json_set(snapshot_json, '$.v3.phase', ?) WHERE id=?""",

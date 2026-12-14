@@ -8,7 +8,7 @@ from contextlib import closing
 from app.core.database import get_connection
 from app.core.extension_state import command, subject_key
 from app.domain.form_fields import normalize_form_fields
-from app.domain.memory_consistency import CONSISTENCY_STEP, SCRIPT_ID, SEMANTIC_VERSION
+from app.domain.memory_consistency import CONSISTENCY_STEP, PROTOCOL_VERSION, SCRIPT_ID, SEMANTIC_VERSION
 from app.domain.sequence_contract import digest, encode
 from app.domain.workflow_runtime import node_by_key
 from app.repositories.branch_state import resolve_routes
@@ -46,7 +46,8 @@ def _context(connection, job_id):
                   s.status AS submission_status, n.attempt_no AS current_attempt, n.attempt_reset_no,
                   n.status AS node_status, i.id AS instance_id, i.student_account_id, i.flow_version_id,
                   i.status AS instance_status, v.status AS version_status, f.owner_id, f.kind,
-                  f.status AS flow_status, a.status AS account_status, a.account_kind
+                  f.status AS flow_status, f.name AS flow_title,
+                  a.status AS account_status, a.account_kind
            FROM audit_jobs j JOIN node_submissions s ON s.id=j.submission_id
            JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
@@ -113,7 +114,10 @@ def snapshot(connection, job_id):
             ).fetchone()
             if template_row:
                 template = dict(template_row)
-    fingerprint = digest([subject, row["submission_id"], policy, node, row["payload_snapshot"], files, template])
+    inputs = [subject, row["submission_id"], policy, node, row["payload_snapshot"], files, template]
+    if policy.get("alignmentContextVersion") == 1:
+        inputs.append([row["flow_id"], row["flow_title"], row["flow_version_id"]])
+    fingerprint = digest(inputs)
     return {"row": dict(row), "policy": policy, "node": node, "files": files,
             "fingerprint": fingerprint, "subject": subject, "state": state, "template": template}
 
@@ -419,13 +423,18 @@ def allow_finalization(connection, submission_id, *, amending=False):
                              (submission_id, SCRIPT_ID)).fetchone()
     if job is None or json.loads(job["snapshot_json"])["policy"]["mode"] == "observe":
         return True
-    receipt = json.loads(job["result_json"] or "{}").get("consistency", {})
+    result = json.loads(job["result_json"] or "{}")
+    receipt = result.get("consistency", {})
     current = snapshot(connection, job["id"])
     if current is None:
         return False
     passed = job["status"] == "succeeded" and receipt.get("outcome") == "step_passed"
     # The consistency step already validated its Memory snapshot at commit. A
     # later file review uses that verdict while the submitted input is unchanged.
+    if (current["policy"].get("alignmentContextVersion") == 1 and passed
+            and receipt.get("schemaVersion") == PROTOCOL_VERSION
+            and result.get("scopeFingerprint") == current["fingerprint"]):
+        return True
     if passed and receipt.get("schemaVersion") == SEMANTIC_VERSION and current["fingerprint"] == receipt.get("scopeFingerprint"):
         return True
     if (passed or (job["status"] == "succeeded" and receipt.get("schemaVersion") != SEMANTIC_VERSION)
@@ -459,13 +468,14 @@ def _v3_audit_view(connection, submission_id, status, job, state, result):
         (submission_id, connection.execute("SELECT node_instance_id FROM node_submissions WHERE id=?",
                                             (submission_id,)).fetchone()["node_instance_id"])).fetchone()["count"]
     reason = None
-    if outcome == "conflict" and not confirmed:
+    can_confirm = outcome == "conflict" and (state["policy"].get("alignmentContextVersion") == 1 or not confirmed)
+    if can_confirm:
         reason = "本次填写与本人已有信息存在差异，请修改后重新提交，或确认本次填写正确"
     elif job["status"] == "failed":
         reason = "暂时无法完成核对，请稍后重新审核"
     elif job["status"] in {"pending", "running"}:
         reason = "正在核对本次填写与本人记忆"
-    items = (result.get("conflicts") or []) if outcome == "conflict" and not confirmed else []
+    items = (result.get("conflicts") or []) if can_confirm else []
     return {"status": status, "reason": reason, "attemptCount": job["attempt_count"], "details": None,
             "consistencyOutcome": outcome, "protocolVersion": 3, "processingState": phase,
             "canRetry": job["status"] == "failed",

@@ -1,11 +1,23 @@
 /** Verify model results against the reference-only obligations issued by the host. */
 export type ComparisonPhase = 'align' | 'compare';
+export type BusinessEntityContext = {
+  entityType: string;
+  identifiers: Record<string, string>;
+  identifierNamespace?: string;
+  qualifiers?: Record<string, string>;
+  evidenceRefs?: string[];
+  evidenceByField?: Record<string, string[]>;
+  [key: string]: unknown;
+};
 export type ComparisonPair = {
   pairRef: string;
   targetRef: string;
   observationRef: string;
   candidateRef?: string;
   observationValue?: unknown;
+  observationLabel?: string;
+  observationContext?: { businessEntities?: BusinessEntityContext[]; [key: string]: unknown };
+  descriptor?: { subjectIdentity?: BusinessEntityContext; [key: string]: unknown };
 };
 export type ComparisonBatch = {
   protocolVersion: 3;
@@ -13,18 +25,19 @@ export type ComparisonBatch = {
   snapshotRef: string;
   batchRef: string;
   pairs: ComparisonPair[];
+  alignmentContextVersion?: 1;
 };
 
 type Alignment = Pick<ComparisonPair, 'pairRef' | 'observationRef'> & {
   targetRefs: [string];
   identity: 'same_fact' | 'unrelated' | 'identity_unconfirmed';
 };
-type Decision = Omit<ComparisonPair, 'candidateRef' | 'observationValue'> & {
+type Decision = Pick<ComparisonPair, 'pairRef' | 'targetRef' | 'observationRef'> & {
   candidateRef: string;
   status: 'match' | 'incompatible' | 'value_unresolved';
   valueSpan?: [number, number];
 };
-type ComparisonPage = Omit<ComparisonBatch, 'pairs'> & {
+type ComparisonPage = Pick<ComparisonBatch, 'protocolVersion' | 'phase' | 'snapshotRef' | 'batchRef'> & {
   alignments: Alignment[];
   decisions: Decision[];
   coveredPairs: string[];
