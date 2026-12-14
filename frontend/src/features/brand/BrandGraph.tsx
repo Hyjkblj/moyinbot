@@ -205,7 +205,7 @@ export function BrandGraph({
     },
     counts: { base: NODE_COUNT, left: 1, right: 1 },
     mergeSep: 1.35,
-    formScale: 1,
+    formScale: centerXRef ? 1.18 : 1,
     noteFor: (index: number, cat: Category) =>
       `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
     // 画布铺满整页，球留在左栏中心：右栏给卡片，左栏两侧给漂动片段
@@ -305,6 +305,21 @@ export function BrandGraph({
   return (
     <>
       <div className="brand-graph-halo" aria-hidden="true" />
+      <div className="brand-graph-point-cloud" aria-hidden="true">
+        {Array.from({ length: 120 }, (_, index) => {
+          const angle = index * 2.399963;
+          const radius = 34 + ((index * 17) % 100) / 100 * 26;
+          return <i key={index} style={{
+            left: `${50 + Math.cos(angle) * radius}%`,
+            top: `${50 + Math.sin(angle) * radius}%`,
+            width: `${1 + index % 3}px`,
+            height: `${1 + index % 3}px`,
+            background: ["#6bb9ff", "#9d8cf4", "#61ddd1", "#cbdcff"][index % 4],
+            animationDelay: `-${index % 19}s`,
+            animationDuration: `${12 + index % 9}s`,
+          }} />;
+        })}
+      </div>
       <GraphCanvas canvasRef={canvasRef} className={className} />
       <div className="brand-graph-labels" aria-hidden="true">
         {labels.filter(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)).map(({ node, x, y }) => (

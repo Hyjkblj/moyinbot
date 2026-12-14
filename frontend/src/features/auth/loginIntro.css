@@ -60,7 +60,7 @@
 /* Reserve a separate action area. Canvas projection, labels and wordmark
    share the same reduced viewport, keeping the sphere above the buttons. */
 .role-auth-page.is-immersive {
-  --login-action-space: clamp(150px, 22vh, 210px);
+  --login-action-space: clamp(110px, 14vh, 150px);
   background: #080f20;
 }
 .role-auth-page.is-immersive .role-auth-brand {
@@ -114,7 +114,7 @@
   box-shadow: 0 0 28px rgb(45 121 247 / 26%), 0 12px 34px rgb(0 0 0 / 24%);
 }
 @media (max-width: 560px) {
-  .role-auth-page.is-immersive { --login-action-space: 210px; }
+  .role-auth-page.is-immersive { --login-action-space: 120px; }
   .role-auth-page .login-intro-wordmark { font-size: clamp(48px, 13vw, 72px); }
   .role-auth-page .role-auth-chooser {
     bottom: max(24px, env(safe-area-inset-bottom, 0px) + 16px);
@@ -124,4 +124,45 @@
   .role-auth-page.is-immersive { --login-action-space: 110px; }
   .role-auth-page .role-auth-chooser { bottom: 20px; }
   .role-auth-page .role-auth-chooser .auth-role-login { min-height: 50px; }
+}
+
+/* Compact actions leave more room for the memory sphere. */
+.role-auth-page .role-auth-chooser .auth-role-switch {
+  grid-template-columns: repeat(2, minmax(0, 158px));
+  gap: 16px;
+  width: min(332px, 100%);
+}
+.role-auth-page .role-auth-chooser .auth-role-login {
+  min-height: 46px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font-size: 15px;
+}
+.role-auth-page .role-auth-brand::after {
+  background: linear-gradient(to bottom, transparent 88%, #080f20);
+}
+.brand-graph-point-cloud {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.brand-graph-point-cloud i {
+  position: absolute;
+  border-radius: 50%;
+  opacity: .55;
+  box-shadow: 0 0 7px currentColor;
+  color: #87bfff;
+  animation: moyin-cloud-drift 16s ease-in-out infinite alternate;
+}
+@keyframes moyin-cloud-drift {
+  from { transform: translate3d(-9px, 14px, 0); opacity: .2; }
+  to { transform: translate3d(15px, -18px, 0); opacity: .75; }
+}
+@media (max-width: 560px) {
+  .role-auth-page .role-auth-chooser .auth-role-switch { gap: 12px; }
+  .role-auth-page .role-auth-chooser .auth-role-login { padding: 0 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-graph-point-cloud i { animation: none; opacity: .45; }
 }
