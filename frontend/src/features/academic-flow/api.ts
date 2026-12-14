@@ -72,6 +72,7 @@ export type WorkflowTemplate = {
 export type ServerFlow = {
   editableNodeFields: Partial<Record<AcademicFlowNode["kind"], Array<keyof AcademicFlowNode>>>;
   answerSheetKeys: Record<string, AnswerSheetPrivateKey>;
+  answerSheetManuscripts?: Record<string, import("../../types").AnswerSheetAuthoring>;
   config: AcademicFlowConfig;
   createdAt: string;
   description: string;

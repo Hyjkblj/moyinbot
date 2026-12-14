@@ -7,7 +7,10 @@ from app.core.database import get_connection
 from app.repositories.flow_assets import get_node_template
 from app.repositories.flow_runtime_state import version_config
 from app.domain.workflow_runtime import incoming_nodes, node_by_key
-from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade
+from app.repositories.answer_sheet_grades import (
+    answer_sheet_condition_form_values,
+    calculate_answer_sheet_grade,
+)
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.review_step_exports import ReviewStepExport, get_review_step_exports
 from app.domain.memory_consistency import private_submission
@@ -110,6 +113,7 @@ def get_node_submission_export(
     node_key: str,
     teacher_id: int,
     roster_entry_ids: tuple[int, ...] | None = None,
+    *, grade_only: bool = False,
 ) -> TeacherNodeExportSelection:
     with get_connection() as connection:
         connection.execute("BEGIN")
@@ -130,7 +134,9 @@ def get_node_submission_export(
             node = node_by_key(config, node_key)
         except KeyError as exc:
             raise TeacherNodeExportError("所选节点不属于当前发布版本") from exc
-        if private_submission(node):
+        if grade_only and node.get("kind") != "answer_sheet":
+            raise KeyError(node_key)
+        if private_submission(node) and not grade_only:
             raise KeyError(node_key)
 
         template = get_node_template(connection, version["flow_id"], node)
@@ -145,7 +151,7 @@ def get_node_submission_export(
 
         rows = connection.execute(
             f"""
-            SELECT r.id AS roster_entry_id, r.student_no, r.name,
+            SELECT r.id AS roster_entry_id, r.student_no, r.name, i.id AS flow_instance_id,
                    s.id AS submission_id, s.status AS submission_status,
                    s.submitted_at, s.payload_snapshot,
                    n.attempt_no,
@@ -219,35 +225,39 @@ def get_node_submission_export(
             else None
         )
 
-    students = tuple(
-        TeacherNodeExportStudent(
-            audit_job_status=str(row["audit_job_status"]) if row["audit_job_status"] else None,
-            audit_params=_json_object(row["effective_params_json"]),
-            audit_result=_json_object(row["result_json"]),
-            attempt_no=int(row["attempt_no"]) if row["submission_id"] else None,
-            files=tuple(files_by_submission.get(str(row["submission_id"]), [])),
-            grade=calculate_answer_sheet_grade(
-                node, answer_key, _json_object(row["payload_snapshot"]) if row["submission_id"] else None,
-            ) or {},
-            review_steps=review_steps.get(str(row["submission_id"]), ()),
-            name=str(row["name"]),
-            payload=_json_object(row["payload_snapshot"]),
-            roster_entry_id=int(row["roster_entry_id"]),
-            student_no=str(row["student_no"]),
-            submission_status=(
-                str(row["submission_status"]) if row["submission_status"] else None
-            ),
-            submitted_at=str(row["submitted_at"]) if row["submitted_at"] else None,
-            template_downloaded_at=(
-                str(row["template_downloaded_at"])
-                if row["template_downloaded_at"]
-                else None
-            ),
+        students = tuple(
+            TeacherNodeExportStudent(
+                audit_job_status=str(row["audit_job_status"]) if row["audit_job_status"] and not grade_only else None,
+                audit_params={} if grade_only else _json_object(row["effective_params_json"]),
+                audit_result={} if grade_only else _json_object(row["result_json"]),
+                attempt_no=int(row["attempt_no"]) if row["submission_id"] else None,
+                files=() if grade_only else tuple(files_by_submission.get(str(row["submission_id"]), [])),
+                grade=calculate_answer_sheet_grade(
+                    node, answer_key, _json_object(row["payload_snapshot"]) if row["submission_id"] else None,
+                    connection=connection, submission_id=row["submission_id"],
+                    form_values=answer_sheet_condition_form_values(
+                        connection, str(row["flow_instance_id"]), config
+                    ) if row["flow_instance_id"] else {},
+                ) or {},
+                review_steps=() if grade_only else review_steps.get(str(row["submission_id"]), ()),
+                name=str(row["name"]),
+                payload={} if node.get("kind") == "answer_sheet" else _json_object(row["payload_snapshot"]),
+                roster_entry_id=int(row["roster_entry_id"]),
+                student_no=str(row["student_no"]),
+                submission_status=(
+                    str(row["submission_status"]) if row["submission_status"] else None
+                ),
+                submitted_at=str(row["submitted_at"]) if row["submitted_at"] else None,
+                template_downloaded_at=(
+                    str(row["template_downloaded_at"])
+                    if row["template_downloaded_at"]
+                    else None
+                ),
+            )
+            for row in rows
         )
-        for row in rows
-    )
     return TeacherNodeExportSelection(
-        answer_key=answer_key,
+        answer_key=None if node.get("kind") == "answer_sheet" else answer_key,
         flow_name=str(version["name"]),
         node=dict(node),
         students=students,

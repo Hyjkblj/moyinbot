@@ -59,8 +59,30 @@ export type AnswerSheetOption = {
   id: string;
 };
 
+export type AnswerSheetQuestionCondition = {
+  fieldId?: string;
+  nodeId?: string;
+  operator: "equals" | "not_equals" | "contains" | "not_contains";
+  questionId?: string;
+  source: "form_field" | "question";
+  value: string;
+};
+
+export type LegacyAnswerSheetQuestionCondition = {
+  confirmed?: boolean;
+  expression: string;
+  optimizedAt?: string;
+  source?: string;
+  variables: Array<{ expression: string; ref: string }>;
+};
+
+export type StoredAnswerSheetQuestionCondition =
+  | AnswerSheetQuestionCondition
+  | LegacyAnswerSheetQuestionCondition;
+
 export type AnswerSheetSelectionQuestion = {
   content: string;
+  condition?: StoredAnswerSheetQuestionCondition;
   id: string;
   options: AnswerSheetOption[];
   points: number;
@@ -75,6 +97,7 @@ export type AnswerSheetBlank = {
 export type AnswerSheetLegacyFillBlankQuestion = {
   blanks: AnswerSheetBlank[];
   content: string;
+  condition?: StoredAnswerSheetQuestionCondition;
   id: string;
   required: boolean;
   type: "fill_blank";
@@ -82,6 +105,7 @@ export type AnswerSheetLegacyFillBlankQuestion = {
 
 export type AnswerSheetSingleMarkdownFillBlankQuestion = {
   content: string;
+  condition?: StoredAnswerSheetQuestionCondition;
   format: "single_markdown_exact";
   id: string;
   points: number;
@@ -95,7 +119,16 @@ export type AnswerSheetFillBlankQuestion =
 
 export type AnswerSheetQuestion = AnswerSheetSelectionQuestion | AnswerSheetFillBlankQuestion;
 
+export type AnswerSheetAuthoring = {
+  manuscriptVersion: 1;
+  manuscript: string;
+  compiledRuleHash: string;
+  stale?: boolean;
+};
+
 export type AnswerSheetConfig = {
+  displayRules?: import("./features/academic-flow/answerSheetRules").DisplayRulesV1;
+  displaySources?: Array<{ id: string; kind: "form"; title: string; infoFields: FormFieldConfig[] }>;
   gradingPolicy: {
     scoringMode?: "equal_100";
     feedback: "full_after_deadline" | "question_result" | "score_only";
@@ -209,6 +242,7 @@ export type AcademicFlowNode = {
   fileReviewSteps?: Array<"ai" | "manual" | FileReviewStep>;
   branches?: Array<{ id: string; label: string }>;
   answerSheet?: AnswerSheetConfig;
+  answerSheetAuthoring?: AnswerSheetAuthoring;
   auditScriptAcceptedExtensions?: string[];
   auditScriptId?: string;
   auditModelCardId?: string;

@@ -169,6 +169,8 @@ export type RuntimeNodeInstance = {
   effectiveDeadline: string | null;
   effectiveStartAt: string | null;
   id: string;
+  answerSheetVisibleIds?: string[];
+  gradeUnavailableReason?: string | null;
   grade: AnswerSheetGrade | null;
   nodeKey: string;
   status: RuntimeNodeStatus;
@@ -285,7 +287,9 @@ export type ManualReviewDetail = {
     submission: Record<string, unknown>;
     audit: { passed?: boolean; reason?: string; details?: Record<string, unknown> } | null;
     auditParams: Record<string, unknown>;
-    grade: AnswerSheetGrade | null;
+    answerSheetVisibleIds?: string[];
+  gradeUnavailableReason?: string | null;
+  grade: AnswerSheetGrade | null;
     manualReview: { remark: string; reviewedAt: string } | null;
     files: Array<{ id: string; original_name: string; size_bytes: number; url: string }>;
   }>;

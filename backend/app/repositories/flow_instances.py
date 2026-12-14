@@ -14,6 +14,7 @@ from app.repositories.flow_assets import get_node_template
 from app.domain.answer_sheet import (
     normalize_answer_sheet_submission,
 )
+from app.domain.answer_sheet_context import capture_context
 from app.domain.node_configuration import ANSWER_KEY
 from app.domain.form_fields import normalize_form_answers
 from app.domain.workflow import confirmation_requires_scans
@@ -36,6 +37,7 @@ from app.repositories.audit_policies import (
     resolve_effective_audit_binding,
 )
 from app.repositories.answer_sheet_grades import (
+    answer_sheet_condition_form_values,
     calculate_answer_sheet_grade,
     student_grade_view,
 )
@@ -300,6 +302,9 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
             """,
             (instance_id,),
         ).fetchall()
+        form_condition_values = answer_sheet_condition_form_values(
+            connection, instance_id, config
+        )
         node_order = {node["id"]: index for index, node in enumerate(config["nodes"])}
         reset_notices = {}
         for reset_log in connection.execute(
@@ -350,6 +355,8 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
             grade = calculate_answer_sheet_grade(
                 config_node, answer_key,
                 _json_object(row["submission_payload"]) if row["submission_id"] and not requires_resubmission else None,
+                form_values=form_condition_values,
+                connection=connection, submission_id=row["submission_id"],
             )
             grading_policy = (
                 config_node.get("answerSheet", {}).get("gradingPolicy", {})
@@ -379,6 +386,17 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                 AND COALESCE(json_extract(steps_json, '$[' || step_index || '].kind'), json_extract(steps_json, '$[' || step_index || ']')) = 'manual'""",
                 (row["submission_id"],)).fetchone() if status in {"rejected", "expired"} else None
             draft_payload = _json_object(row["draft_payload"])
+            draft_revision = int(row["draft_revision"] or 0)
+            if "displayRules" in config_node.get("answerSheet", {}) and row["draft_payload"]:
+                projected = normalize_answer_sheet_submission(config_node, draft_payload, strict=False, form_values=form_condition_values)
+                if projected != draft_payload:
+                    draft_revision += 1
+                    context = capture_context(config_node, projected["answers"], form_condition_values)
+                    connection.execute(
+                        "UPDATE node_drafts SET payload=?, revision=?, answer_sheet_context_json=? WHERE node_instance_id=?",
+                        (canonical_json(projected), draft_revision, canonical_json(context), row["id"]),
+                    )
+                    draft_payload = projected
             memory_fill_source = row["draft_memory_fill_json"]
             memory_fill_file_hash = None
             if (student_id is not None and config_node.get("kind") == "file"
@@ -413,7 +431,9 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                     "reviewTimeline": review_timeline(connection, row["id"], _audit_history(connection, row, config_node)) if config_node.get("kind") in {"file", "confirmation"} else [],
                     "attemptsRemaining": attempts_remaining,
                     "draft": draft_payload,
-                    "draftRevision": int(row["draft_revision"] or 0),
+                    "draftRevision": draft_revision,
+                    "answerSheetVisibleIds": [q["questionId"] for q in grade.get("questionResults", [])] if grade else None,
+                    "gradeUnavailableReason": "显示快照缺失或失效，需要重新提交，请联系教师开放作答" if config_node.get("kind") == "answer_sheet" and row["submission_id"] and not requires_resubmission and grade is None else None,
                     "memoryPrefillStatus": row["memory_prefill_status"],
                     "draftMemoryFill": (
                         _draft_memory_fill_view(
@@ -471,6 +491,7 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                         key in {
                             "_configMeta",
                             ANSWER_KEY,
+                            "answerSheetAuthoring", "answerSheetMigration",
                             "auditScriptParams",
                             "consistencyReview",
                             "auditModelCardId",
@@ -640,7 +661,10 @@ def save_node_draft(
             max_attempts = node.get("answerSheet", {}).get("gradingPolicy", {}).get("maxAttempts")
             if max_attempts is not None and (int(row["attempt_no"]) - int(row["attempt_reset_no"])) >= int(max_attempts):
                 raise RuntimeConflictError("已达到最大作答次数")
-            draft_payload = normalize_answer_sheet_submission(node, payload, strict=False)
+            draft_payload = normalize_answer_sheet_submission(
+                node, payload, strict=False,
+                form_values=answer_sheet_condition_form_values(connection, row["flow_instance_id"], config),
+            )
         elif node.get("kind") == "form":
             draft_payload = normalize_form_answers(node, payload, strict=False)
         else:
@@ -669,6 +693,13 @@ def save_node_draft(
             """,
             (node_instance_id, canonical_json(draft_payload), canonical_json(memory_fill), draft_revision, now),
         )
+        if node.get("kind") == "answer_sheet":
+            context = capture_context(node, draft_payload["answers"],
+                                      answer_sheet_condition_form_values(connection, row["flow_instance_id"], config))
+            connection.execute(
+                "UPDATE node_drafts SET answer_sheet_context_json=? WHERE node_instance_id=?",
+                (canonical_json(context), node_instance_id),
+            )
         if not approved_resubmission:
             connection.execute(
                 "UPDATE node_instances SET status = 'draft' WHERE id = ?",
@@ -874,7 +905,8 @@ def _submit_node_transaction(
                 }
             if node.get("kind") == "answer_sheet":
                 submission_payload = normalize_answer_sheet_submission(
-                    node, payload, strict=True
+                    node, payload, strict=True,
+                    form_values=answer_sheet_condition_form_values(connection, row["flow_instance_id"], config),
                 )
             elif node.get("kind") == "form":
                 submission_payload = normalize_form_answers(node, payload, strict=True)
@@ -944,6 +976,13 @@ def _submit_node_transaction(
                     now,
                 ),
             )
+            if node.get("kind") == "answer_sheet":
+                context = capture_context(node, submission_payload["answers"],
+                                          answer_sheet_condition_form_values(connection, row["flow_instance_id"], config))
+                connection.execute(
+                    "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
+                    (canonical_json(context), submission_id),
+                )
             if uploaded_file is not None:
                 try:
                     attach_uploaded_file(connection, str(uploaded_file["id"]), submission_id)
@@ -1333,7 +1372,7 @@ def get_teacher_submission_detail(
         connection.execute("BEGIN")
         row = connection.execute(
             """
-            SELECT n.id, n.node_key, n.status, n.attempt_no, i.student_account_id,
+            SELECT n.id, n.flow_instance_id, n.node_key, n.status, n.attempt_no, i.student_account_id,
                    a.student_no, a.name AS student_name, v.config_snapshot, i.flow_version_id,
                    s.id AS submission_id, s.status AS submission_status,
                    s.payload_snapshot AS submission_payload,
@@ -1363,6 +1402,12 @@ def get_teacher_submission_detail(
             get_version_answer_key(connection, str(row["flow_version_id"]), str(row["node_key"]))["gradingKey"]
             if node.get("kind") == "answer_sheet" and row["submission_id"] else None,
             _json_object(row["submission_payload"]) if row["submission_id"] else None,
+            connection=connection, submission_id=row["submission_id"],
+            form_values=answer_sheet_condition_form_values(
+                connection,
+                str(row["flow_instance_id"]),
+                config,
+            ),
         ) or {}
         details = result.get("details") if isinstance(result.get("details"), dict) else {}
         effective_params = _json_object(row["effective_params_json"])

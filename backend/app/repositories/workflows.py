@@ -21,6 +21,7 @@ from app.repositories.flow_runtime_state import (
 )
 from app.domain.workflow import FlowValidationError, validate_flow_config
 from app.domain.workflow_revision import (
+    PublishedNodeMutationError,
     analyze_revision,
     assert_valid_revision,
     assert_node_ids_present,
@@ -875,6 +876,8 @@ def get_flow(flow_id: str, teacher_id: int) -> dict[str, object]:
             if published and published_config
             else {}
         )
+        from app.services.answer_sheet_authoring import validate_private_manuscripts
+        validate_private_manuscripts(draft_config, draft_answer_sheet_keys)
         if published_config is not None:
             apply_published_node_models(connection, flow_id, published_config)
         visible_config = published_config if published_config is not None else draft_config
@@ -902,6 +905,8 @@ def get_flow(flow_id: str, teacher_id: int) -> dict[str, object]:
         "config": public_config(visible_config),
         "draftConfig": public_config(draft_config),
         "answerSheetKeys": draft_answer_sheet_keys,
+        "answerSheetManuscripts": {n["id"]: n["answerSheetAuthoring"] for n in draft_config.get("nodes", []) if "answerSheetAuthoring" in n},
+        "answerSheetMigrations": {n["id"]: n["answerSheetMigration"] for n in draft_config.get("nodes", []) if "answerSheetMigration" in n},
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -945,6 +950,11 @@ def save_draft(
         try:
             set_answer_sheet_keys(config, supplied_keys)
         except AnswerSheetConfigError as exc:
+            raise FlowValidationError(str(exc)) from exc
+        from app.services.answer_sheet_authoring import retain_private_manuscripts
+        try:
+            retain_private_manuscripts(config, json.loads(flow["draft_config"]), supplied_keys)
+        except ValueError as exc:
             raise FlowValidationError(str(exc)) from exc
         _assert_valid_published_revision(connection, flow_id, config)
         try:
@@ -1447,6 +1457,11 @@ def publish_flow(
             raise DraftRevisionConflictError("草稿已变更，请重新确认修订影响")
         if baseline is not None and expected_draft_config_hash is None:
             raise DraftRevisionConflictError("草稿已变更，请重新确认修订影响")
+        from app.services.answer_sheet_authoring import retain_private_manuscripts
+        try:
+            retain_private_manuscripts(config, json.loads(flow["draft_config"]), current_keys)
+        except ValueError as exc:
+            raise FlowValidationError(str(exc)) from exc
         _assert_valid_published_revision(connection, flow_id, config)
         try:
             assert_published_answer_keys_unchanged(
@@ -1578,6 +1593,11 @@ def get_revision_impact(
             else json.loads(flow["draft_config"])
         )
         prepare_runtime_config(connection, flow_id, config)
+        from app.services.answer_sheet_authoring import retain_private_manuscripts
+        try:
+            retain_private_manuscripts(config, json.loads(flow["draft_config"]), supplied_answer_sheet_keys if supplied_answer_sheet_keys is not None else get_draft_answer_keys(connection, flow_id))
+        except ValueError as exc:
+            raise FlowValidationError(str(exc)) from exc
         _assert_valid_published_revision(connection, flow_id, config)
         validate_flow_config(config, require_publishable=True)
         current_keys = (

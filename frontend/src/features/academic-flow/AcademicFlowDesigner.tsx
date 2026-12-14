@@ -70,6 +70,7 @@ import {
   type AnswerSheetPublishIssue,
 } from "./answerSheetPublishPreflight";
 import { AnswerSheetEditor } from "./AnswerSheetEditor";
+import { getUpstreamAnswerSheetFormSources } from "./answerSheetConditions";
 import { AnnouncementEditor } from "./AnnouncementEditor";
 import { MarkdownEditor } from "./MarkdownEditor";
 import {
@@ -511,6 +512,7 @@ export function AcademicFlowDesigner({
     const answerSheetIssue = getAnswerSheetPublishIssue(
       candidate.nodes.map((node) => ({ ...node, deadlineAt: publishDeadlines.get(node.id) })),
       candidate.answerSheetKeys,
+      candidate.edges ?? [],
     );
     if (answerSheetIssue) {
       setPublishIssue(answerSheetIssue);
@@ -685,12 +687,13 @@ export function AcademicFlowDesigner({
     nodeId: string,
     answerSheet: NonNullable<AcademicFlowNode["answerSheet"]>,
     gradingKey: AcademicProcess["answerSheetKeys"][string],
+    authoring?: AcademicFlowNode["answerSheetAuthoring"],
   ) => {
     if (editorLocked || protectedNodeIds.includes(nodeId)) return;
     setWorkingProcess((current) => ({
       ...current,
       answerSheetKeys: { ...current.answerSheetKeys, [nodeId]: gradingKey },
-      nodes: current.nodes.map((node) => node.id === nodeId ? { ...node, answerSheet } : node),
+      nodes: current.nodes.map((node) => node.id === nodeId ? { ...node, answerSheet, answerSheetAuthoring: authoring ?? (node.answerSheetAuthoring ? { ...node.answerSheetAuthoring, stale: true } : undefined) } : node),
     }));
     setRevisionDirty(true);
   };
@@ -1019,10 +1022,16 @@ export function AcademicFlowDesigner({
             editingLocked={editorLocked}
             announcementEditingLocked={announcementEditingLocked}
             flowId={serverFlowId}
+            flowConfig={{ nodes: workingProcess.nodes, edges: workingProcess.edges }}
             nodeCoreLocked={!canEditRevisionNodeCore(inspectorNode.id, protectedNodeIds)}
             minimumDeadline={schedule.minimumDeadlines.get(inspectorNode.id) ?? null}
             node={inspectorNode}
             answerSheetKey={workingProcess.answerSheetKeys[inspectorNode.id]}
+            formConditionSources={getUpstreamAnswerSheetFormSources(
+              workingProcess.nodes,
+              workingProcess.edges,
+              inspectorNode.id,
+            )}
             onClose={() => { if (announcementUploads === 0) setInspectorNodeId(null); }}
             onDeleteTemplate={() => void deleteNodeTemplate(inspectorNode.id)}
             onUploadTemplate={(file) => void uploadNodeTemplate(inspectorNode.id, [file])}
@@ -2471,8 +2480,10 @@ function FlowNodeCanvas({
 }
 
 function NodeInspector({
+  flowConfig,
   minimumDeadline,
   answerSheetKey,
+  formConditionSources,
   editingLocked: parentEditingLocked,
   announcementEditingLocked,
   flowId,
@@ -2496,8 +2507,10 @@ function NodeInspector({
   publishedNode,
   publishedRevision,
 }: {
+  flowConfig: { nodes: AcademicFlowNode[]; edges: AcademicProcess["edges"] };
   minimumDeadline: string | null;
   answerSheetKey?: AcademicProcess["answerSheetKeys"][string];
+  formConditionSources: ReturnType<typeof getUpstreamAnswerSheetFormSources>;
   editingLocked: boolean;
   announcementEditingLocked: boolean;
   flowId: string;
@@ -2519,6 +2532,7 @@ function NodeInspector({
     nodeId: string,
     config: NonNullable<AcademicFlowNode["answerSheet"]>,
     gradingKey: AcademicProcess["answerSheetKeys"][string],
+    authoring?: AcademicFlowNode["answerSheetAuthoring"],
   ) => void;
   onAnswerKeyPolicySaved: (policy: AnswerKeyPolicy) => void;
   onAuditPolicySaved: (policy: NodeAuditPolicy) => void;
@@ -3099,21 +3113,23 @@ function NodeInspector({
 
         {node.kind === "answer_sheet" && node.answerSheet && answerSheetKey ? (
           <AnswerSheetEditor
+            flowId={flowId} nodeId={node.id} flowConfig={flowConfig} authoring={node.answerSheetAuthoring}
             answerDisabled={hasPublishedAnswerKeyPolicy
               ? editingLocked || !answerKeyPolicy || answerKeySaving
               : coreSettingsDisabled}
             config={node.answerSheet}
             deadlineAt={node.deadlineAt}
+            formConditionSources={formConditionSources}
             gradingKey={hasPublishedAnswerKeyPolicy
               ? answerKeyDraft ?? answerSheetKey
               : answerSheetKey}
-            onChange={(config, gradingKey) => {
+            onChange={(config, gradingKey, authoring) => {
               if (hasPublishedAnswerKeyPolicy) {
                 setAnswerKeyError("");
                 setAnswerKeyDraft(gradingKey);
                 return;
               }
-              onUpdateAnswerSheet(node.id, config, gradingKey);
+              onUpdateAnswerSheet(node.id, config, gradingKey, authoring);
             }}
             structureDisabled={coreSettingsDisabled}
           />

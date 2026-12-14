@@ -9,6 +9,7 @@ from app.services.image_compression import compress_image_to_jpeg
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 
+from app.api.routes.answer_sheet_authoring import router as answer_sheet_authoring_router
 from app.domain.workflow import FlowValidationError, validate_flow_config
 from app.domain.answer_sheet import AnswerSheetConfigError
 from app.domain.workflow_revision import (
@@ -108,6 +109,7 @@ from app.repositories.personal_filling import (
 )
 
 router = APIRouter(dependencies=[Depends(get_current_teacher)])
+router.include_router(answer_sheet_authoring_router)
 
 
 @router.get("/{flow_id}/versions/{version_id}/filling-rules")

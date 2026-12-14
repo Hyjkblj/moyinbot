@@ -16,6 +16,8 @@ import { ApiError, FLOW_PREVIEW_TOKEN_KEY, workflowApi } from "./api";
 import { formatFormAnswer, normalizeFormFields, validateFormAnswers } from "./formFields";
 import { useWorkAssistant } from "./WorkAssistantContext";
 import { answerSheetMaxScore, validateAnswerSheetSubmission } from "./answerSheet";
+import { projectAnswerSheetAnswers } from "./answerSheetAnswerProjection";
+import { getVisibleAnswerSheetQuestions } from "./answerSheetConditions";
 import { AnswerSheetGradeResult, countUnansweredQuestions, RuntimeAnswerSheet } from "./RuntimeAnswerSheet";
 import { ReadonlyFormFields, RuntimeFormFields } from "./RuntimeFormFields";
 import {
@@ -530,6 +532,7 @@ export function StudentRuntimePage({
           instanceId={instance.id}
           flowName={instance.name}
           flowVersionId={instance.flowVersionId}
+          formConditionValues={getRuntimeFormConditionValues(instance)}
           preview={preview}
           node={activeNode}
           onBeginFormAmendment={() => beginFormAmendment(activeRuntime)}
@@ -592,6 +595,7 @@ function RuntimeNodeDialog({
   instanceId,
   flowName,
   flowVersionId,
+  formConditionValues,
   preview,
   node,
   onPreviewReview,
@@ -618,6 +622,7 @@ function RuntimeNodeDialog({
   instanceId: string;
   flowName: string;
   flowVersionId: string;
+  formConditionValues: Record<string, Record<string, unknown>>;
   preview: boolean;
   node: AcademicFlowNode;
   onPreviewReview?: () => void;
@@ -781,8 +786,25 @@ function RuntimeNodeDialog({
     });
   }, [assistantHost, register, contextKey, visitKey, instanceId, flowVersionId, flowName, runtime.id,
     runtime.attemptNo, runtime.status, runtime.effectiveDeadline, runtime.audit?.reason, node.id, node.title, referenceEnabled, textIdsKey, emptyIdsKey, preview]);
-  const answerSheetTotalScore = node.kind === "answer_sheet" && node.answerSheet
-    ? answerSheetMaxScore(node.answerSheet)
+  useEffect(() => {
+    if (!effectivelyWritable || !node.answerSheet?.displayRules) return;
+    const previous = readRecord(draft.answers);
+    const next = projectAnswerSheetAnswers(node.answerSheet, previous, formConditionValues);
+    if (JSON.stringify(previous) !== JSON.stringify(next)) onUpdate("answers", next);
+  }, [effectivelyWritable, node.answerSheet, draft.answers, formConditionValues, onUpdate]);
+  const visibleAnswerSheetQuestions = node.kind === "answer_sheet" && node.answerSheet
+    ? readonly && runtime.answerSheetVisibleIds ? node.answerSheet.questions.filter(q => runtime.answerSheetVisibleIds!.includes(q.id))
+      : getVisibleAnswerSheetQuestions(
+        node.answerSheet,
+        readRecord(draft.answers),
+        formConditionValues,
+      )
+    : [];
+  const visibleAnswerSheetConfig = node.answerSheet
+    ? { ...node.answerSheet, questions: visibleAnswerSheetQuestions }
+    : null;
+  const answerSheetTotalScore = node.kind === "answer_sheet" && visibleAnswerSheetConfig
+    ? answerSheetMaxScore(visibleAnswerSheetConfig)
     : 0;
   const draftFile = getDraftFile(draft.file);
   const submittedFile = getDraftFile(runtime.submission.file);
@@ -871,11 +893,11 @@ function RuntimeNodeDialog({
       })
     : null;
   const unansweredCount = node.kind === "answer_sheet"
-    ? countUnansweredQuestions(node.answerSheet?.questions ?? [], draft)
+    ? countUnansweredQuestions(visibleAnswerSheetQuestions, draft)
     : 0;
-  const answerSheetQuestionCount = node.answerSheet?.questions.length ?? 0;
+  const answerSheetQuestionCount = visibleAnswerSheetQuestions.length;
   const answeredCount = node.kind === "answer_sheet"
-    ? answerSheetQuestionCount - countUnansweredQuestions(node.answerSheet?.questions ?? [], displayedPayload)
+    ? answerSheetQuestionCount - countUnansweredQuestions(visibleAnswerSheetQuestions, displayedPayload)
     : 0;
   const submitDisabled = busy || applyingMemoryFill || applicationUncertain
     || (node.kind === "branch" && !node.branches?.some((option) => option.id === draft.branchId))
@@ -884,7 +906,7 @@ function RuntimeNodeDialog({
   const clientFieldErrors = node.kind === "form"
     ? validateFormAnswers(node.infoFields, draft)
     : node.kind === "answer_sheet" && node.answerSheet
-      ? validateAnswerSheetSubmission(node.answerSheet, draft, true)
+      ? validateAnswerSheetSubmission(node.answerSheet, draft, true, formConditionValues)
       : {};
   const configuredFieldIds = new Set(node.memoryFill?.fields
     ?.filter((field) => !field.sourceForm)
@@ -1384,7 +1406,7 @@ function RuntimeNodeDialog({
           <>
             <div className="runtime-branch-result">
               <span className="runtime-branch-approved"><span aria-hidden="true">✓</span> 已通过</span>
-              <ReadonlySubmission instanceId={instanceId} node={node} payload={displayedPayload} submittedAt={runtime.submittedAt} />
+              <ReadonlySubmission instanceId={instanceId} node={node} formValues={formConditionValues} visibleIds={runtime.answerSheetVisibleIds} payload={displayedPayload} submittedAt={runtime.submittedAt} />
               <div className="runtime-branch-submitted"><span>提交时间</span><span>{formatDateTime(runtime.submittedAt)}</span></div>
               <p className="runtime-branch-locked">
                 <svg aria-hidden="true" fill="none" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>
@@ -1401,7 +1423,8 @@ function RuntimeNodeDialog({
                 <span>提交时间：{formatDateTime(runtime.submittedAt)}</span>
               </section>
             )}
-            <ReadonlySubmission instanceId={instanceId} node={node} onDownloadFile={onDownloadFile} payload={displayedPayload} submittedAt={runtime.submittedAt} lockedSummary={node.kind === "confirmation"} />
+            {runtime.gradeUnavailableReason ? <p role="alert">{runtime.gradeUnavailableReason}</p> : null}
+            <ReadonlySubmission instanceId={instanceId} node={node} formValues={formConditionValues} visibleIds={runtime.answerSheetVisibleIds} onDownloadFile={onDownloadFile} payload={displayedPayload} submittedAt={runtime.submittedAt} lockedSummary={node.kind === "confirmation"} />
             {canAmendApprovedForm ? (
               <div className="runtime-node-actions runtime-node-actions-readonly">
                 <button
@@ -1449,6 +1472,7 @@ function RuntimeNodeDialog({
           {node.kind === "answer_sheet" ? (
             <RuntimeAnswerSheet
               errors={visibleFieldErrors}
+              formValues={formConditionValues}
               instanceId={instanceId}
               node={node}
               onChange={(answers, fieldId) => onUpdate("answers", answers, fieldId)}
@@ -1756,6 +1780,31 @@ function RuntimeNodeDialog({
   );
 }
 
+function getRuntimeFormConditionValues(
+  instance: RuntimeFlowInstance,
+): Record<string, Record<string, unknown>> {
+  const formsById = new Map(instance.config.nodes
+    .filter((node) => node.kind === "form")
+    .map((node) => [node.id, node]));
+  return Object.fromEntries(instance.nodeInstances.flatMap((runtime) => {
+    const config = formsById.get(runtime.nodeKey);
+    if (!config || runtime.status !== "approved") return [];
+    const submission = readRecord(runtime.submission);
+    const values = Object.fromEntries(
+      normalizeFormFields(config.infoFields)
+        .filter((field) => field.answerKey in submission)
+        .map((field) => [field.id, submission[field.answerKey]]),
+    );
+    return [[config.id, values]];
+  }));
+}
+
+function readRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
 function normalizeMemoryFillPreview(response: MemoryFillPreviewResponse): {
   status: MemoryFillPreviewResponse["status"];
   preview: MemoryFillPreviewPayload | null;
@@ -1866,6 +1915,7 @@ function ReviewingSubmission({
       <ReadonlySubmission
         instanceId={instanceId}
         node={node}
+        visibleIds={runtime.answerSheetVisibleIds}
         onDownloadFile={onDownloadFile}
         payload={runtime.submission}
         submittedAt={runtime.submittedAt}
@@ -1939,6 +1989,8 @@ function SubmissionDownloadButton({ filename, onDownload }: { filename: string; 
 }
 
 function ReadonlySubmission({
+  visibleIds,
+  formValues = {},
   instanceId,
   node,
   onDownloadFile,
@@ -1946,6 +1998,8 @@ function ReadonlySubmission({
   submittedAt,
   lockedSummary = false,
 }: {
+  visibleIds?: string[];
+  formValues?: Record<string, Record<string, unknown>>;
   instanceId: string;
   node: AcademicFlowNode;
   onDownloadFile?: (fileId: string) => void;
@@ -1954,13 +2008,16 @@ function ReadonlySubmission({
   lockedSummary?: boolean;
 }) {
   if (node.kind === "answer_sheet") {
+    if (node.answerSheet?.displayRules && !visibleIds) return <p role="alert">显示快照缺失或失效，需要重新提交，请联系教师开放作答。</p>;
     return (
       <RuntimeAnswerSheet
         errors={{}}
+        formValues={formValues}
         instanceId={instanceId}
         node={node}
         payload={payload}
         readonly
+        visibleIds={visibleIds}
       />
     );
   }

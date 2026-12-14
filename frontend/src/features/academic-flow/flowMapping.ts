@@ -9,7 +9,9 @@ export function mapServerFlow(flow: ServerFlow): AcademicProcess {
     description: flow.description,
     draftConfig: {
       edges: flow.draftConfig.edges ?? [],
-      nodes: flow.draftConfig.nodes ?? [],
+      nodes: (flow.draftConfig.nodes ?? []).map(node => ({
+        ...node, answerSheetAuthoring: flow.answerSheetManuscripts?.[node.id],
+      })),
     },
     edges: flow.config.edges ?? [],
     hasUnpublishedChanges: flow.hasUnpublishedChanges,

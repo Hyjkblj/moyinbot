@@ -1,10 +1,13 @@
 import { useEffect, useState, type DragEvent, type KeyboardEvent } from "react";
 
 import type {
+  AcademicFlowConfig,
+  AnswerSheetAuthoring,
   AnswerSheetConfig,
   AnswerSheetLegacyFillBlankQuestion,
   AnswerSheetPrivateAnswer,
   AnswerSheetPrivateKey,
+  AnswerSheetQuestionCondition,
   AnswerSheetQuestion,
   AnswerSheetQuestionType,
 } from "../../types";
@@ -22,8 +25,13 @@ import {
   getAnswerSheetQuestionMeta,
   moveAnswerSheetQuestion,
 } from "./answerSheetEditorState";
+import { AnswerSheetWorkbench } from "./AnswerSheetWorkbench";
 import { MarkdownBlurEditor } from "./MarkdownBlurEditor";
 import { reorderItem } from "./reorder";
+import {
+  isAnswerSheetQuestionCondition,
+  type AnswerSheetFormConditionSource,
+} from "./answerSheetConditions";
 
 type AnswerSheetMenuTarget =
   | { kind: "option"; optionId: string; questionId: string }
@@ -55,25 +63,33 @@ export function AnswerSheetEditor({
   answerDisabled,
   config,
   deadlineAt,
+  formConditionSources,
   gradingKey,
   onChange,
   structureDisabled,
+  flowId, nodeId, flowConfig, authoring,
 }: {
+  flowId: string;
+  nodeId: string;
+  flowConfig: AcademicFlowConfig;
+  authoring?: AnswerSheetAuthoring;
   answerDisabled: boolean;
   config: AnswerSheetConfig;
   deadlineAt?: string | null;
+  formConditionSources: AnswerSheetFormConditionSource[];
   gradingKey: AnswerSheetPrivateKey;
-  onChange: (config: AnswerSheetConfig, gradingKey: AnswerSheetPrivateKey) => void;
+  onChange: (config: AnswerSheetConfig, gradingKey: AnswerSheetPrivateKey, authoring?: AnswerSheetAuthoring) => void;
   structureDisabled: boolean;
 }) {
-  const authoring = structureDisabled
+  const normalizedAuthoring = structureDisabled || config.questions.some(question => question.condition)
     ? { config, key: gradingKey }
     : upgradeAnswerSheetAuthoring(config, gradingKey);
-  const activeConfig = authoring.config;
-  const activeKey = authoring.key;
+  const activeConfig = normalizedAuthoring.config;
+  const activeKey = normalizedAuthoring.key;
   const errors = validateAnswerSheetAuthoring(activeConfig, activeKey);
   const maximum = answerSheetMaxScore(activeConfig);
   const questionIdKey = activeConfig.questions.map((question) => question.id).join("|");
+  const [mode, setMode] = useState<"text" | "structured">("structured");
   const [dragOverQuestionId, setDragOverQuestionId] = useState<string | null>(null);
   const [dragQuestionId, setDragQuestionId] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<AnswerSheetMenuTarget | null>(null);
@@ -219,6 +235,14 @@ export function AnswerSheetEditor({
 
   return (
     <section className="answer-sheet-editor">
+      <nav className="answer-sheet-mode" aria-label="答题卡编辑模式">
+        <button type="button" aria-pressed={mode === "structured"} onClick={() => setMode("structured")}>结构化模式</button>
+        <button type="button" aria-pressed={mode === "text"} onClick={() => setMode("text")}>题稿模式</button>
+      </nav>
+      <AnswerSheetWorkbench mode={mode} flowId={flowId} nodeId={nodeId} flowConfig={flowConfig}
+        config={activeConfig} gradingKey={activeKey} authoring={authoring} formSources={formConditionSources}
+        disabled={structureDisabled || answerDisabled} onApply={onChange} />
+      {mode === "structured" ? <>
       <header className="answer-sheet-editor-heading">
         <div className="answer-sheet-heading-summary">
           <strong>答题卡</strong>
@@ -328,6 +352,7 @@ export function AnswerSheetEditor({
                     <small>
                       {questionTypeLabels[question.type]} · {activeConfig.gradingPolicy.scoringMode === "equal_100" ? `${Number((100 / activeConfig.questions.length).toFixed(2))} 分（均分）` : getAnswerSheetQuestionMeta(question)}
                     </small>
+                    {question.condition || activeConfig.displayRules?.visibleWhen[question.id] ? <span className="answer-sheet-condition-badge">有显示条件</span> : null}
                     {questionErrors.length ? <span className="answer-sheet-error-badge">需修正</span> : null}
                     <span aria-hidden="true" className="answer-sheet-chevron">
                       <svg viewBox="0 0 16 16"><path d="m6 3.5 4 4.5-4 4.5" /></svg>
@@ -350,12 +375,15 @@ export function AnswerSheetEditor({
       </div>
       {errors._questions?.map((message) => <p className="answer-sheet-editor-error" key={message}>{message}</p>)}
       {activeConfig.questions.length === 0 ? <p className="muted-line">该答题卡暂无题目。</p> : null}
+      </> : null}
       {questionDraft ? (
         <AnswerSheetQuestionDialog
           key={questionDraft.question.id}
           answer={questionDraft.answer}
           answerDisabled={answerDisabled}
+          showLegacyConditions={!activeConfig.displayRules}
           errors={draftErrors}
+          formConditionSources={formConditionSources}
           index={questionDraft.isNew
             ? activeConfig.questions.length
             : Math.max(0, activeConfig.questions.findIndex((question) => question.id === questionDraft.question.id))}
@@ -366,6 +394,9 @@ export function AnswerSheetEditor({
           onQuestionChange={(question) => setQuestionDraft((current) => current ? { ...current, question } : current)}
           openMenu={openMenu}
           question={questionDraft.question}
+          previousQuestions={activeConfig.questions.slice(0, questionDraft.isNew
+            ? activeConfig.questions.length
+            : Math.max(0, activeConfig.questions.findIndex((question) => question.id === questionDraft.question.id)))}
           structureDisabled={structureDisabled}
         />
       ) : null}
@@ -374,9 +405,11 @@ export function AnswerSheetEditor({
 }
 
 function AnswerSheetQuestionDialog({
+  showLegacyConditions,
   answer,
   answerDisabled,
   errors,
+  formConditionSources,
   index,
   onAnswerChange,
   onCancel,
@@ -385,11 +418,14 @@ function AnswerSheetQuestionDialog({
   onQuestionChange,
   openMenu,
   question,
+  previousQuestions,
   structureDisabled,
 }: {
+  showLegacyConditions: boolean;
   answer: AnswerSheetPrivateAnswer;
   answerDisabled: boolean;
   errors: string[];
+  formConditionSources: AnswerSheetFormConditionSource[];
   index: number;
   onAnswerChange: (answer: AnswerSheetPrivateAnswer) => void;
   onCancel: () => void;
@@ -398,6 +434,7 @@ function AnswerSheetQuestionDialog({
   onQuestionChange: (question: AnswerSheetQuestion) => void;
   openMenu: AnswerSheetMenuTarget | null;
   question: AnswerSheetQuestion;
+  previousQuestions: AnswerSheetQuestion[];
   structureDisabled: boolean;
 }) {
   const singleMarkdownFill = isSingleMarkdownFillBlankQuestion(question);
@@ -475,6 +512,19 @@ function AnswerSheetQuestionDialog({
               structureDisabled={structureDisabled}
             />
           )}
+          {showLegacyConditions ? <AnswerSheetConditionEditor
+            condition={isAnswerSheetQuestionCondition(question.condition) ? question.condition : undefined}
+            disabled
+            formSources={formConditionSources}
+            hasLegacyCondition={Boolean(question.condition && !isAnswerSheetQuestionCondition(question.condition))}
+            onChange={(condition) => {
+              const next = { ...question };
+              if (condition) next.condition = condition;
+              else delete next.condition;
+              onQuestionChange(next);
+            }}
+            previousQuestions={previousQuestions}
+          /> : null}
           {errors.map((message) => (
             <p className="answer-sheet-editor-error" key={message}>{message}</p>
           ))}
@@ -488,6 +538,149 @@ function AnswerSheetQuestionDialog({
       </section>
     </div>
   );
+}
+
+type ConditionSourceOption = {
+  fieldType?: AnswerSheetFormConditionSource["fieldType"];
+  key: string;
+  kind: "form_field" | "question";
+  label: string;
+  options: Array<{ id: string; label: string }>;
+  questionType?: AnswerSheetQuestionType;
+  source: AnswerSheetQuestionCondition["source"];
+  fieldId?: string;
+  nodeId?: string;
+  questionId?: string;
+};
+
+function AnswerSheetConditionEditor({
+  condition,
+  disabled,
+  formSources,
+  hasLegacyCondition,
+  onChange,
+  previousQuestions,
+}: {
+  condition?: AnswerSheetQuestionCondition;
+  disabled: boolean;
+  formSources: AnswerSheetFormConditionSource[];
+  hasLegacyCondition: boolean;
+  onChange: (condition?: AnswerSheetQuestionCondition) => void;
+  previousQuestions: AnswerSheetQuestion[];
+}) {
+  const sources: ConditionSourceOption[] = [
+    ...previousQuestions.flatMap((question, index) => question.type === "fill_blank" ? [] : [{
+      key: `question:${question.id}`,
+      kind: "question" as const,
+      label: `本答题卡 · 第 ${index + 1} 题`,
+      options: question.options.map((option) => ({ id: option.id, label: option.content || "未命名选项" })),
+      questionType: question.type,
+      source: "question" as const,
+      questionId: question.id,
+    }]),
+    ...formSources.map((field) => ({
+      key: `form_field:${field.nodeId}:${field.fieldId}`,
+      kind: "form_field" as const,
+      label: `${field.nodeTitle} · ${field.fieldLabel}`,
+      options: field.options.map((option) => ({ id: option.id, label: option.label })),
+      source: "form_field" as const,
+      fieldId: field.fieldId,
+      fieldType: field.fieldType,
+      nodeId: field.nodeId,
+    })),
+  ];
+  const selectedSource = condition ? sources.find((source) => (
+    source.source === condition.source
+    && (source.source === "question"
+      ? source.questionId === condition.questionId
+      : source.nodeId === condition.nodeId && source.fieldId === condition.fieldId)
+  )) : undefined;
+  const sourceKey = selectedSource?.key ?? "";
+  const selectSource = (key: string) => {
+    const source = sources.find((item) => item.key === key);
+    if (!source) return onChange(undefined);
+    const value = source.options[0]?.id ?? "";
+    onChange(source.source === "question"
+      ? { source: "question", questionId: source.questionId!, operator: source.questionType === "multiple_choice" ? "contains" : "equals", value }
+      : { source: "form_field", nodeId: source.nodeId!, fieldId: source.fieldId!, operator: source.fieldType === "checkbox" ? "contains" : "equals", value });
+  };
+  const operators = selectedSource?.questionType === "multiple_choice"
+    || selectedSource?.fieldType === "checkbox"
+    ? ["contains", "not_contains"] as const
+    : selectedSource?.fieldType === "text" || selectedSource?.fieldType === "textarea"
+      ? ["equals", "not_equals", "contains", "not_contains"] as const
+      : ["equals", "not_equals"] as const;
+  const update = (next: Partial<AnswerSheetQuestionCondition>) => {
+    if (condition) onChange({ ...condition, ...next });
+  };
+
+  return (
+    <section className="answer-sheet-condition-editor" aria-label="题目显示条件">
+      {hasLegacyCondition ? <p className="answer-sheet-condition-empty">此题保留旧版表达式，请在题稿模式重写并确认，或查看存量题卡迁移报告。</p> : null}
+      <label className="answer-sheet-condition-toggle">
+        <input
+          checked={Boolean(condition)}
+          disabled={disabled || sources.length === 0}
+          onChange={(event) => event.target.checked
+            ? selectSource(sources[0].key)
+            : onChange(undefined)}
+          type="checkbox"
+        />
+        <span>旧版显示条件（只读）</span>
+      </label>
+      {!sources.length ? <p className="answer-sheet-condition-empty">当前缺少有效条件来源，请查看迁移报告并重新编写题稿。</p> : null}
+      {condition ? (
+        sources.length ? (
+          <div className="answer-sheet-condition-fields">
+            <p>来源支持本答题卡前面的选择题，或流程上游的信息表字段。选择来源、判断方式和比较内容后，只有满足条件时学生才会看到这道题。</p>
+            <label>
+              <span>条件来源</span>
+              <select disabled={disabled} value={sourceKey} onChange={(event) => selectSource(event.target.value)}>
+                {!selectedSource ? <option value="">选择有效条件来源</option> : null}
+                {sources.map((source) => <option key={source.key} value={source.key}>{source.label}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>判断方式</span>
+              <select
+                disabled={disabled || !selectedSource}
+                value={condition.operator}
+                onChange={(event) => update({ operator: event.target.value as AnswerSheetQuestionCondition["operator"] })}
+              >
+                {operators.map((operator) => <option key={operator} value={operator}>{conditionOperatorLabel(operator)}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>比较内容</span>
+              {selectedSource?.options.length ? (
+                <select
+                  disabled={disabled || !selectedSource}
+                  value={condition.value}
+                  onChange={(event) => update({ value: event.target.value })}
+                >
+                  {selectedSource.options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+                </select>
+              ) : (
+                <input
+                  disabled={disabled}
+                  value={condition.value}
+                  onChange={(event) => update({ value: event.target.value })}
+                  placeholder="输入要匹配的内容"
+                />
+              )}
+            </label>
+          </div>
+        ) : null
+      ) : null}
+    </section>
+  );
+}
+
+function conditionOperatorLabel(operator: AnswerSheetQuestionCondition["operator"]): string {
+  if (operator === "equals") return "等于";
+  if (operator === "not_equals") return "不等于";
+  if (operator === "contains") return "包含";
+  return "不包含";
 }
 
 function SingleMarkdownFillBlankEditor({

@@ -8,27 +8,36 @@ import type {
   AnswerSheetQuestion,
 } from "../../types";
 import { isSingleMarkdownFillBlankQuestion } from "./answerSheet";
+import { getVisibleAnswerSheetQuestions } from "./answerSheetConditions";
+import { projectAnswerSheetAnswers } from "./answerSheetAnswerProjection";
 import { AnswerSheetMarkdown } from "./AnswerSheetMarkdown";
 import { MarkdownBlurEditor } from "./MarkdownBlurEditor";
 
 export function RuntimeAnswerSheet({
   errors,
+  formValues,
   instanceId,
   node,
   onChange,
   payload,
   readonly,
+  visibleIds,
 }: {
   errors: Record<string, string>;
+  formValues?: Record<string, Record<string, unknown>>;
   instanceId: string;
   node: AcademicFlowNode;
   onChange?: (answers: Record<string, unknown>, fieldId?: string) => void;
   payload: Record<string, unknown>;
   readonly: boolean;
+  visibleIds?: string[];
 }) {
   const config = node.answerSheet;
-  const questions = config?.questions ?? [];
   const answers = asRecord(payload.answers);
+  const questions = config
+    ? readonly && visibleIds ? config.questions.filter(q => visibleIds.includes(q.id))
+      : getVisibleAnswerSheetQuestions(config, answers, formValues)
+    : [];
   const questionCount = questions.length;
   const [activeStep, setActiveStep] = useState(0);
   const activeContentRef = useRef<HTMLElement>(null);
@@ -55,7 +64,7 @@ export function RuntimeAnswerSheet({
   if (!config) return null;
 
   const update = (questionId: string, answer: Record<string, unknown>, fieldId?: string) => {
-    onChange?.({ ...answers, [questionId]: answer }, fieldId ?? questionId);
+    onChange?.(projectAnswerSheetAnswers(config, { ...answers, [questionId]: answer }, formValues), fieldId ?? questionId);
   };
   const moveToStep = (step: number, focusContent: boolean) => {
     setActiveStep(Math.max(0, Math.min(step, questionCount - 1)));
@@ -88,7 +97,7 @@ export function RuntimeAnswerSheet({
           <section className="runtime-answer-question" key={activeQuestion.id} ref={activeContentRef} tabIndex={-1}>
             <header>
               <strong>第 {activeStep + 1} 题</strong>
-              <span>{questionLabel(activeQuestion)} · {questionPoints(activeQuestion, node)} 分</span>
+                  <span>{questionLabel(activeQuestion)} · {questionPoints(activeQuestion, node, questions.length)} 分</span>
               <em>必答</em>
             </header>
             {activeQuestion.type === "fill_blank" ? (
@@ -167,6 +176,7 @@ export function AnswerSheetGradeResult({
   node: AcademicFlowNode;
 }) {
   const results = new Map(grade.questionResults?.map((result) => [result.questionId, result]) ?? []);
+  const visibleQuestions = node.answerSheet?.questions.filter((question) => results.has(question.id)) ?? [];
   return (
     <section className="answer-sheet-grade is-passed">
       <header>
@@ -181,11 +191,11 @@ export function AnswerSheetGradeResult({
       </header>
       {grade.questionResults?.length ? (
         <ol className="answer-sheet-grade-breakdown">
-          {node.answerSheet?.questions.map((question, index) => {
+          {visibleQuestions.map((question, index) => {
             const result = results.get(question.id);
             return <li className={result?.correct ? "is-correct" : "is-wrong"} key={question.id}>
               <span>第 {index + 1} 题</span>
-              <strong>{result?.awardedPoints ?? 0} / {result?.maxPoints ?? questionPoints(question, node)} 分</strong>
+              <strong>{result?.awardedPoints ?? 0} / {result?.maxPoints ?? questionPoints(question, node, visibleQuestions.length)} 分</strong>
             </li>;
           })}
         </ol>
@@ -193,7 +203,7 @@ export function AnswerSheetGradeResult({
       {grade.standardAnswers ? (
         <div className="answer-sheet-standard-answers">
           <strong>标准答案</strong>
-          <ol>{node.answerSheet?.questions.map((question, index) => {
+          <ol>{visibleQuestions.map((question, index) => {
             const standardAnswers = formatStandardAnswers(question, grade.standardAnswers?.[question.id]);
             return (
               <li key={question.id}>
@@ -227,12 +237,14 @@ function SingleMarkdownFillQuestion({
   onChange,
   question,
   readonly,
+  visibleIds,
 }: {
   answer: Record<string, unknown>;
   instanceId: string;
   onChange: (answerMarkdown: string) => void;
   question: Extract<AnswerSheetQuestion, { format: "single_markdown_exact" }>;
   readonly: boolean;
+  visibleIds?: string[];
 }) {
   return (
     <>
@@ -256,6 +268,7 @@ function FillQuestion({
   onChange,
   question,
   readonly,
+  visibleIds,
 }: {
   answer: Record<string, unknown>;
   errors: Record<string, string>;
@@ -263,6 +276,7 @@ function FillQuestion({
   onChange: (values: Record<string, string>, fieldId: string) => void;
   question: AnswerSheetLegacyFillBlankQuestion;
   readonly: boolean;
+  visibleIds?: string[];
 }) {
   const values = asRecord(answer.blankValues);
   const parts = question.content.split(/(\[\[blank:[A-Za-z0-9_-]+\]\])/g);
@@ -288,9 +302,10 @@ function FillQuestion({
   );
 }
 
-function questionPoints(question: AnswerSheetQuestion, node: AcademicFlowNode): number {
+function questionPoints(question: AnswerSheetQuestion, node: AcademicFlowNode, questionCount?: number): number {
   if (node.answerSheet?.gradingPolicy.scoringMode === "equal_100") {
-    return Number((100 / node.answerSheet.questions.length).toFixed(2));
+    const count = questionCount ?? node.answerSheet.questions.length;
+    return count > 0 ? Number((100 / count).toFixed(2)) : 0;
   }
   return question.type === "fill_blank"
     ? isSingleMarkdownFillBlankQuestion(question)

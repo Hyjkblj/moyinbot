@@ -5,6 +5,7 @@ from app.domain.file_review_steps import structured_steps
 
 META_KEY = '_configMeta'
 ANSWER_KEY = 'answerSheetKey'
+AUTHORING_KEY = 'answerSheetAuthoring'
 BASE_FIELDS = ('title', 'requirement', 'contentTemplates')
 TIMED_FIELDS = (*BASE_FIELDS, 'startAt', 'deadlineAt')
 FIELDS = {
@@ -59,4 +60,6 @@ def public_config(config):
     for node in result.get('nodes', []):
         node.pop(META_KEY, None)
         node.pop(ANSWER_KEY, None)
+        node.pop(AUTHORING_KEY, None)
+        node.pop('answerSheetMigration', None)
     return result

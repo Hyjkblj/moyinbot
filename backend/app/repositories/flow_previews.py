@@ -163,6 +163,9 @@ def create_preview(flow_id: str, teacher_id: int) -> tuple[dict[str, object], st
         validate_content_assets(connection, flow_id, config)
         validate_announcement_files(connection, flow_id, config)
         set_answer_sheet_keys(config, get_draft_answer_keys(connection, flow_id), require_publishable=True)
+        for node in config["nodes"]:
+            node.pop("answerSheetAuthoring", None)
+            node.pop("answerSheetMigration", None)
         snapshot = canonical_json(config)
         config_hash = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
         preview_student = _preview_student(connection, teacher_id, now)

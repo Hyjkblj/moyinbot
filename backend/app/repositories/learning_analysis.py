@@ -8,7 +8,11 @@ from datetime import datetime, timedelta
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, subject_key
 from app.domain.sequence_contract import digest, now, timestamp
-from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade, student_grade_view
+from app.repositories.answer_sheet_grades import (
+    answer_sheet_condition_form_values,
+    calculate_answer_sheet_grade,
+    student_grade_view,
+)
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
@@ -99,7 +103,13 @@ def collect_learning_analysis(account_id, expected_subject=None):
             try:
                 key = get_version_answer_key(conn, current["flow_version_id"], str(current["node_key"]))
                 feedback = node["answerSheet"]["gradingPolicy"]["feedback"]
-                grade = calculate_answer_sheet_grade(node, key["gradingKey"], json.loads(current["payload_snapshot"]))
+                form_values = answer_sheet_condition_form_values(
+                    conn, str(current["instance_id"]), configs[current["flow_version_id"]]
+                )
+                grade = calculate_answer_sheet_grade(
+                    node, key["gradingKey"], json.loads(current["payload_snapshot"]), form_values,
+                    connection=conn, submission_id=current["submission_id"],
+                )
                 view = student_grade_view(grade, feedback)
                 if view is None or not view["maxScore"]:
                     excluded += 1
@@ -109,7 +119,10 @@ def collect_learning_analysis(account_id, expected_subject=None):
                 points = []
                 for attempt, _ in attempts:
                     try:
-                        attempt_grade = calculate_answer_sheet_grade(node, key["gradingKey"], json.loads(attempt["payload_snapshot"]))
+                        attempt_grade = calculate_answer_sheet_grade(
+                            node, key["gradingKey"], json.loads(attempt["payload_snapshot"]), form_values,
+                            connection=conn, submission_id=attempt["submission_id"],
+                        )
                         attempt_view = student_grade_view(attempt_grade, feedback)
                         if attempt_view is None or not attempt_view["maxScore"]:
                             excluded += 1
@@ -166,7 +179,10 @@ def collect_learning_analysis(account_id, expected_subject=None):
                     categories[(category, rubric)]["taskCount"] += 1
                 if len(attempts) > 1:
                     first = attempts[0][0]
-                    initial = calculate_answer_sheet_grade(node, key["gradingKey"], json.loads(first["payload_snapshot"]))
+                    initial = calculate_answer_sheet_grade(
+                        node, key["gradingKey"], json.loads(first["payload_snapshot"]), form_values,
+                        connection=conn, submission_id=first["submission_id"],
+                    )
                     if initial is not None and initial["maxScore"] == grade["maxScore"]:
                         compared += 1
                         improved += grade["score"] > initial["score"]

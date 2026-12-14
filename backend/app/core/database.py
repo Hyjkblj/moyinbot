@@ -639,6 +639,22 @@ def _apply_flow_authoring_metadata_compaction(connection: sqlite3.Connection) ->
     connection.commit()
 
 
+def _apply_answer_sheet_context_migration(connection: sqlite3.Connection) -> None:
+    connection.execute("SAVEPOINT answer_sheet_context")
+    try:
+        for table in ("node_drafts", "node_submissions"):
+            columns = {r["name"] for r in connection.execute(f"PRAGMA table_info({table})")}
+            if "answer_sheet_context_json" not in columns:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN answer_sheet_context_json TEXT NOT NULL DEFAULT '{{}}'"
+                )
+    except Exception:
+        connection.execute("ROLLBACK TO answer_sheet_context")
+        connection.execute("RELEASE answer_sheet_context")
+        raise
+    connection.execute("RELEASE answer_sheet_context")
+
+
 def initialize_database() -> None:
     with get_connection() as connection:
         _apply_node_submissions_rename(connection)
@@ -650,6 +666,7 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        _apply_answer_sheet_context_migration(connection)
         _apply_memory_fill_migration(connection)
         _apply_flow_authoring_migration(connection)
         _apply_flow_authoring_metadata_compaction(connection)

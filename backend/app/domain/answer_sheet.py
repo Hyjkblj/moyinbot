@@ -13,10 +13,14 @@ ANSWER_SHEET_GRADERS = {
 QUESTION_TYPES = {"single_choice", "multiple_choice", "fill_blank"}
 FEEDBACK_POLICIES = {"score_only", "question_result", "full_after_deadline"}
 _ANSWER_SHEET_KEYS = {"schemaVersion", "questions", "gradingPolicy"}
+_OPTIONAL_SHEET_KEYS = {"displayRules", "displaySources"}
 _GRADING_POLICY_KEYS = {"maxAttempts", "feedback"}
 _OPTIONAL_GRADING_POLICY_KEYS = {"passingScore", "scoringMode"}
 _COMMON_QUESTION_KEYS = {"id", "type", "content", "required"}
-_CONDITION_KEYS = {"expression", "variables", "source", "optimizedAt", "confirmed"}
+_CONDITION_KEYS = {
+    "expression", "variables", "source", "optimizedAt", "confirmed",
+    "questionId", "nodeId", "fieldId", "operator", "value",
+}
 _OPTION_KEYS = {"id", "content"}
 _BLANK_KEYS = {"id", "points"}
 _PRIVATE_KEY_KEYS = {"schemaVersion", "graderVersion", "answers"}
@@ -36,6 +40,14 @@ class AnswerSheetSubmissionError(ValueError):
         self.field_errors = field_errors
 
 
+def _is_typed_question_condition(condition: object) -> bool:
+    return (
+        isinstance(condition, dict)
+        and "expression" not in condition
+        and condition.get("source") in {"question", "form_field"}
+    )
+
+
 def validate_public_answer_sheet(
     node: dict[str, Any], *, require_publishable: bool, check_feedback_deadline: bool = True
 ) -> None:
@@ -43,7 +55,8 @@ def validate_public_answer_sheet(
         return
     title = str(node.get("title") or "未命名答题卡")
     config = node.get("answerSheet")
-    if not isinstance(config, dict) or set(config) != _ANSWER_SHEET_KEYS:
+    if (not isinstance(config, dict) or not _ANSWER_SHEET_KEYS <= set(config)
+            or set(config) - (_ANSWER_SHEET_KEYS | _OPTIONAL_SHEET_KEYS)):
         raise AnswerSheetConfigError(f"答题卡“{title}”配置格式无效")
     schema_version = config.get("schemaVersion")
     if schema_version not in ANSWER_SHEET_GRADERS:
@@ -65,6 +78,21 @@ def validate_public_answer_sheet(
             require_publishable,
             str(schema_version),
         )
+    if "displayRules" in config:
+        from app.domain.answer_sheet_rules import SourceCatalog, validate_rules
+        if any("condition" in q for q in questions):
+            raise AnswerSheetConfigError("新旧显示规则不能混用")
+        try:
+            validate_rules(config["displayRules"], SourceCatalog(questions, config.get("displaySources", [])))
+        except (ValueError, TypeError) as exc:
+            raise AnswerSheetConfigError(str(exc)) from exc
+    elif "displaySources" in config:
+        raise AnswerSheetConfigError("显示来源缺少对应规则")
+    if require_publishable and questions and all(
+        isinstance(question, dict) and _is_typed_question_condition(question.get("condition"))
+        for question in questions
+    ):
+        raise AnswerSheetConfigError(f"答题卡“{title}”至少需要一道始终显示的题目")
 
     policy = config.get("gradingPolicy")
     if (
@@ -92,6 +120,20 @@ def validate_public_answer_sheet(
 def _validate_question_condition(prefix: str, condition: object) -> None:
     if not isinstance(condition, dict) or set(condition) - _CONDITION_KEYS:
         raise AnswerSheetConfigError(f"{prefix}条件配置无效")
+    if "expression" not in condition and condition.get("source") in {"question", "form_field"}:
+        expected_keys = (
+            {"source", "questionId", "operator", "value"}
+            if condition["source"] == "question"
+            else {"source", "nodeId", "fieldId", "operator", "value"}
+        )
+        if set(condition) != expected_keys:
+            raise AnswerSheetConfigError(f"{prefix}条件来源配置无效")
+        if any(not isinstance(condition.get(key), str) or not condition[key].strip()
+               for key in expected_keys - {"source"}):
+            raise AnswerSheetConfigError(f"{prefix}条件内容不能为空")
+        if condition.get("operator") not in {"equals", "not_equals", "contains", "not_contains"}:
+            raise AnswerSheetConfigError(f"{prefix}条件比较方式无效")
+        return
     expression = condition.get("expression")
     if not isinstance(expression, str) or not expression.strip() or len(expression) > 500:
         raise AnswerSheetConfigError(f"{prefix}条件表达式必须为 1 至 500 字")
@@ -103,6 +145,74 @@ def _validate_question_condition(prefix: str, condition: object) -> None:
                 or not isinstance(variable.get("ref"), str) or not variable["ref"].strip()
                 or not isinstance(variable.get("expression"), str) or not variable["expression"].strip()):
             raise AnswerSheetConfigError(f"{prefix}条件变量无效")
+
+
+def visible_answer_sheet_questions(
+    node: dict[str, Any],
+    answers: dict[str, Any],
+    form_values: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    questions = node.get("answerSheet", {}).get("questions", [])
+    sheet = node.get("answerSheet", {})
+    if "displayRules" in sheet:
+        from app.domain.answer_sheet_rules import SourceCatalog, preview_rules
+        catalog = SourceCatalog(questions, sheet.get("displaySources", []))
+        result = preview_rules(sheet["displayRules"], catalog, answers, form_values)
+        selected = set(result["visibleIds"])
+        return [q for q in questions if q["id"] in selected]
+    visible: list[dict[str, Any]] = []
+    visible_ids: set[str] = set()
+    for question in questions:
+        condition = question.get("condition")
+        if not isinstance(condition, dict):
+            visible.append(question)
+            visible_ids.add(str(question["id"]))
+            continue
+        if "expression" in condition or condition.get("source") not in {"question", "form_field"}:
+            visible.append(question)
+            visible_ids.add(str(question["id"]))
+            continue
+        if condition.get("source") == "question":
+            if str(condition.get("questionId", "")) not in visible_ids:
+                continue
+            source_value = answers.get(str(condition.get("questionId", "")))
+        else:
+            source_value = form_values.get(str(condition.get("nodeId", "")), {}).get(
+                str(condition.get("fieldId", ""))
+            )
+        if _matches_question_condition(condition, source_value):
+            visible.append(question)
+            visible_ids.add(str(question["id"]))
+    return visible
+
+
+def _matches_question_condition(condition: dict[str, Any], source_value: object) -> bool:
+    if isinstance(source_value, dict):
+        if isinstance(source_value.get("selectedOptionId"), str):
+            source_value = source_value["selectedOptionId"]
+        elif isinstance(source_value.get("selectedOptionIds"), list):
+            source_value = source_value["selectedOptionIds"]
+        elif isinstance(source_value.get("answerMarkdown"), str):
+            source_value = source_value["answerMarkdown"].strip()
+        else:
+            return False
+    if isinstance(source_value, str):
+        source_value = source_value.strip()
+    expected = str(condition.get("value", ""))
+    operator = condition.get("operator")
+    if operator == "equals":
+        return source_value == expected
+    if operator == "not_equals":
+        return source_value is not None and source_value != expected
+    if operator == "contains":
+        if isinstance(source_value, list):
+            return expected in source_value
+        return isinstance(source_value, str) and expected in source_value
+    if operator == "not_contains":
+        if isinstance(source_value, list):
+            return expected not in source_value
+        return isinstance(source_value, str) and expected not in source_value
+    return False
 
 
 def _validate_public_question(
@@ -349,7 +459,8 @@ def _validate_private_question_answer(
 
 
 def normalize_answer_sheet_submission(
-    node: dict[str, Any], payload: dict[str, Any], *, strict: bool
+    node: dict[str, Any], payload: dict[str, Any], *, strict: bool,
+    form_values: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     errors: dict[str, str] = {}
     if not payload:
@@ -368,7 +479,13 @@ def normalize_answer_sheet_submission(
         if question_id not in questions:
             errors[str(question_id)] = "题目标识无效"
     normalized_answers: dict[str, Any] = {}
+    visible_questions = visible_answer_sheet_questions(
+        node, raw_answers, form_values or {}
+    )
+    visible_ids = {str(question["id"]) for question in visible_questions}
     for question_id, question in questions.items():
+        if question_id not in visible_ids:
+            continue
         raw_answer = raw_answers.get(question_id)
         if raw_answer is None:
             if strict:
@@ -464,14 +581,24 @@ def _normalize_question_submission(
 
 
 def grade_answer_sheet(
-    node: dict[str, Any], key: dict[str, Any], payload: dict[str, Any]
+    node: dict[str, Any], key: dict[str, Any], payload: dict[str, Any],
+    form_values: dict[str, dict[str, Any]] | None = None,
+    *, context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if "displayRules" in node.get("answerSheet", {}) and context is not None:
+        from app.domain.answer_sheet_context import grading_projection
+        node, key, payload = grading_projection(node, key, payload, context)
     # Deadlines control answer disclosure, not scoring of an existing submission.
     validate_public_answer_sheet(node, require_publishable=True, check_feedback_deadline=False)
     validate_private_answer_key(node, key, require_publishable=True)
-    normalized = normalize_answer_sheet_submission(node, payload, strict=True)
+    normalized = normalize_answer_sheet_submission(
+        node, payload, strict=True, form_values=form_values
+    )
     answers = normalized["answers"]
     private_answers = key["answers"]
+    visible_questions = visible_answer_sheet_questions(
+        node, answers, form_values or {}
+    )
     results = [
         _grade_question(
             question,
@@ -479,7 +606,7 @@ def grade_answer_sheet(
             answers.get(question["id"]),
             str(key["graderVersion"]),
         )
-        for question in node["answerSheet"]["questions"]
+        for question in visible_questions
     ]
     if node["answerSheet"]["gradingPolicy"].get("scoringMode") == "equal_100":
         weight = Fraction(100, len(results))
@@ -496,7 +623,7 @@ def grade_answer_sheet(
         score = _round_points(total)
     else:
         score = sum(result["awardedPoints"] for result in results)
-    maximum = answer_sheet_max_score(node)
+    maximum = answer_sheet_max_score(node, visible_questions)
     schema_version = node["answerSheet"]["schemaVersion"]
     return {
         "schemaVersion": schema_version,
@@ -583,14 +710,17 @@ def _round_points(value: Fraction) -> float:
     ))
 
 
-def answer_sheet_max_score(node: dict[str, Any]) -> int:
+def answer_sheet_max_score(
+    node: dict[str, Any], questions: list[dict[str, Any]] | None = None
+) -> int:
     total = 0
     config = node.get("answerSheet")
     if not isinstance(config, dict) or not isinstance(config.get("questions"), list):
         return total
+    questions = questions if questions is not None else config["questions"]
     if config.get("gradingPolicy", {}).get("scoringMode") == "equal_100":
         return 100
-    for question in config["questions"]:
+    for question in questions:
         if not isinstance(question, dict):
             continue
         if _is_single_markdown_question(question) and type(question.get("points")) is int:

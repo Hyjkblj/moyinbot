@@ -2,7 +2,11 @@
 import json
 
 from app.core.database import get_connection
-from app.repositories.answer_sheet_grades import calculate_answer_sheet_grade, student_grade_view
+from app.repositories.answer_sheet_grades import (
+    answer_sheet_condition_form_values,
+    calculate_answer_sheet_grade,
+    student_grade_view,
+)
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.student_insight_facts import (
     SUBMISSION_KINDS,
@@ -41,7 +45,7 @@ def task_performance(account_id):
                 for node in config["nodes"]:
                     if node.get("kind") != "answer_sheet" or str(node["id"]) not in required:
                         continue
-                    current = conn.execute("""SELECT s.payload_snapshot, n.attempt_no,n.attempt_reset_no
+                    current = conn.execute("""SELECT s.id, s.payload_snapshot, n.attempt_no,n.attempt_reset_no
                         FROM node_instances n JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
                         WHERE n.flow_instance_id=? AND n.node_key=?
                           AND s.attempt_no > n.attempt_reset_no
@@ -52,7 +56,13 @@ def task_performance(account_id):
                         continue
                     try:
                         answer_key = get_version_answer_key(conn, row["flow_version_id"], node["id"])["gradingKey"]
-                        grade = calculate_answer_sheet_grade(node, answer_key, json.loads(current["payload_snapshot"]))
+                        form_values = answer_sheet_condition_form_values(
+                            conn, str(instance_id), config
+                        )
+                        grade = calculate_answer_sheet_grade(
+                            node, answer_key, json.loads(current["payload_snapshot"]), form_values,
+                            connection=conn, submission_id=current["id"],
+                        )
                         view = student_grade_view(grade, node["answerSheet"]["gradingPolicy"]["feedback"])
                     except (ValueError, KeyError, TypeError):
                         # Missing/corrected grading evidence must not hide other

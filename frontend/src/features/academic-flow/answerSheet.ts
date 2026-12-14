@@ -8,6 +8,10 @@ import type {
   AnswerSheetSelectionQuestion,
   AnswerSheetSingleMarkdownFillBlankQuestion,
 } from "../../types";
+import {
+  getVisibleAnswerSheetQuestions,
+  isAnswerSheetQuestionCondition,
+} from "./answerSheetConditions";
 
 export const ANSWER_SHEET_BLANK_ANSWER_PLACEHOLDER = "请输入答案";
 
@@ -30,6 +34,8 @@ export function createDefaultAnswerSheet(): AnswerSheetAuthoring {
         scoringMode: "equal_100",
       },
       questions: [question],
+      displayRules: { conditionVersion: 1, visibleWhen: {} },
+      displaySources: [],
       schemaVersion: "3.0",
     },
     key: {
@@ -122,6 +128,7 @@ export function upgradeAnswerSheetAuthoring(
   config: AnswerSheetConfig,
   key: AnswerSheetPrivateKey,
 ): AnswerSheetAuthoring {
+  if (config.displayRules) return { config, key };
   const answers = { ...key.answers };
   let changed = config.gradingPolicy.scoringMode !== "equal_100" || config.schemaVersion !== "3.0"
     || key.schemaVersion !== "3.0"
@@ -172,11 +179,30 @@ export function validateAnswerSheetAuthoring(
   };
   const ids = new Set<string>();
   if (!config.questions.length) add("_questions", "至少需要一道题");
-  for (const question of config.questions) {
+  for (const [questionIndex, question] of config.questions.entries()) {
     if (!question.id || ids.has(question.id)) add(question.id || "_questions", "题目标识无效或重复");
     ids.add(question.id);
     if (!question.content.trim()) add(question.id, "题干不能为空");
     if (hasExternalMarkdownImage(question.content)) add(question.id, "图片必须使用题图上传按钮插入");
+    if (isAnswerSheetQuestionCondition(question.condition)) {
+      const condition = question.condition;
+      if (!condition.value.trim()) add(question.id, "显示条件的比较内容不能为空");
+      if (condition.source === "question") {
+        const sourceIndex = config.questions.findIndex((item) => item.id === condition.questionId);
+        const sourceQuestion = config.questions[sourceIndex];
+        if (!sourceQuestion || sourceIndex >= questionIndex || sourceQuestion.type === "fill_blank") {
+          add(question.id, "显示条件必须引用本答题卡中的前序选择题");
+        } else if (!sourceQuestion.options.some((option) => option.id === condition.value)) {
+          add(question.id, "显示条件引用的选项不存在");
+        } else if (sourceQuestion.type === "multiple_choice"
+          ? !["contains", "not_contains"].includes(condition.operator)
+          : !["equals", "not_equals"].includes(condition.operator)) {
+          add(question.id, "显示条件与前序题型不匹配");
+        }
+      } else if (!condition.nodeId?.trim() || !condition.fieldId?.trim()) {
+        add(question.id, "显示条件的信息表来源无效");
+      }
+    }
     const privateAnswer = key.answers[question.id];
     if (question.type === "single_choice") {
       validateSelectionQuestion(question, add);
@@ -221,14 +247,20 @@ export function validateAnswerSheetSubmission(
   config: AnswerSheetConfig,
   payload: Record<string, unknown>,
   strict: boolean,
+  formValues: Record<string, Record<string, unknown>> = {},
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const rawAnswers = asRecord(payload.answers) ?? payload;
+  const visibleQuestions = getVisibleAnswerSheetQuestions(
+    config,
+    rawAnswers,
+    formValues,
+  );
   const questionIds = new Set(config.questions.map((question) => question.id));
   for (const answerId of Object.keys(rawAnswers)) {
     if (!questionIds.has(answerId)) errors[answerId] = "题目标识无效";
   }
-  for (const question of config.questions) {
+  for (const question of visibleQuestions) {
     const answer = asRecord(rawAnswers[question.id]);
     if (!answer) {
       if (strict) errors[question.id] = requiredMessage(question);

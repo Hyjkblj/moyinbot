@@ -5,7 +5,7 @@ from typing import Any
 from app.domain.answer_sheet import AnswerSheetConfigError, validate_public_answer_sheet
 from app.domain.node_assets import reference_assets
 from app.domain.flow_deadlines import resolve_deadlines
-from app.domain.form_fields import FormFieldConfigError, validate_form_config
+from app.domain.form_fields import FormFieldConfigError, normalize_form_fields, validate_form_config
 from app.domain.memory_fill_workbook import workbook_fill_fields
 from app.domain.memory_fill_form import form_fill_mappings
 from app.domain.memory_consistency import compile_consistency
@@ -146,6 +146,7 @@ def validate_flow_config(
                 queue.append(target)
     if visited != len(node_ids):
         raise FlowValidationError("流程必须是无环图")
+    _validate_answer_sheet_condition_sources(nodes, adjacency)
     deadlines = resolve_deadlines(config)
     by_id = {node["id"]: node for node in nodes}
     for edge in edges:
@@ -177,6 +178,106 @@ def _parse_node_time(value: object, label: str) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _validate_answer_sheet_condition_sources(
+    nodes: list[dict[str, Any]], adjacency: dict[str, list[str]]
+) -> None:
+    by_id = {str(node["id"]): node for node in nodes}
+    for node in nodes:
+        config = node.get("answerSheet")
+        if node.get("kind") != "answer_sheet" or not isinstance(config, dict):
+            continue
+        questions = config.get("questions", [])
+        if not isinstance(questions, list):
+            continue
+        if "displayRules" in config:
+            from app.domain.answer_sheet_rules import SourceCatalog, validate_rules, upstream_forms
+            try:
+                forms = upstream_forms({"nodes": nodes, "edges": [
+                    {"source": source, "target": target}
+                    for source, targets in adjacency.items() for target in targets
+                ]}, str(node["id"]))
+                validate_rules(config["displayRules"], SourceCatalog(questions, forms))
+                actual = {f["id"]: f for f in forms}
+                for supplied in config.get("displaySources", []):
+                    original = actual.get(supplied["id"])
+                    if original is None or supplied["infoFields"] != original.get("infoFields", []):
+                        raise ValueError("显示条件字段定义已变化，请重新解析或确认来源")
+            except (ValueError, KeyError, TypeError) as exc:
+                raise FlowValidationError(str(exc)) from exc
+            continue
+        question_positions = {
+            str(question.get("id")): index
+            for index, question in enumerate(questions)
+            if isinstance(question, dict)
+        }
+        for index, question in enumerate(questions):
+            if not isinstance(question, dict) or not isinstance(question.get("condition"), dict):
+                continue
+            condition = question["condition"]
+            if "expression" in condition or condition.get("source") not in {"question", "form_field"}:
+                continue
+            if condition.get("source") == "question":
+                source_id = str(condition.get("questionId", ""))
+                source_index = question_positions.get(source_id)
+                source = questions[source_index] if source_index is not None else None
+                if (source_index is None or source_index >= index or not isinstance(source, dict)
+                        or source.get("type") == "fill_blank"):
+                    raise FlowValidationError("答题卡显示条件只能引用本答题卡中的前序选择题")
+                options = source.get("options")
+                if not isinstance(options, list) or not any(
+                    isinstance(option, dict) and option.get("id") == condition.get("value")
+                    for option in options
+                ):
+                    raise FlowValidationError("答题卡显示条件引用的选项不存在")
+                allowed_operators = (
+                    {"contains", "not_contains"}
+                    if source.get("type") == "multiple_choice"
+                    else {"equals", "not_equals"}
+                )
+                if condition.get("operator") not in allowed_operators:
+                    raise FlowValidationError("答题卡显示条件与前序题型不匹配")
+                continue
+
+            source_id = str(condition.get("nodeId", ""))
+            source_node = by_id.get(source_id)
+            if source_node is None or source_node.get("kind") != "form":
+                raise FlowValidationError("答题卡显示条件必须引用有效的信息表节点")
+            if not _is_upstream(source_id, str(node["id"]), adjacency):
+                raise FlowValidationError("答题卡显示条件只能引用上游信息表节点")
+            field_id = str(condition.get("fieldId", ""))
+            field = next((
+                item for item in normalize_form_fields(source_node.get("infoFields", []))
+                if item.get("id") == field_id
+            ), None)
+            if field is None:
+                raise FlowValidationError("答题卡显示条件引用的信息表字段不存在")
+            if field.get("type") in {"radio", "checkbox"}:
+                option_ids = {str(option["id"]) for option in field.get("options", [])}
+                if condition.get("value") not in option_ids:
+                    raise FlowValidationError("答题卡显示条件引用的信息表选项不存在")
+                allowed_operators = (
+                    {"contains", "not_contains"}
+                    if field.get("type") == "checkbox"
+                    else {"equals", "not_equals"}
+                )
+                if condition.get("operator") not in allowed_operators:
+                    raise FlowValidationError("答题卡显示条件与信息表字段类型不匹配")
+
+
+def _is_upstream(source: str, target: str, adjacency: dict[str, list[str]]) -> bool:
+    pending = [source]
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == target:
+            return True
+        if current in visited:
+            continue
+        visited.add(current)
+        pending.extend(adjacency.get(current, []))
+    return False
 
 
 def _validate_node_time_window(node: dict[str, Any]) -> None:

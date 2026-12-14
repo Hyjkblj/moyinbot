@@ -474,6 +474,83 @@
   padding: 16px 18px 20px;
 }
 
+.answer-sheet-condition-editor {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #dce5f1;
+  border-radius: 8px;
+  background: #f8fbff;
+  padding: 12px;
+}
+
+.answer-sheet-condition-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #263b59;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.answer-sheet-condition-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.answer-sheet-condition-fields > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #66768c;
+  font-size: 12px;
+}
+
+.answer-sheet-condition-fields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #52627a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.answer-sheet-condition-fields select,
+.answer-sheet-condition-fields input {
+  width: 100%;
+  min-height: 34px;
+  border: 1px solid #cbd7e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #26364d;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+.answer-sheet-condition-fields select:focus,
+.answer-sheet-condition-fields input:focus {
+  border-color: #4e86d8;
+  box-shadow: 0 0 0 2px rgb(43 112 211 / 12%);
+  outline: 0;
+}
+
+.answer-sheet-condition-empty {
+  margin: 0;
+  color: #66768c;
+  font-size: 12px;
+}
+
+.answer-sheet-condition-badge {
+  color: #295a9b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .answer-sheet-condition-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
 .answer-sheet-question-dialog > footer {
   justify-content: flex-end;
   border-top: 1px solid #e7ecf3;
@@ -1389,3 +1466,119 @@
 
 }
 
+.answer-sheet-mode {
+  display: flex;
+  gap: 8px;
+}
+
+.answer-sheet-mode button[aria-pressed="true"] {
+  color: #155eeb;
+  background: #eff6ff;
+  border-color: #93b4fc;
+}
+
+.answer-sheet-workbench {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.answer-sheet-workbench label {
+  display: grid;
+  gap: 6px;
+}
+
+.answer-sheet-workbench textarea,
+.answer-sheet-workbench select,
+.answer-sheet-workbench input,
+.answer-sheet-rule-editor select,
+.answer-sheet-rule-editor textarea {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #d5dfec;
+  border-radius: 8px;
+  color: inherit;
+  background: white;
+}
+.answer-sheet-manuscript {
+  width: 100%;
+  min-height: 360px;
+  resize: vertical;
+  font-family: Consolas, monospace;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.answer-sheet-workbench details {
+  border-top: 1px solid #e3eaf4;
+  padding-top: 10px;
+}
+
+.answer-sheet-workbench summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+
+.answer-sheet-workbench pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.answer-sheet-ai-candidate {
+  max-height: 360px;
+  overflow: auto;
+  padding: 12px;
+  background: #f6f8fc;
+}
+
+.answer-sheet-rule-editor, .answer-sheet-rule-group {
+  min-width: 0;
+  border: 1px solid #dbe5f2;
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.answer-sheet-rule-editor > section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid #e3eaf4;
+}
+
+.answer-sheet-rule-atom {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.answer-sheet-rule-atom > span {
+  font-size: 12px;
+  color: #526683;
+}
+
+.answer-sheet-rule-group > div {
+  margin: 8px 0;
+}
+
+.answer-sheet-grade-table {
+  overflow-x: auto;
+}
+
+.answer-sheet-workbench .runtime-answer-sheet {
+  max-height: 600px;
+  overflow: auto;
+}
+
+@media (max-width: 680px) {
+  .answer-sheet-rule-editor, .answer-sheet-rule-group {
+    padding: 8px;
+  }
+
+  .answer-sheet-mode {
+    flex-wrap: wrap;
+  }
+
+}

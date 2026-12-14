@@ -1,0 +1,111 @@
+{
+  "questions": [
+    {"id":"q1","type":"single_choice","options":[{"id":"A","content":"是"},{"id":"B","content":"否"}]},
+    {"id":"q2","type":"multiple_choice","options":[{"id":"A","content":"入栈"},{"id":"B","content":"出栈"},{"id":"C","content":"排序"}]},
+    {"id":"q3","type":"fill_blank"}
+  ],
+  "forms": [{
+    "kind": "form", "id": "enrol", "title": "学籍登记",
+    "infoFields": [
+      {"id":"major","label":"专业","type":"text","required":true},
+      {"id":"intro","label":"简介","type":"textarea","required":true},
+      {"id":"track","label":"方向","type":"radio","required":true,"allowOther":true,
+       "options":[{"id":"app","label":"应用"},{"id":"data","label":"数据"}]},
+      {"id":"tools","label":"工具","type":"checkbox","required":true,
+       "options":[{"id":"py","label":"Python"},{"id":"js","label":"JavaScript"}]}
+    ]
+  }],
+  "rules": {
+    "conditionVersion": 1,
+    "visibleWhen": {
+      "q2": {"source":{"kind":"question","questionId":"q1"},"operator":"equals","value":"A"},
+      "q3": {"all":[
+        {"source":{"kind":"question","questionId":"q2"},"operator":"contains","value":"B"},
+        {"source":{"kind":"form_field","nodeId":"enrol","fieldId":"major"},"operator":"in","value":["软件工程","网络工程"]}
+      ]}
+    }
+  },
+  "cases": [
+    {
+      "name":"三题连续显示",
+      "answers":{"q1":{"selectedOptionId":"A"},"q2":{"selectedOptionIds":["B","A"]},"q3":{"answerMarkdown":"2"}},
+      "approved":{"enrol":{"major":" 软件工程 "}},
+      "states":{"q1":"true","q2":"true","q3":"true"},"visible":["q1","q2","q3"],"kept":["q1","q2","q3"]
+    },
+    {
+      "name":"改选后丢弃隐藏答案，旧的出栈选项不能触发第三题",
+      "answers":{"q1":{"selectedOptionId":"B"},"q2":{"selectedOptionIds":["B"]},"q3":{"answerMarkdown":"2"}},
+      "approved":{"enrol":{"major":"网络工程"}},
+      "states":{"q1":"true","q2":"false","q3":"unknown"},"visible":["q1"],"kept":["q1"]
+    },
+    {
+      "name":"改回来后第二题重新显示且为空",
+      "answers":{"q1":{"selectedOptionId":"A"}},"approved":{"enrol":{"major":"软件工程"}},
+      "states":{"q1":"true","q2":"true","q3":"unknown"},"visible":["q1","q2"],"kept":["q1"]
+    },
+    {
+      "name":"未通过的上游表单不传入",
+      "answers":{"q1":{"selectedOptionId":"A"},"q2":{"selectedOptionIds":["B"]}},"approved":{},
+      "states":{"q1":"true","q2":"true","q3":"unknown"},"visible":["q1","q2"],"kept":["q1","q2"]
+    },
+    {
+      "name":"且分组中假优先于未知",
+      "answers":{"q1":{"selectedOptionId":"A"},"q2":{"selectedOptionIds":["C"]}},"approved":{},
+      "states":{"q1":"true","q2":"true","q3":"false"},"visible":["q1","q2"],"kept":["q1","q2"]
+    },
+    {
+      "name":"空前题不能命中否定条件，已知的空字段可判断为空",
+      "conditions":{
+        "q2":{"source":{"kind":"question","questionId":"q1"},"operator":"not_equals","value":"A"},
+        "q3":{"source":{"kind":"form_field","nodeId":"enrol","fieldId":"major"},"operator":"is_empty"}
+      },
+      "answers":{},"approved":{"enrol":{"major":"　 "}},
+      "states":{"q1":"true","q2":"unknown","q3":"true"},"visible":["q1","q3"],"kept":[]
+    },
+    {
+      "name":"缺失字段和隐藏题都无法判断为空",
+      "conditions":{
+        "q2":{"source":{"kind":"form_field","nodeId":"enrol","fieldId":"major"},"operator":"is_empty"},
+        "q3":{"source":{"kind":"question","questionId":"q2"},"operator":"is_empty"}
+      },
+      "answers":{"q2":{"selectedOptionIds":[]}},"approved":{"enrol":{}},
+      "states":{"q1":"true","q2":"unknown","q3":"unknown"},"visible":["q1"],"kept":[]
+    },
+    {
+      "name":"未填写的可见题与空多选",
+      "conditions":{
+        "q2":{"source":{"kind":"question","questionId":"q1"},"operator":"is_empty"},
+        "q3":{"source":{"kind":"question","questionId":"q2"},"operator":"not_contains","value":"A"}
+      },
+      "answers":{"q2":{"selectedOptionIds":[]}},"approved":{},
+      "states":{"q1":"true","q2":"true","q3":"unknown"},"visible":["q1","q2"],"kept":["q2"]
+    },
+    {
+      "name":"文本规范化和或分组真优先于未知",
+      "conditions":{"q2":{"any":[
+        {"source":{"kind":"form_field","nodeId":"enrol","fieldId":"intro"},"operator":"equals","value":"Café\n课程"},
+        {"source":{"kind":"question","questionId":"q1"},"operator":"is_answered"}
+      ]}},
+      "answers":{"q1":{"selectedOptionId":"deleted"}},"approved":{"enrol":{"intro":" Cafe\u0301\r\n课程  "}},
+      "states":{"q1":"true","q2":"true","q3":"true"},"visible":["q1","q2","q3"],"kept":["q1"]
+    },
+    {
+      "name":"无效多选不满足否定条件，或分组中假与未知仍为未知",
+      "conditions":{"q3":{"any":[
+        {"source":{"kind":"question","questionId":"q2"},"operator":"not_contains","value":"C"},
+        {"source":{"kind":"question","questionId":"q1"},"operator":"is_answered"}
+      ]}},
+      "answers":{"q2":{"selectedOptionIds":["B","B"]}},"approved":{},
+      "states":{"q1":"true","q2":"true","q3":"unknown"},"visible":["q1","q2"],"kept":["q2"]
+    },
+    {
+      "name":"表单单选其他仅比选项标识，复选按成员判断",
+      "conditions":{
+        "q2":{"source":{"kind":"form_field","nodeId":"enrol","fieldId":"track"},"operator":"equals","value":"other"},
+        "q3":{"source":{"kind":"form_field","nodeId":"enrol","fieldId":"tools"},"operator":"not_contains","value":"js"}
+      },
+      "answers":{},"approved":{"enrol":{"track":{"selectedOptionId":"other","otherText":"应用"},"tools":{"selectedOptionIds":["py"]}}},
+      "states":{"q1":"true","q2":"true","q3":"true"},"visible":["q1","q2","q3"],"kept":[]
+    }
+  ]
+}
