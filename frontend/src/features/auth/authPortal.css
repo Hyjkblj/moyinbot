@@ -862,3 +862,241 @@
   .brand-graph-label { transition: none; }
 }
 
+
+/* --- 开场后的登录卡片：浮在居中球体之上 ---------------------------- */
+/* 参考图里卡片是画面正中偏下的一张白卡，球在它背后铺满整屏。
+   这里覆盖 is-immersive 的右栏栅格，让 main 回到单列居中。 */
+.role-auth-page.is-immersive .role-auth-main {
+  grid-column: 1 / -1;
+  place-items: center;
+  padding: 32px;
+  background: none;
+}
+
+.role-auth-page.is-immersive .role-auth-card {
+  position: relative;
+  z-index: 2;
+  width: min(420px, 100%);
+}
+
+/* 卡片用更实的白面：球体的彩色节点在背后，卡面必须挡住它们，字段才读得清。 */
+.role-auth-page.is-immersive .role-auth-card form:not(.role-auth-form) {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    0 1px 2px rgba(8, 16, 32, 0.16),
+    0 24px 64px rgba(8, 16, 32, 0.34);
+}
+
+
+/* --- 登录身份：页面底部两枚胶囊按钮 -------------------------------- */
+/* 参考图里是「主按钮实心蓝 + 次按钮白底描边」并列两枚，圆角胶囊、带箭头。
+   这里沿用同一套语言，文案换成学生/教师，因为它们对应的是两套不同的登录接口。 */
+.auth-role-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--ui-divider);
+}
+
+.auth-role-login {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 20px;
+  border: 1px solid #d5dbe4;
+  border-radius: 999px;
+  background: #fff;
+  color: #1b2330;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 当前身份：实心蓝，和参考图的主按钮一致 */
+.auth-role-login[aria-pressed="true"] {
+  border-color: #1668e3;
+  background: #1668e3;
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(22, 104, 227, 0.28);
+}
+
+.auth-role-login:hover:not([aria-pressed="true"]) {
+  border-color: #b9c3d1;
+  background: #f7f9fc;
+}
+
+/* 按下立刻有反馈，不等 click */
+.auth-role-login:active {
+  transform: scale(0.975);
+}
+
+.auth-role-login:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.auth-role-login > span {
+  font-size: 14px;
+  opacity: 0.72;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-role-login:hover > span {
+  transform: translateX(2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-role-login,
+  .auth-role-login:active,
+  .auth-role-login > span {
+    transition: none;
+    transform: none;
+  }
+}
+
+
+/* --- 初始态：两枚按钮固定在页面底部 -------------------------------- */
+/* 球体占满整屏，按钮浮在视口底边中央，不遮球心。没有卡片、没有标题，
+   第一眼看到的就是图谱和两个入口。
+
+   材质：按钮是浮在深色图谱上的功能层，用半透明 + 模糊表达「浮起」，
+   而不是不透明色块去抢焦点。 */
+
+.role-auth-chooser {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: max(48px, env(safe-area-inset-bottom, 0px) + 40px);
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  padding: 0 24px;
+  /* Materialize：模糊半径与位移一起进入，读起来是材质到达而不是淡入 */
+  animation: chooser-rise 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes chooser-rise {
+  from {
+    opacity: 0;
+    transform: translateY(32px);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.role-auth-chooser .auth-role-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 232px));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+
+.role-auth-chooser .auth-role-login {
+  /* 触控目标不小于 48pt */
+  min-height: 54px;
+  padding: 0 26px;
+  font-size: 15px;
+  font-weight: 600;
+  /* 大字号用负字距，小字号略正，这里是小字号 */
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #101828;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.5) inset,
+    0 10px 30px rgba(8, 16, 32, 0.34);
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 当前身份用 aria-pressed 判定：URL 带 ?role=teacher 时高亮教师，而不是写死第一个 */
+.role-auth-chooser .auth-role-login[aria-pressed="true"] {
+  border-color: #1668e3;
+  background: #1668e3;
+  color: #fff;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.24) inset,
+    0 14px 36px rgba(22, 104, 227, 0.45);
+}
+
+.role-auth-chooser .auth-role-login:hover:not([aria-pressed="true"]) {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.96);
+}
+
+/* 按下立刻反馈，不等 click */
+.role-auth-chooser .auth-role-login:active {
+  transform: scale(0.972);
+}
+
+.role-auth-chooser .auth-role-login:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.role-auth-chooser .auth-role-login > span {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out;
+  opacity: 0.7;
+}
+
+.role-auth-chooser .auth-role-login:hover > span {
+  transform: translateX(3px);
+  opacity: 1;
+}
+
+/* 窄屏：两枚按钮上下排，避免挤压文字 */
+@media (max-width: 560px) {
+  .role-auth-chooser .auth-role-switch {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    width: min(320px, 100%);
+  }
+}
+
+/* 系统要求减弱动态：直接就位，不做位移与模糊 */
+@media (prefers-reduced-motion: reduce) {
+  .role-auth-chooser {
+    animation: none;
+  }
+  .role-auth-chooser .auth-role-login,
+  .role-auth-chooser .auth-role-login > span {
+    transition: none;
+  }
+}
+
+/* 系统要求减弱透明：把半透明面改成更实的面，去掉模糊 */
+@media (prefers-reduced-transparency: reduce) {
+  .role-auth-chooser .auth-role-login {
+    background: #fff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .role-auth-chooser .auth-role-login[aria-pressed="true"] {
+    background: #1668e3;
+  }
+}

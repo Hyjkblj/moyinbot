@@ -118,7 +118,19 @@ function pickTitle(cat: Category, seed: number): string {
   return titles[seed % titles.length];
 }
 
-export function BrandGraph({ className = "", fragmentCount }: { className?: string; fragmentCount?: number }) {
+export function BrandGraph({
+  className = "",
+  fragmentCount,
+  centerXRef,
+  onReady,
+}: {
+  className?: string;
+  fragmentCount?: number;
+  /** 外部动画驱动的球心水平位置（0~1）；不传就用 focusX */
+  centerXRef?: { current: number };
+  /** 图谱首次绘制后回调，拿到它就能触发呼吸（登录页开场用） */
+  onReady?: (api: { triggerBreathe: (fromPhase?: number) => void }) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selected, setSelected] = useState<{ node: NodeSpec; deg: number } | null>(null);
   const [hover, setHover] = useState<{ node: NodeSpec; x: number; y: number } | null>(null);
@@ -199,6 +211,7 @@ export function BrandGraph({ className = "", fragmentCount }: { className?: stri
     // 画布铺满整页，球留在左栏中心：右栏给卡片，左栏两侧给漂动片段
     focusX: 0.29,
     fragmentCount,
+    centerXRef,
   }), []);
 
   const graph = useGraph(
@@ -208,6 +221,19 @@ export function BrandGraph({ className = "", fragmentCount }: { className?: stri
     (node, x, y) => setHover(node ? { node, x, y } : null),
   );
   const emit = graph.emit;
+
+  // 图谱画布就绪后把触发入口交出去：登录页开场要在这里拉起一轮呼吸。
+  const readySentRef = useRef(false);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    if (readySentRef.current) return;
+    const timer = window.requestAnimationFrame(() => {
+      readySentRef.current = true;
+      onReadyRef.current?.({ triggerBreathe: graph.triggerBreathe });
+    });
+    return () => window.cancelAnimationFrame(timer);
+  }, [graph.triggerBreathe]);
 
   // 常驻标签：节点数固定后挑一次，之后跟随屏幕坐标
   const labelNodes = useMemo(() => {
@@ -281,7 +307,7 @@ export function BrandGraph({ className = "", fragmentCount }: { className?: stri
       <div className="brand-graph-halo" aria-hidden="true" />
       <GraphCanvas canvasRef={canvasRef} className={className} />
       <div className="brand-graph-labels" aria-hidden="true">
-        {labels.map(({ node, x, y }) => (
+        {labels.filter(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)).map(({ node, x, y }) => (
           <span
             key={node.id}
             className="brand-graph-label"
@@ -292,7 +318,7 @@ export function BrandGraph({ className = "", fragmentCount }: { className?: stri
           </span>
         ))}
       </div>
-      {hover && !selected ? (
+      {hover && !selected && Number.isFinite(hover.x) && Number.isFinite(hover.y) ? (
         <div className="brand-graph-tooltip" style={{ left: hover.x, top: hover.y - 14 }} role="tooltip">
           <div className="t-title">{hover.node.title}</div>
           {hover.node.summary ? <div className="t-sum">{hover.node.summary}</div> : null}

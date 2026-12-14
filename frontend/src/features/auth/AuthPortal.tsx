@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 
 import { BrandGraph } from "../brand/BrandGraph";
 import { AccountHistoryPicker } from "./AccountHistoryPicker";
+import { useLoginIntro } from "./LoginIntro";
 import { authApi, type AuthIdentity, type AuthRole } from "./authApi";
 import {
   forgetRememberedAccount,
@@ -32,6 +33,8 @@ export function AuthPortal({
   onNavigate: (mode: "forgot" | "login" | "register", role: AuthRole) => void;
   role: AuthRole;
 }) {
+  // 开场只在登录页播一次；注册/找回密码直接进表单。
+  const intro = useLoginIntro(mode === "login");
   const [form, setForm] = useState<AuthForm>(EMPTY_AUTH_FORM);
   const [accountHistory, setAccountHistory] = useState<RememberedLoginAccount[]>(() =>
     mode === "login" ? getRememberedAccounts(window.localStorage, role) : [],
@@ -39,6 +42,8 @@ export function AuthPortal({
   const [historyAnchor, setHistoryAnchor] = useState<"identifier" | "name" | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // 登录页先只给两个按钮；选好身份才展开对应的表单卡片。
+  const [chosen, setChosen] = useState(mode !== "login");
   const fieldPrefix = `${role}-${mode}`;
   const minimumPasswordLength = role === "student" && mode === "login" ? 3 : 8;
   const identifierIsValid = role === "teacher"
@@ -114,11 +119,62 @@ export function AuthPortal({
   ) : null;
 
   return (
-    <main className="role-auth-page is-immersive">
+    <main className={`role-auth-page is-immersive is-intro-${intro.phase}`}>
       <section className="role-auth-brand">
-        <BrandGraph className="role-auth-brand-graph" />
+        <BrandGraph
+          centerXRef={intro.centerXRef}
+          className="role-auth-brand-graph"
+          onReady={intro.start}
+        />
       </section>
+      {/* 开场期间浮在屏幕正中的字：随图谱落定出现，卡片滑入后退场 */}
+      {intro.phase === "settle" || intro.phase === "enter" ? (
+        <div className="login-intro-wordmark" aria-hidden="true">
+          {"MOYIN".split("").map((letter, index) => (
+            <span
+              key={`${letter}-${index}`}
+              className="login-intro-letter"
+              style={{ ["--i" as string]: index }}
+            >
+              {letter}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {intro.phase !== "ready" ? (
+        <p className="login-intro-hint">轻点任意位置继续</p>
+      ) : null}
       <section className="role-auth-main">
+        {mode === "login" && !chosen ? (
+          <div className="role-auth-chooser">
+            <div className="auth-role-switch" role="group" aria-label="选择登录身份">
+              <button
+                aria-pressed={role === "student"}
+                className="auth-role-login"
+                onClick={() => {
+                  setChosen(true);
+                  if (role !== "student") onNavigate("login", "student");
+                }}
+                type="button"
+              >
+                学生登录
+                <span aria-hidden="true">→</span>
+              </button>
+              <button
+                aria-pressed={role === "teacher"}
+                className="auth-role-login"
+                onClick={() => {
+                  setChosen(true);
+                  if (role !== "teacher") onNavigate("login", "teacher");
+                }}
+                type="button"
+              >
+                教师登录
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="role-auth-card">
           <form
             className="role-auth-form"
@@ -221,21 +277,39 @@ export function AuthPortal({
                 <button type="button" onClick={() => onNavigate("forgot", role)}>忘记密码</button>
               ) : null}
             </div>
-            {mode === "login" ? (
-              <footer className="auth-role-footer">
+            {mode === "login" && chosen ? (
+              <footer className="auth-role-switch" role="group" aria-label="切换登录身份">
                 <button
-                  className="auth-role-footer-link"
-                  onClick={() =>
-                    onNavigate("login", role === "student" ? "teacher" : "student")
-                  }
+                  aria-pressed={role === "student"}
+                  className="auth-role-login"
+                  onClick={() => {
+                    if (role === "student") return;
+                    setChosen(false);
+                    onNavigate("login", "student");
+                  }}
                   type="button"
                 >
-                  {role === "student" ? "发布者入口" : "返回用户登录"}
+                  学生登录
+                  <span aria-hidden="true">→</span>
+                </button>
+                <button
+                  aria-pressed={role === "teacher"}
+                  className="auth-role-login"
+                  onClick={() => {
+                    if (role === "teacher") return;
+                    setChosen(false);
+                    onNavigate("login", "teacher");
+                  }}
+                  type="button"
+                >
+                  教师登录
+                  <span aria-hidden="true">→</span>
                 </button>
               </footer>
             ) : null}
           </form>
         </div>
+        )}
       </section>
     </main>
   );

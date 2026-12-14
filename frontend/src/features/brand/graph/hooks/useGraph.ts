@@ -46,10 +46,14 @@ export interface UseGraphOptions {
   focusX?: number
   // 漂动片段的数量；0 = 不画
   fragmentCount?: number
+  // 外部动画驱动的球心水平位置（0~1）。不给就用 focusX。
+  centerXRef?: { current: number }
 }
 
 export interface GraphApi {
   nodes: NodeSpec[]
+  /** 立刻触发一轮呼吸；fromPhase 0 = 从头（先收紧），COLLAPSE_PORTION = 直接扩散 */
+  triggerBreathe: (fromPhase?: number) => void
   selectNode: (i: number) => void
   setCategory: (key: string | null) => void
   setMerge: (on: boolean, t?: number) => void
@@ -169,8 +173,16 @@ export function useGraph(
     t0Ref.current = performance.now()
     lastRef.current = t0Ref.current
 
-    const resize = () => {
+    /** 尺寸无效时排队重试：display: none 期间量到 0×0，显示回来要自己再量一次，
+     *  ResizeObserver 在隐藏/显示切换时不一定补发回调。 */
+    let retryRaf = 0
+    const measure = () => {
       const rect = canvas.getBoundingClientRect()
+      // 0×0 时不写 cam：cx/cy/scale 归零后投影全都落在同一点，画面就糊成一团。
+      if (rect.width < 1 || rect.height < 1) {
+        retryRaf = requestAnimationFrame(measure)
+        return
+      }
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       canvas.width = Math.round(rect.width * dpr)
       canvas.height = Math.round(rect.height * dpr)
@@ -186,6 +198,10 @@ export function useGraph(
         7,
         { w: rect.width, h: rect.height, cx: cam.cx, cy: cam.cy, exclusion: cam.scale * 1.06 }
       )
+    }
+    const resize = () => {
+      cancelAnimationFrame(retryRaf)
+      measure()
     }
     resize()
     const ro = new ResizeObserver(resize)
@@ -304,6 +320,7 @@ export function useGraph(
       // 动效期间不发射节点；悬停和点击按当前缩放算，否则收紧时命中位置会错
       effectsActiveRef.current = breathe.on
       frameScaleRef.current = opts.formScale * breatheScale
+      if (opts.centerXRef) cam.cx = canvas.width / (window.devicePixelRatio || 1) * opts.centerXRef.current
 
       const proj = project(nodesRef.current, cam, {
         mergeMode: m.on,
@@ -373,6 +390,7 @@ export function useGraph(
 
     return () => {
       running = false
+      cancelAnimationFrame(retryRaf)
       cancelAnimationFrame(rafRef.current)
       ro.disconnect()
     }
@@ -637,6 +655,19 @@ export function useGraph(
     }
   }, [canvasRef, opts.formScale, selectNode])
 
+  /**
+   * 立刻触发一轮呼吸。fromPhase 给 0 从头播（收紧→扩散），给 COLLAPSE_PORTION
+   * 则跳过收紧、直接从扩散起播——登录页开场要的就是「一开始就是扩散状态」。
+   */
+  const triggerBreathe = useCallback((fromPhase = 0) => {
+    const b = breatheRef.current
+    b.on = true
+    b.t = Math.min(0.999, Math.max(0, fromPhase))
+    particlesRef.current = []
+    flashesRef.current = []
+    pendingRef.current = {}
+  }, [])
+
   return {
     nodes: nodesRef.current,
     nodesRef,
@@ -651,6 +682,7 @@ export function useGraph(
     activeCategory: uiState.activeCategory,
     mergeOn: uiState.mergeOn,
     mergeT: uiState.mergeT,
-    adjacency: adjacencyRef.current
+    adjacency: adjacencyRef.current,
+    triggerBreathe,
   }
 }
