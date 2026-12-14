@@ -187,7 +187,7 @@ async function withDeadline(signal, operation) {
     }
 }
 /** Create on a fresh registry for each extraction; host scope is never model-controlled. */
-export function registerMemoryTools(registry, gateway, hostScope) {
+export function registerMemoryTools(registry, gateway, hostScope, preparePatch) {
     const scope = freezeMemoryTaskScope(hostScope);
     const issued = { memories: new Set(Object.keys(scope.expectedRevisions ?? {})), evidence: new Set(), validations: new Map(), cursors: new Map() };
     const references = new Set();
@@ -241,6 +241,11 @@ export function registerMemoryTools(registry, gateway, hostScope) {
         }
         for (const ref of requestRefs)
             references.add(ref);
+        // Model inference has its own deadline. Only the host RPC uses the gateway timer.
+        if (action === 'validate_memory_patch' && preparePatch) {
+            input = await preparePatch(input, signal);
+            signal.throwIfAborted();
+        }
         const method = gateway[ACTIONS[action]];
         const response = await withDeadline(signal, cancellation => method.call(gateway, input, scope, cancellation));
         const result = action === 'commit_memory_patch' && ['retryable', 'unavailable'].includes(response.status)

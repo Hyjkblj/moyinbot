@@ -135,6 +135,19 @@ def _discard_turns(subject: str, binding_id: str | None = None) -> None:
             tx.delete(key)
 
 
+def _retire_memory_parts(subject: str, parent_ref: str, status: str, at: str) -> None:
+    """Retire only parts still linked to this record, leaving independent evidence alone."""
+    for ref, part in _memories(subject):
+        if part.get("derivedFromMemoryRef") != parent_ref or part["status"] == "deleted":
+            continue
+        if status == "superseded" and part["status"] == "superseded":
+            continue
+        retired = {**part, "status": status, "updatedAt": at, "version": int(part["version"]) + 1}
+        if status == "deleted":
+            retired.update(content="[erased]", deletedAt=at)
+        current_state().put(_memory_prefix(subject) + ref, retired)
+
+
 @command
 def set_memory_status(account_id: int, memory_id: str, status: str,
                       connection: sqlite3.Connection | None = None) -> dict[str, Any] | None:
@@ -152,6 +165,8 @@ def set_memory_status(account_id: int, memory_id: str, status: str,
             return None
     now = _now()
     value = {**old, "status": status, "updatedAt": now, "version": int(old["version"]) + 1}
+    if status in {"deleted", "superseded"}:
+        _retire_memory_parts(subject, memory_id, status, now)
     if status == "active" and old.get("consentScope") == "memory_extraction":
         allowed_uses = old.get("allowedUses", ["memory_extraction"])
         if isinstance(allowed_uses, list) and "student_assistant" not in allowed_uses:
@@ -183,6 +198,9 @@ def update_memory(account_id: int, memory_id: str, *, content: Any, confidence: 
                 and _json(other["content"]) == _json(content)):
             raise ValueError("已存在相同的学生记忆")
     value = {**old, "content": content, "updatedAt": _now(), "version": int(old["version"]) + 1}
+    if content != old["content"]:
+        _retire_memory_parts(subject, memory_id, "superseded", value["updatedAt"])
+        value.pop("derivedFromMemoryRef", None)
     if old.get("sourceType") == "business_event" and old.get("evidenceRefs") and content != old["content"]:
         # A personal edit starts a new basis for the value. Its original OA
         # evidence still exists in the Session, and MemoryAgent can extract it again.

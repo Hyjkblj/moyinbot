@@ -3,6 +3,7 @@ import asyncio
 import logging
 from datetime import date
 
+from app.domain.memory_semantic_parts import requires_component_extraction
 from app.domain.sequence_contract import digest
 from app.repositories import excel_memory_jobs as jobs
 from app.services.content_template_engine import run_engine
@@ -19,7 +20,7 @@ _PROJECT = ("ref", "label", "value", "entityType", "subjectRef", "aliases",
 def _same_value(original, value, data_type):
     if data_type == "text":
         return (type(value) is type(original) is str and bool(value.strip())
-                and (value == original or (value in original and original.count(value) == 1)))
+                and value in original and original.find(value) == original.rfind(value))
     if data_type == "boolean":
         return type(value) is type(original) is bool and value == original
     if data_type == "number":
@@ -49,6 +50,9 @@ def _select(fields, items, resolution):
         if not comparable.issubset(refs):
             continue
         value = resolved.get("value")
+        if any(value == candidates[ref]["value"] and requires_component_extraction(
+                field["fieldLabel"], candidates[ref]["label"]) for ref in refs):
+            continue
         if all(_same_value(candidates[ref]["value"], value, field["dataType"]) for ref in refs):
             selections.append({"fieldId": field_id, "value": value})
     return selections

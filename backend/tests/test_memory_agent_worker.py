@@ -20,7 +20,10 @@ def test_runner_request_contains_scope_but_no_session_content():
 
 def test_runtime_path_is_the_fixed_packaged_core_entry():
     _, runner = worker._runtime_paths()
-    assert runner.as_posix().endswith("backend/runtime/memory-agent/job-runner.js")
+    assert runner.is_file()
+    assert runner.parent.as_posix().endswith("backend/runtime/memory-agent")
+    assert runner.name == ("job-runner.js" if runner.with_suffix(".js").is_file() else "job-runner.mts")
+    assert (runner.parent / "core/plugins/memory/run-memory-job.js").is_file()
 
 
 def test_response_validation_binds_recovery_handle_to_job():

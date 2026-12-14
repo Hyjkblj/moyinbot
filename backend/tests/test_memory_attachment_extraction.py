@@ -3,17 +3,26 @@ import copy
 import hashlib
 import io
 import json
+import os
+import subprocess
 import uuid
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from docx import Document
 from openpyxl import Workbook
 
 from app.core.database import get_connection
-from app.repositories import memory_agent_queries as queries, memory_document_sources as sources, memory_flow_sessions
-from app.repositories.memory_consistency_sources import form_prefill_memories, audit_memories
-from app.services.memory_agent_gateway import execute_request, execute_document_request
+from app.repositories import memory_agent_queries as queries
+from app.repositories import memory_document_sources as sources
+from app.repositories import memory_flow_sessions
+from app.repositories.memory_consistency_sources import (
+    audit_memories,
+    form_prefill_memories,
+    read_global_variable_collection,
+)
+from app.services.memory_agent_gateway import execute_document_request, execute_request
 from app.services.memory_document_parser import read_attachment
 
 pytest_plugins = ("test_memory_agent_gateway",)
@@ -71,9 +80,17 @@ def test_markdown_retains_code_and_quote_types_and_signed_continuation_is_needed
 
 
 @pytest.fixture
-def attachment(query_state):
+def attachment(query_state, request):
     tx, (first, _) = query_state
-    data = sample("docx")
+    filename = "开题.docx"
+    if getattr(request, "param", None) == "class":
+        filename = "学籍.xlsx"
+        book, output = Workbook(), io.BytesIO()
+        book.active.append(["班级名", "24软件工程3班"])
+        book.save(output)
+        data = output.getvalue()
+    else:
+        data = sample("docx")
     now = queries.now()
     node = {"id": "file-node", "kind": "file", "title": "开题报告"}
     with closing(get_connection()) as conn, conn:
@@ -85,7 +102,7 @@ def attachment(query_state):
         conn.execute("UPDATE flow_instances SET status='completed',completed_at=? WHERE id='instance-1'", (now,))
         conn.execute("INSERT INTO node_instances(id,flow_instance_id,node_key,status,attempt_no) VALUES('source-node','instance-1','file-node','approved',1)")
         conn.execute("INSERT INTO node_submissions(id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at) VALUES('submission','source-node',1,'source-key','{}','approved',?)", (now,))
-        conn.execute("INSERT INTO student_uploaded_files(id,node_instance_id,student_account_id,submission_id,storage_key,original_name,content_type,size_bytes,sha256,etag,created_at) VALUES('file','source-node',1,'submission','private/file','开题.docx','application/octet-stream',?,?,'etag',?)", (len(data), hashlib.sha256(data).hexdigest(), now))
+        conn.execute("INSERT INTO student_uploaded_files(id,node_instance_id,student_account_id,submission_id,storage_key,original_name,content_type,size_bytes,sha256,etag,created_at) VALUES('file','source-node',1,'submission','private/file',?,'application/octet-stream',?,?,'etag',?)", (filename, len(data), hashlib.sha256(data).hexdigest(), now))
         conn.execute("INSERT INTO flows(id,name,status,owner_id,created_at,updated_at) VALUES('target-flow','论文内容','published',1,?,?)", (now, now))
         conn.execute("INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at) VALUES('target-version','target-flow',1,?,'target-hash',1,?)", (json.dumps({"nodes": [{"id": "form", "kind": "form", "title": "学生信息", "infoFields": [{"id": "major", "type": "text", "label": "所学专业", "required": False}]}], "edges": []}), now))
         conn.execute("INSERT INTO flow_roster_entries(flow_id,student_no,name,created_at,updated_at,updated_by) VALUES('target-flow','1','Alice',?,?,1)", (now, now))
@@ -94,7 +111,7 @@ def attachment(query_state):
     parent = memory_flow_sessions._append_flow_event(first["path"], first["meta"], first["flow"],
         event_type="attachment.registered", key="attachment", actor="student", occurred_at=now,
         source={"entityType": "node_submission", "nodeKey": "file-node", "nodeInstanceId": "source-node", "submissionId": "submission", "attemptNo": 1},
-        payload={"attachment": {"resourceId": "file", "resourceType": "student_upload", "role": "submission", "originalName": "开题.docx", "sha256": hashlib.sha256(data).hexdigest(), "sizeBytes": len(data), "sourceVersion": 1}})
+        payload={"attachment": {"resourceId": "file", "resourceType": "student_upload", "role": "submission", "originalName": filename, "sha256": hashlib.sha256(data).hexdigest(), "sizeBytes": len(data), "sourceVersion": 1}})
     scope = copy.deepcopy(first["scope"])
     scope["sourceWatermarks"][first["sid"]] = 26
     response = execute_request({"action": "get_session_events", "scope": scope, "input": {"sessionRef": first["sid"], "fromSeq": 26}})
@@ -158,6 +175,104 @@ def test_attachment_to_memory_to_cross_flow_prefill_and_audit_then_rejection(att
         assert not audit_memories(conn, {"subject": env["session"]["subject"], "row": target})["items"]
     sources.reconcile_source_memories(limit=200)
     assert all(value["status"] == "superseded" for _, value in env["tx"].scan(f"subjects/{env['session']['subject']}/memories/"))
+
+
+def _expand_class_patch(patch):
+    backend = Path(__file__).resolve().parents[1]
+    node = backend.parent / ".local/node/bin" / ("node.exe" if os.name == "nt" else "node")
+    script = """
+        import { readFileSync } from 'node:fs';
+        import { createPatchPreparer } from './runtime/memory-agent/core/plugins/memory/semantic-parts.js';
+        import { parseMemoryInput } from './runtime/memory-agent/core/plugins/memory/protocol.js';
+        const patch = JSON.parse(readFileSync(0, 'utf8'));
+        const provider = { async complete(request) {
+          if (request.model !== 'test' || request.tools.length || !request.messages[0].content.includes('班级名'))
+            throw new Error('Missing field context or invalid provider request');
+          return { content: JSON.stringify({ parts: [
+            { predicate: 'grade_name', label: '年级', value: '24', span: [0,2] },
+            { predicate: 'major_name', label: '专业名称', value: '软件工程', span: [2,6] },
+            { predicate: 'class_index', label: '班级序号', value: '3班', span: [6,8] }
+          ] }) };
+        }};
+        const expanded = await createPatchPreparer({provider, model:'test'})(patch);
+        console.log(JSON.stringify(parseMemoryInput('validate_memory_patch', JSON.stringify(expanded))));
+    """
+    result = subprocess.run([str(node), "--input-type=module", "-e", script], cwd=backend, timeout=10,
+                            input=json.dumps(patch).encode(), capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("attachment", ["class"], indirect=True)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_xlsx_class_major_provenance_and_draft(attachment, legacy):
+    from app.repositories import memory_agent_fill
+    from app.repositories.flow_instances import _draft_value_hash
+    from app.services.content_template_engine import run_engine
+    from app.services.excel_memory_worker import _select
+
+    env = attachment
+    original = "24软件工程3班"
+    cell = next(row for row in read_file(env)["data"]["fragments"] if row["locator"]["cell"] == "B1")
+    patch = patch_for(env, cell["memoryEvidenceRef"], original)
+    patch["memories"][0]["content"]["entityType"] = "class"
+    patch["memories"][1]["content"].update(predicate="field-1796314991673", qualifiers={"label": "班级名"})
+    if not legacy:
+        patch = _expand_class_patch(patch)
+        assert len(patch["memories"]) == 5
+        invalid = copy.deepcopy(patch)
+        invalid["memories"][3]["content"]["qualifiers"]["span"] = [2, 5]
+        assert call(env, "validate_memory_patch", invalid)["status"] == "insufficient_evidence"
+    validated = call(env, "validate_memory_patch", patch)
+    assert validated["status"] == "ok", validated
+    receipt = call(env, "commit_memory_patch", {
+        **{k: validated["data"][k] for k in ("validatedPatchRef", "validationHash")},
+        "operationId": env["scope"]["operationId"]})
+    assert receipt["status"] == "ok", receipt
+    target = {"student_account_id": 1, "owner_id": 1, "submission_id": None,
+              "node_instance_id": "target-node", "flow_id": "target-flow"}
+    with closing(get_connection()) as conn:
+        items = read_global_variable_collection(conn, env["session"]["subject"], target,
+                                                purpose="workbook_prefill")["items"]
+    by_label = {item["label"]: item for item in items}
+    assert by_label["班级名"]["value"] == original
+    if not legacy:
+        assert by_label["专业名称"]["value"] == "软件工程"
+        assert by_label["专业名称"]["evidenceRefs"] == [cell["memoryEvidenceRef"]]
+        saved = env["tx"].get(f"subjects/{env['session']['subject']}/memories/{by_label['专业名称']['memoryRef']}")
+        assert saved["derivedFromMemoryRef"] == by_label["班级名"]["memoryRef"]
+        assert memory_agent_fill._memory_value(saved, {"predicate": "专业名", "dataType": "text"}) == "软件工程"
+        fields = [{"fieldId": "A2", "fieldLabel": "所学专业", "dataType": "text", "sheetName": "Sheet"}]
+        resolution = run_engine({"action": "resolve_workbook", "fields": fields, "candidates": items,
+                                 "allowed": {"A2": [item["ref"] for item in items]}})
+        assert _select(fields, items, resolution) == [{"fieldId": "A2", "value": "软件工程"}]
+
+    preview = memory_agent_fill.read_default_form_prefill("target-node", 1)
+    ref = next(item["ref"] for item in preview["task"]["memories"] if item["label"] == "班级名")
+    for value in (original, "软件工程"):
+        memory_agent_fill.apply_default_form_prefill("target-node", 1, preview["fingerprint"],
+            {"f1": {"sources": [{"ref": ref, "value": value}]}})
+        with closing(get_connection()) as conn:
+            draft = conn.execute("SELECT payload,memory_fill_json FROM node_drafts WHERE node_instance_id='target-node'").fetchone()
+        if value == original:
+            assert draft is None
+            continue
+        assert json.loads(draft["payload"]) == {"major": "软件工程"}
+        lineage = json.loads(draft["memory_fill_json"])["major"]
+        assert lineage["valueHash"] == _draft_value_hash("软件工程")
+        assert "学籍.xlsx" in lineage["sourceDescription"] and "B1" in lineage["sourceDescription"]
+    with closing(get_connection()) as conn, conn:
+        conn.execute("UPDATE node_submissions SET status='rejected' WHERE id='submission'")
+        for purpose in ("workbook_prefill", "form_prefill"):
+            assert not read_global_variable_collection(conn, env["session"]["subject"], target,
+                                                       purpose=purpose)["items"]
+    if not legacy:
+        from app.repositories.student_companion import set_memory_status, update_memory
+        parent_ref = by_label["班级名"]["memoryRef"]
+        child_key = f"subjects/{env['session']['subject']}/memories/{by_label['专业名称']['memoryRef']}"
+        update_memory(1, parent_ref, content="班级已更正")
+        assert env["tx"].get(child_key)["status"] == "superseded"
+        set_memory_status(1, parent_ref, "deleted")
+        assert env["tx"].get(child_key)["content"] == "[erased]"
 
 
 def test_unread_invented_and_metadata_only_document_facts_are_rejected(attachment):

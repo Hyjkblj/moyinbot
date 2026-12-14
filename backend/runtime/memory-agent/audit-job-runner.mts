@@ -181,7 +181,7 @@ function fieldName(label: string): string {
 }
 
 function fieldCore(label: string): string {
-  let core = fieldName(label);
+  let core = fieldName(label).replace(/:$/u, '').trim();
   for (;;) {
     const simplified = core
       .replace(/^(?:学生|本人|当前|所学|计划|拟|所属|所在)/u, '')
@@ -194,6 +194,7 @@ function fieldCore(label: string): string {
 function requiresComponentExtraction(targetLabel: string, sourceLabel: string): boolean {
   const target = fieldCore(targetLabel);
   const source = fieldCore(sourceLabel);
+  if (['专业', 'major_name'].includes(target) && ['班级', '专业班级', 'class_name'].includes(source)) return true;
   return target.length >= 2 && source.length > target.length && source.includes(target);
 }
 

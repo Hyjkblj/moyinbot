@@ -5,6 +5,7 @@ from typing import Literal, TypedDict
 
 from app.core.extension_state import current_state, subject_key
 from app.domain.form_fields import normalize_form_fields
+from app.domain.memory_semantic_parts import label_for, normalize_predicate, verified_part
 from app.domain.sequence_contract import digest
 from app.repositories import memory_agent_queries as queries
 from app.repositories.branch_state import resolve_routes
@@ -89,6 +90,20 @@ def _entity_value(value):
     return None
 
 
+def _fact_label(content):
+    predicate = content.get("predicate")
+    if not isinstance(predicate, str) or not predicate.strip():
+        return None
+    qualifiers = content.get("qualifiers")
+    if isinstance(qualifiers, dict):
+        if qualifiers.get("derivedFrom"):
+            return label_for(predicate)
+        label = qualifiers.get("label")
+        if isinstance(label, str) and label.strip() and len(label) <= 128:
+            return label.strip()
+    return label_for(predicate) or predicate
+
+
 def _project(content, node):
     category = content["category"]
     label = content.get("entityType") if category == "entity" else content.get("predicate")
@@ -98,11 +113,15 @@ def _project(content, node):
     item = {"label": label, "value": value}
     if category == "entity":
         item["entityType"] = label
-    elif node["kind"] == "form":
-        for field in normalize_form_fields(node.get("infoFields", [])):
-            if label in {field["id"], field["answerKey"], field["label"]}:
-                item["fieldLabel"] = field["label"]
-                break
+    else:
+        display = _fact_label(content)
+        if display and display != label:
+            item["fieldLabel"] = display
+        if node["kind"] == "form":
+            for field in normalize_form_fields(node.get("infoFields", [])):
+                if label in {field["id"], field["answerKey"], field["label"]}:
+                    item["fieldLabel"] = field["label"]
+                    break
     if isinstance(content.get("qualifiers"), dict) and content["qualifiers"]:
         item["qualifiers"] = content["qualifiers"]
     if isinstance(content.get("aliases"), list):
@@ -127,10 +146,25 @@ def _form_source(connection, content, evidence, source, ledger_events, submissio
         return None
 
     fields = normalize_form_fields(node.get("infoFields", []))
-    named = [field for field in fields if content.get("predicate") in {
+    qualifiers = content.get("qualifiers") or {}
+    if not isinstance(qualifiers, dict):
+        return None
+    derived = "derivedFrom" in qualifiers or "sourcePredicate" in qualifiers
+    predicate = qualifiers.get("sourcePredicate") if derived else content.get("predicate")
+    if predicate is not None and not isinstance(predicate, str):
+        return None
+    named = [field for field in fields if predicate in {
         field["id"], field["label"], field["answerKey"],
     }]
-    matches = [field for field in (named or fields) if submitted.get(field["answerKey"]) == value]
+    if derived:
+        canonical = normalize_predicate(predicate)
+        if not named and canonical:
+            named = [field for field in fields if normalize_predicate(field["label"]) == canonical]
+        if len(named) != 1 or not verified_part(content, submitted.get(named[0]["answerKey"])):
+            return None
+        matches = named
+    else:
+        matches = [field for field in (named or fields) if submitted.get(field["answerKey"]) == value]
     if len(matches) != 1 or matches[0]["type"] not in {"text", "textarea"}:
         return None
     field = matches[0]
@@ -139,15 +173,20 @@ def _form_source(connection, content, evidence, source, ledger_events, submissio
                                         (submission_id,)).fetchone()
         submissions[submission_id] = json.loads(submission["payload_snapshot"])
     if (sum(item["answerKey"] == field["answerKey"] for item in fields) != 1
-            or submissions[submission_id].get(field["answerKey"]) != value):
+            or submissions[submission_id].get(field["answerKey"]) != submitted[field["answerKey"]]):
         return None
-    return {"label": field["label"], "value": value, "flowTitle": row["flow_title"],
+    return {"label": label_for(content["predicate"]) if derived else field["label"],
+            "value": value, "flowTitle": row["flow_title"],
             "nodeTitle": node.get("title") or row["node_key"], "submittedAt": row["submitted_at"],
             "submissionId": submission_id, "fieldId": field["id"]}
 
 
 def _document_source(content, evidence, source):
-    from app.repositories.memory_document_sources import FRAGMENT_TYPE, supported_value, source_description
+    from app.repositories.memory_document_sources import (
+        FRAGMENT_TYPE,
+        source_description,
+        supported_value,
+    )
     events = list(evidence.values())
     fragments = [event for event in events if event["eventType"] == FRAGMENT_TYPE]
     if not fragments or content.get("category") != "fact":
@@ -159,7 +198,7 @@ def _document_source(content, evidence, source):
     if not value.strip() or len(value) > 2000:
         return None
     node, row = source
-    label = content.get("predicate")
+    label = _fact_label(content)
     if not isinstance(label, str) or not label.strip():
         return None
     return {"label": label, "value": value, "flowTitle": row["flow_title"],

@@ -4,7 +4,7 @@ import { ToolRegistry } from '../../core/tools/registry.js';
 import { freezeMemoryTaskScope, normalizeMemoryResult } from './protocol.js';
 import { registerMemoryTools } from './tools.js';
 import { MEMORY_BYTES_PER_RESULT } from './types.js';
-import { expandPatchWithParts, createPartLookup, stampRuleIds, CANONICAL_PREDICATES } from './semantic-parts.js';
+import { createPatchPreparer } from './semantic-parts.js';
 import { buildSkillPrompt } from '../skills/loader.js';
 /** Keeps exact receipt-recovery state available when a cancelled/provider-failed run throws. */
 export class MemoryExtractionJobError extends Error {
@@ -27,11 +27,6 @@ export async function runMemoryExtractionJob(options) {
     const receipts = [];
     let pendingCommit;
     const gateway = options.gateway;
-    const allowedPredicates = options.partPredicates ?? CANONICAL_PREDICATES;
-    const partLookupFactory = options.partLookupFactory
-        ?? (() => (typeof options.provider?.complete === 'function' && allowedPredicates.length > 0
-            ? createPartLookup((prompt, partSignal) => options.provider.complete({ messages: [{ role: 'user', content: prompt }] }, { signal: partSignal }), allowedPredicates)
-            : null));
     const tools = new ToolRegistry();
     registerMemoryTools(tools, {
         ...(gateway.documentEvidence ? { documentEvidence: gateway.documentEvidence.bind(gateway) } : {}),
@@ -39,17 +34,7 @@ export async function runMemoryExtractionJob(options) {
         searchSessions: (input, trusted, signal) => gateway.searchSessions(input, trusted, signal),
         searchMemories: (input, trusted, signal) => gateway.searchMemories(input, trusted, signal),
         getMemoryDetails: (input, trusted, signal) => gateway.getMemoryDetails(input, trusted, signal),
-        validateMemoryPatch: async (input, trusted, signal) => {
-            let expanded = input;
-            try {
-                const lookup = partLookupFactory();
-                const parts = lookup ? expandPatchWithParts(input.memories, lookup) : input.memories;
-                expanded = { ...input, memories: stampRuleIds(parts, CANONICAL_PREDICATES) };
-            } catch {
-                expanded = input;
-            }
-            return gateway.validateMemoryPatch(expanded, trusted, signal);
-        },
+        validateMemoryPatch: (input, trusted, signal) => gateway.validateMemoryPatch(input, trusted, signal),
         commitMemoryPatch: async (input, trusted, signal) => {
             // Persist in host-owned run state before dispatch: cancellation can hide a committed response.
             pendingCommit = Object.freeze({ input: Object.freeze(structuredClone(input)), scope: freezeMemoryTaskScope(trusted) });
@@ -64,7 +49,7 @@ export async function runMemoryExtractionJob(options) {
             }
             return result;
         },
-    }, scope);
+    }, scope, createPatchPreparer(options));
     const prompt = new SystemPromptBuilder();
     if (options.systemPrompt)
         prompt.add({ id: 'host-instructions', content: options.systemPrompt });

@@ -40,6 +40,19 @@ test('extracts the major component from a combined major-and-class value', async
   });
 });
 
+test('extracts only the major from a historical class name', async () => {
+  const input = {
+    flowTitle: '学生登记', nodeTitle: '学籍信息',
+    fields: [{ ref: 'f1', label: '专业名' }],
+    memories: [{ ref: 'm1', label: '班级名', value: '24软件工程3班', flowTitle: '新生登记', nodeTitle: '基本信息' }],
+  };
+  for (const value of ['软件工程', '24软件工程3班', '网络工程']) {
+    const matches = { f1: { sources: [{ ref: 'm1', value }] } };
+    const result = await matchFormFields(input, config, modelResponse({ matches }));
+    assert.deepEqual(result.matches, value === '软件工程' ? matches : {});
+  }
+});
+
 test('rejects a whole compound major-and-class value for a major-only field', async () => {
   const result = await matchFormFields({
     flowTitle: '学生信息收集确认',

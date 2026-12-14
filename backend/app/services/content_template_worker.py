@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from app.core.config import settings
+from app.domain.memory_semantic_parts import requires_component_extraction
 from app.repositories import content_template_jobs as jobs
 from app.services.content_template_engine import compile_source, run_engine
 from app.services.memory_consistency_runner import model_config
@@ -12,7 +13,6 @@ logger = logging.getLogger(__name__)
 
 def _verified_values(job, result):
     """Validate returned values against the host-issued candidates, then re-render."""
-    import json
     from app.repositories.content_template_sources import allowed_candidates
     definitions = {row["name"]: row for row in job["variables"]}
     candidates = {row["ref"]: row for row in job["capture"]["candidates"]}
@@ -42,6 +42,8 @@ def _verified_values(job, result):
             original = candidates[ref]["value"]
             if isinstance(value, str):
                 valid &= isinstance(original, str) and value in original and original.find(value) == original.rfind(value)
+                if value == original and requires_component_extraction(definition["query"], candidates[ref]["label"]):
+                    valid = False
             elif type(value) in {int, float} and type(value) is not bool:
                 import re
                 if isinstance(original, str) and re.fullmatch(r"-?\d+(?:\.\d+)?\s*(?:分)?", original.strip()):

@@ -1,4 +1,7 @@
+import pytest
+
 from app.repositories.memory_consistency_sources import _form_source
+from app.services.excel_memory_worker import _select
 
 
 def _node():
@@ -29,3 +32,40 @@ def test_form_source_matches_field_by_qualifier_label():
                         _ledger("24软件工程3班"), {"s1": {"k1": "24软件工程3班"}})
     assert item is not None
     assert item["fieldId"] == "k1"
+
+
+def test_derived_major_requires_the_full_class_in_both_authorized_sources():
+    original = "24软件工程3班"
+    qualifiers = {"sourcePredicate": "k1", "derivedFrom": "class1", "span": [2, 6]}
+
+    def read(*, submitted=original, stored=original, **changes):
+        content = {"category": "fact", "predicate": "major_name", "value": "软件工程",
+                   "qualifiers": {**qualifiers, **changes}}
+        return _form_source(None, content, {"sourceRef": {"submissionId": "s1"}}, _node(),
+                            _ledger(submitted), {"s1": {"k1": stored}})
+
+    item = read()
+    assert (item["fieldId"], item["label"], item["value"]) == ("k1", "专业名称", "软件工程")
+    assert read(sourcePredicate="class_name") == item
+    assert read(stored="24软件工程4班") is None
+    assert read(span=[2, 5]) is None
+    assert read(sourcePredicate="other") is None
+    assert read(derivedFrom="") is None
+    assert read(submitted=original * 2, stored=original * 2) is None
+
+
+@pytest.mark.parametrize("label", ["班级名", "班级名称", "班级", "所在班级", "专业班级名", "class_name"])
+def test_workbook_major_requires_a_unique_component_and_consistent_sources(label):
+    fields = [{"fieldId": "A2", "fieldLabel": "所学专业", "dataType": "text"}]
+    items = [{"ref": "m1", "label": label, "value": "24软件工程3班"}]
+
+    def select(value, *refs):
+        return _select(fields, items, {"values": {"A2": {"status": "resolved", "value": value}},
+                                       "dependencies": {"A2": list(refs)}})
+
+    assert select("软件工程", "m1") == [{"fieldId": "A2", "value": "软件工程"}]
+    assert not select("24软件工程3班", "m1")
+    assert not select("网络工程", "m1")
+    items.append({"ref": "m2", "label": label, "value": "24网络工程3班"})
+    assert not select("软件工程", "m1")
+    assert not select("软件工程", "m1", "m2")

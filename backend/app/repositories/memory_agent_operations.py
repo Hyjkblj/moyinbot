@@ -5,11 +5,17 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.core.extension_state import current_state
+from app.domain.memory_semantic_parts import verified_part
 from app.domain.sequence_contract import digest, encode, now
+from app.repositories import memory_agent_jobs as jobs
 from app.repositories import memory_agent_queries as queries
 from app.repositories import memory_candidate_supports as supports
-from app.repositories.student_companion import ALLOWED_MEMORY_TYPES, _check_capacity, _content
-from app.repositories import memory_agent_jobs as jobs
+from app.repositories.student_companion import (
+    ALLOWED_MEMORY_TYPES,
+    _check_capacity,
+    _content,
+    _retire_memory_parts,
+)
 
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z")
 _FORBIDDEN_CONTENT = {
@@ -169,6 +175,24 @@ def _recheck_evidence(scope, hashes):
     return evidence
 
 
+def _check_part(candidate, originals):
+    content = candidate["content"]
+    if not isinstance(content, dict) or content.get("category") != "fact":
+        return
+    qualifiers = content.get("qualifiers", {})
+    if not {"sourcePredicate", "derivedFrom"}.intersection(qualifiers):
+        return
+    parent = originals.get(_reference(qualifiers.get("derivedFrom")))
+    source = parent and parent["content"]
+    _require(isinstance(source, dict) and source.get("category") == "fact"
+             and not source.get("qualifiers", {}).get("derivedFrom")
+             and source["predicate"] == qualifiers.get("sourcePredicate")
+             and all(source.get(k) == content.get(k) for k in ("subjectMemoryRef", "subjectLocalRef"))
+             and all(candidate.get(k) == parent.get(k) for k in (
+                 "memoryType", "sourceSessionRefs", "evidenceRefs", "validFrom", "validUntil"))
+             and verified_part(content, source["value"]), "insufficient_evidence")
+
+
 def _evaluate(patch, scope, subject):
     patch = copy.deepcopy(patch)
     _object(patch, ("baseRevisions", "memories", "relations", "continuations"),
@@ -204,16 +228,18 @@ def _evaluate(patch, scope, subject):
             _require(isinstance(content.get("name"), str) and 0 < len(content["name"]) <= 512)
             local_entities[candidate["localRef"]] = _entity_key(content)
 
+    originals = {candidate["localRef"]: candidate for candidate in patch["memories"]}
     old_records = current_state().scan(f"subjects/{subject}/memories/")
     seen_content = {}
     seen_keys = {}
     seen_intervals = {}
     update_targets = set()
     for candidate in patch["memories"]:
+        _check_part(candidate, originals)
         sessions = _refs(candidate["sourceSessionRefs"])
         candidate_refs = _refs(candidate["evidenceRefs"])
         evidence.update(_evidence(scope, candidate_refs, sessions))
-        from app.repositories.memory_document_sources import supported_value, approved_event
+        from app.repositories.memory_document_sources import approved_event, supported_value
         candidate_events = [evidence[ref]["event"] for ref in candidate_refs]
         _require(all(approved_event(event, completed_only=True) for event in candidate_events), "stale_reference")
         if any(event.get("eventType") == "flow.document_fragment" for event in candidate_events):
@@ -451,6 +477,12 @@ def _apply(subject, prepared, patch, evidence, scope, validation_hash):
         }
         if candidate.get("comparisonKey"):
             record["comparisonKey"] = candidate["comparisonKey"]
+        if isinstance(content, dict) and content.get("category") == "fact":
+            parent = content.get("qualifiers", {}).get("derivedFrom")
+            if parent:
+                record["derivedFromMemoryRef"] = local_refs[parent]
+        if old and old["content"] != content:
+            _retire_memory_parts(subject, ref, "superseded", at)
         _check_capacity(subject, ref, record)
         tx.put(key, record)
         revisions[ref] = record["version"]

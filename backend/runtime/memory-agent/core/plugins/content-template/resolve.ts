@@ -3,7 +3,7 @@ import { ToolRegistry } from '../../core/tools/registry.js'
 import { SystemPromptBuilder } from '../../core/system-prompt/builder.js'
 import type { LlmProvider } from '../../core/llm/provider.js'
 import { normalizeValue } from './render.ts'
-import { buildSkillPrompt } from '../../skills/loader.js'
+import { buildSkillPrompt } from '../skills/loader.js'
 import type { VariableDefinition, VariableValue } from './types.ts'
 
 export interface Candidate { ref: string; label: string; value: string | number | boolean | string[]; context: string }
@@ -51,7 +51,9 @@ export async function resolveTemplateVariables(task: ResolutionTask, provider?: 
       execute(value) { if (accepted) return { accepted: false }; mappings = value; accepted = true; return { accepted: true } },
     })
     const prompt = new SystemPromptBuilder()
-  prompt.add({ id: 'content-variables', content: buildSkillPrompt('template-variables') })
+    prompt.add({ id: 'content-variables', content: buildSkillPrompt('template-variables') })
+    prompt.add({ id: 'compound-fields', content:
+      'Use the exact unique substring for a component of a compound field. For example, 班级名 23土木工程5班 supplies 专业名称 土木工程. Omit ambiguous mappings.' })
     await new Agent({ provider, tools, systemPrompt: prompt, model, maxSteps: 3,
       store: { async load() { return [] }, async append() {} } }).run(JSON.stringify(task), signal ? { signal } : {})
   }

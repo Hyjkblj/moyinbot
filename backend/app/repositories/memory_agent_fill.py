@@ -1,8 +1,8 @@
 """Host-owned scopes, source checks and atomic adoption for student memory fill."""
 from __future__ import annotations
 
-import math
 import json
+import math
 import re
 import unicodedata
 import uuid
@@ -13,12 +13,13 @@ from app.core.database import get_connection
 from app.core.extension_state import command, current_state, subject_key
 from app.domain.form_fields import normalize_form_answers, normalize_form_fields
 from app.domain.memory_fill_form import form_fill_mappings
+from app.domain.memory_semantic_parts import normalize_predicate, requires_component_extraction
 from app.domain.workflow_runtime import node_by_key, pending_node_status
 from app.repositories import memory_agent_queries as memory_queries
 from app.repositories import memory_flow_sessions, personal_filling
+from app.repositories.branch_state import node_is_ready
 from app.repositories.flow_instances import _draft_value_hash, _json_object
 from app.repositories.flow_runtime_state import effective_deadline, version_config
-from app.repositories.branch_state import node_is_ready
 from app.repositories.memory_consistency_sources import form_prefill_memories
 from app.services.memory_fill_artifacts import workbook_target
 from app.services.security import utc_now_iso
@@ -398,9 +399,13 @@ def _memory_value(record: dict, field: dict, mapped_source: dict | None = None):
         if value != mapped_source["value"]:
             return None
     else:
-        if (category != "fact" or not isinstance(content.get("predicate"), str)
-                or _match_key(content["predicate"]) != _match_key(field["predicate"])
-                or content.get("qualifiers")):
+        if category != "fact" or not isinstance(content.get("predicate"), str):
+            return None
+        qualifiers = content.get("qualifiers") or {}
+        if record.get("derivedFromMemoryRef") and record.get("sourceType") == "business_event":
+            if content["predicate"] != normalize_predicate(field["predicate"]):
+                return None
+        elif _match_key(content["predicate"]) != _match_key(field["predicate"]) or qualifiers:
             return None
         value = content.get("value")
     form_field = field.get("formField", {})
@@ -978,29 +983,6 @@ def _default_prefill_snapshot(connection, node_instance_id, account_id):
     return target, memory["items"], fingerprint
 
 
-def _field_core(label: str) -> str:
-    value = " ".join(unicodedata.normalize("NFKC", label).strip().split()).casefold()
-    prefixes = ("学生", "本人", "当前", "所学", "计划", "拟", "所属", "所在")
-    suffixes = ("名称", "名字", "信息", "内容", "情况", "类别", "类型", "字段", "填写", "名")
-    while value:
-        previous = value
-        prefix = next((item for item in prefixes if value.startswith(item)), None)
-        suffix = next((item for item in suffixes if value.endswith(item)), None)
-        if prefix:
-            value = value[len(prefix):]
-        if suffix and value.endswith(suffix):
-            value = value[:-len(suffix)]
-        if value == previous:
-            break
-    return value
-
-
-def _requires_component_extraction(target_label: str, source_label: str) -> bool:
-    target = _field_core(target_label)
-    source = _field_core(source_label)
-    return len(target) >= 2 and len(source) > len(target) and target in source
-
-
 def _verified_semantic_prefill(match, memories, target_label: str):
     if not isinstance(match, dict) or set(match) != {"sources"}:
         return None
@@ -1023,7 +1005,7 @@ def _verified_semantic_prefill(match, memories, target_label: str):
         if (not isinstance(original, str) or not extracted.strip()
                 or extracted not in original
                 or original.index(extracted) != original.rindex(extracted)
-                or (extracted == original and _requires_component_extraction(target_label, item.get("label", "")))):
+                or (extracted == original and requires_component_extraction(target_label, item.get("label", "")))):
             return None
         selected.append(item)
         values.append(extracted)
@@ -1080,7 +1062,7 @@ def apply_default_form_prefill(node_instance_id: str, account_id: int, fingerpri
             if not _fits_text_field(value, field["formField"]):
                 continue
             options[field["fieldId"]] = {
-                **item, "valueHash": _draft_value_hash(value),
+                **item, "value": value, "valueHash": _draft_value_hash(value),
                 "sourceDescription": _form_source_description(item["flowTitle"], item["label"], item["submittedAt"])
                     + (" · " + item["documentSource"] if item.get("documentSource") else ""),
             }

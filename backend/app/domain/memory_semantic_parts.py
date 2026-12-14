@@ -1,6 +1,7 @@
 """Canonical predicates for splitting composite student values into minimal parts."""
 
 import re
+import unicodedata
 
 MAX_PARTS = 8
 
@@ -42,11 +43,17 @@ PREDICATES = {
 # normalized Chinese label -> canonical predicate
 _LABEL_INDEX = {
     "专业": "major_name",
+    "专业名": "major_name",
+    "所学专业": "major_name",
     "所在专业": "major_name",
     "专业名称": "major_name",
     "学院": "college_name",
     "学院名称": "college_name",
     "班级": "class_name",
+    "班级名": "class_name",
+    "所在班级": "class_name",
+    "专业班级": "class_name",
+    "专业班级名称": "class_name",
     "班级名称": "class_name",
     "专业班级名": "class_name",
     "班级序号": "class_index",
@@ -97,6 +104,44 @@ def normalize_predicate(value):
 def label_for(predicate):
     """Return the Chinese display label for a canonical predicate."""
     return PREDICATES.get(predicate)
+
+
+def verified_part(content, original):
+    """Recheck a proposed part against its original source, never a normalized copy."""
+    qualifiers = content.get("qualifiers")
+    if not isinstance(qualifiers, dict) or not isinstance(original, str):
+        return False
+    value = content.get("value")
+    span = qualifiers.get("span")
+    if (content.get("category") != "fact" or not isinstance(content.get("predicate"), str)
+            or content["predicate"] not in PREDICATES
+            or not all(isinstance(qualifiers.get(k), str) and qualifiers[k].strip()
+                       for k in ("derivedFrom", "sourcePredicate"))
+            or not isinstance(value, str) or not value.strip() or value == original
+            or not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)):
+        return False
+    start, end = span
+    return (0 <= start < end <= len(original) and original[start:end] == value
+            and original.find(value) == original.rfind(value))
+
+
+def _field_core(label):
+    value = _compact(unicodedata.normalize("NFKC", label)).rstrip(":").strip()
+    while value:
+        previous = value
+        value = re.sub(r"^(学生|本人|当前|所学|计划|拟|所属|所在)", "", value)
+        value = re.sub(r"(名称|名字|信息|内容|情况|类别|类型|字段|填写|名)$", "", value)
+        if value == previous:
+            break
+    return value
+
+
+def requires_component_extraction(target_label, source_label):
+    """A class can contain a major even when the source label omits the word 专业."""
+    target, source = _field_core(target_label), _field_core(source_label)
+    if normalize_predicate(target) == "major_name" and normalize_predicate(source) == "class_name":
+        return True
+    return len(target) >= 2 and len(source) > len(target) and target in source
 
 
 def compose_from_units(value, units):
