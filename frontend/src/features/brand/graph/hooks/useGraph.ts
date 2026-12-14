@@ -43,6 +43,7 @@ export interface UseGraphOptions {
   // 新节点的文本内容；不给就沿用锚点的
   noteFor?: (index: number, cat: Category) => string
   // 球心放在画布宽度的哪个位置（0~1）。画布铺满整页而球要留在左栏时用。
+  autoBreathe?: boolean
   focusX?: number
   // 漂动片段的数量；0 = 不画
   fragmentCount?: number
@@ -267,7 +268,7 @@ export function useGraph(
       const cycle = cycleRef.current
 
       // 已经跑起来的呼吸会跑完，中途拖拽不掐断它。
-      if (idle && !breathe.on && now >= cycle.nextAt) {
+      if (opts.autoBreathe !== false && idle && !breathe.on && now >= cycle.nextAt) {
         cycle.nextAt = now + CYCLE_EVERY_MS
         breathe.on = true
         breathe.t = 0

@@ -205,6 +205,7 @@ export function BrandGraph({
     },
     counts: { base: NODE_COUNT, left: 1, right: 1 },
     mergeSep: 1.35,
+    autoBreathe: false,
     formScale: centerXRef ? 1.18 : 1,
     noteFor: (index: number, cat: Category) =>
       `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
