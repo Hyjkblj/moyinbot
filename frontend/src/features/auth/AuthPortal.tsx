@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { BrandGraph } from "../brand/BrandGraph";
 import { AccountHistoryPicker } from "./AccountHistoryPicker";
 import { useLoginIntro } from "./LoginIntro";
+import "./loginIntro.css";
 import { authApi, type AuthIdentity, type AuthRole } from "./authApi";
 import {
   forgetRememberedAccount,
@@ -119,7 +120,7 @@ export function AuthPortal({
   ) : null;
 
   return (
-    <main className={`role-auth-page is-immersive is-intro-${intro.phase}`}>
+    <main className={`role-auth-page is-immersive is-intro-${intro.phase} ${chosen ? "has-auth-form" : "has-auth-chooser"}`}>
       <section className="role-auth-brand">
         <BrandGraph
           centerXRef={intro.centerXRef}
@@ -127,24 +128,21 @@ export function AuthPortal({
           onReady={intro.start}
         />
       </section>
-      {/* 开场期间浮在屏幕正中的字：随图谱落定出现，卡片滑入后退场 */}
-      {intro.phase === "settle" || intro.phase === "enter" ? (
+      {/* 字标在球体落定时展开，选择身份后淡出 */}
+      {mode === "login" ? (
         <div className="login-intro-wordmark" aria-hidden="true">
           {"MOYIN".split("").map((letter, index) => (
             <span
               key={`${letter}-${index}`}
               className="login-intro-letter"
-              style={{ ["--i" as string]: index }}
+              style={{ ["--start" as string]: `${2 - index}em` }}
             >
               {letter}
             </span>
           ))}
         </div>
       ) : null}
-      {intro.phase !== "ready" ? (
-        <p className="login-intro-hint">轻点任意位置继续</p>
-      ) : null}
-      <section className="role-auth-main">
+      <section className="role-auth-main" inert={intro.phase === "burst"}>
         {mode === "login" && !chosen ? (
           <div className="role-auth-chooser">
             <div className="auth-role-switch" role="group" aria-label="选择登录身份">

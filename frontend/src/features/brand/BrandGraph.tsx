@@ -129,7 +129,7 @@ export function BrandGraph({
   /** 外部动画驱动的球心水平位置（0~1）；不传就用 focusX */
   centerXRef?: { current: number };
   /** 图谱首次绘制后回调，拿到它就能触发呼吸（登录页开场用） */
-  onReady?: (api: { triggerBreathe: (fromPhase?: number) => void }) => void;
+  onReady?: (api: { triggerBreathe: (fromPhase?: number, onSettled?: () => void) => void }) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selected, setSelected] = useState<{ node: NodeSpec; deg: number } | null>(null);

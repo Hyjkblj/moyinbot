@@ -53,7 +53,7 @@ export interface UseGraphOptions {
 export interface GraphApi {
   nodes: NodeSpec[]
   /** 立刻触发一轮呼吸；fromPhase 0 = 从头（先收紧），COLLAPSE_PORTION = 直接扩散 */
-  triggerBreathe: (fromPhase?: number) => void
+  triggerBreathe: (fromPhase?: number, onSettled?: () => void) => void
   selectNode: (i: number) => void
   setCategory: (key: string | null) => void
   setMerge: (on: boolean, t?: number) => void
@@ -102,7 +102,7 @@ export function useGraph(
   /** 进入这个路由的时间；动效按停留时长触发，不按鼠标活动 */
   const mountedAtRef = useRef(performance.now())
   /** 呼吸：收到球心一点再弹开，t 从 0 走到 1 */
-  const breatheRef = useRef({ on: false, t: 0 })
+  const breatheRef = useRef<{ on: boolean; t: number; onSettled?: () => void }>({ on: false, t: 0 })
   /** 下一轮动效的最早开始时间 */
   const cycleRef = useRef({ nextAt: 0 })
   /** 动效进行中：不发射节点，也不让粒子落地 */
@@ -188,7 +188,7 @@ export function useGraph(
       canvas.height = Math.round(rect.height * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const cam = camRef.current
-      cam.cx = rect.width * (opts.focusX ?? 0.5)
+      cam.cx = rect.width * (opts.centerXRef?.current ?? opts.focusX ?? 0.5)
       cam.cy = rect.height / 2
       cam.scale = Math.min(rect.width, rect.height) * (rect.width < 560 ? 0.38 : 0.455)
       // 画布变了就重排片段：球的大小跟着变，能放片段的地方也跟着变
@@ -288,6 +288,9 @@ export function useGraph(
         if (breathe.t >= 1) {
           breathe.on = false
           breathe.t = 0
+          const onSettled = breathe.onSettled
+          breathe.onSettled = undefined
+          onSettled?.()
         } else if (breathe.t < COLLAPSE_PORTION) {
           // 收紧：加速收进，最后带着速度撞进球心一点
           const k = breathe.t / COLLAPSE_PORTION
@@ -659,8 +662,9 @@ export function useGraph(
    * 立刻触发一轮呼吸。fromPhase 给 0 从头播（收紧→扩散），给 COLLAPSE_PORTION
    * 则跳过收紧、直接从扩散起播——登录页开场要的就是「一开始就是扩散状态」。
    */
-  const triggerBreathe = useCallback((fromPhase = 0) => {
+  const triggerBreathe = useCallback((fromPhase = 0, onSettled?: () => void) => {
     const b = breatheRef.current
+    b.onSettled = onSettled
     b.on = true
     b.t = Math.min(0.999, Math.max(0, fromPhase))
     particlesRef.current = []
