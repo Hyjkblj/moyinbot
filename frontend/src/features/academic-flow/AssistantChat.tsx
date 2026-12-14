@@ -52,8 +52,8 @@ export function AssistantChat({ session, audience, active, question, onAction, g
   const [reload, setReload] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const control = useRef<AbortController | null>(null);
-  const retry = useRef<{ fingerprint: string; requestId: string }>();
-  const contextKey = useRef<string>();
+  const retry = useRef<{ fingerprint: string; requestId: string } | undefined>(undefined);
+  const contextKey = useRef<string | undefined>(undefined);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const stop = useCallback(() => { controller.current?.abort(); controller.current = null; setSending(false); }, []);

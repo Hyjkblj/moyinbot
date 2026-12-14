@@ -2,7 +2,7 @@ import { useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 export function AuditReportDialog({ dialogRef, title, subtitle, passed, reviewedAt, reason, returnLabel, children }: {
-  dialogRef: RefObject<HTMLDialogElement>;
+  dialogRef: RefObject<HTMLDialogElement | null>;
   title: string;
   subtitle: string;
   passed: boolean | null;

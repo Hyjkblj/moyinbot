@@ -71,7 +71,7 @@ export interface GraphApi {
 }
 
 export function useGraph(
-  canvasRef: React.RefObject<HTMLCanvasElement>,
+  canvasRef: React.RefObject<HTMLCanvasElement | null>,
   opts: UseGraphOptions,
   onSelect?: (node: NodeSpec | null, deg: number) => void,
   // node 为 null 表示移出；x/y 是节点在画布 CSS 像素中的位置

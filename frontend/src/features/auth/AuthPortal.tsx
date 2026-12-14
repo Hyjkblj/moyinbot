@@ -1,4 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Modal } from "@heroui/react";
+import { X } from "lucide-react";
 
 import { BrandGraph } from "../brand/BrandGraph";
 import { AccountHistoryPicker } from "./AccountHistoryPicker";
@@ -20,6 +22,7 @@ type AuthForm = {
 };
 
 const EMPTY_AUTH_FORM: AuthForm = { confirm: "", identifier: "", name: "", password: "" };
+const PENDING_LOGIN_MODAL_ROLE = "moyin:pending-login-modal-role";
 
 export function AuthPortal({
   mode,
@@ -45,6 +48,38 @@ export function AuthPortal({
   const [submitting, setSubmitting] = useState(false);
   // 登录页先只给两个按钮；选好身份才展开对应的表单卡片。
   const [chosen, setChosen] = useState(mode !== "login");
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (mode !== "login") return;
+    try {
+      const pendingRole = window.sessionStorage.getItem(PENDING_LOGIN_MODAL_ROLE);
+      if (pendingRole === null) return;
+      window.sessionStorage.removeItem(PENDING_LOGIN_MODAL_ROLE);
+      if (pendingRole === role) {
+        setChosen(true);
+        setLoginModalOpen(true);
+      }
+    } catch {
+      // Storage can be disabled. The normal role chooser remains available.
+    }
+  }, [mode, role]);
+
+  const openLoginModalForRole = (nextRole: AuthRole) => {
+    setChosen(true);
+    setError("");
+    if (nextRole === role) {
+      setLoginModalOpen(true);
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(PENDING_LOGIN_MODAL_ROLE, nextRole);
+    } catch {
+      // Continue the existing route navigation if session storage is unavailable.
+    }
+    onNavigate("login", nextRole);
+  };
+
   const fieldPrefix = `${role}-${mode}`;
   const minimumPasswordLength = role === "student" && mode === "login" ? 3 : 8;
   const identifierIsValid = role === "teacher"
@@ -119,72 +154,21 @@ export function AuthPortal({
     />
   ) : null;
 
-  return (
-    <main className={`role-auth-page is-immersive is-intro-${intro.phase} ${chosen ? "has-auth-form" : "has-auth-chooser"}`}>
-      <section className="role-auth-brand">
-        <BrandGraph
-          centerXRef={intro.centerXRef}
-          className="role-auth-brand-graph"
-          onReady={intro.start}
-        />
-      </section>
-      {/* 字标在球体落定时展开，选择身份后淡出 */}
-      {mode === "login" ? (
-        <div className="login-intro-wordmark" aria-hidden="true">
-          {"MOYIN".split("").map((letter, index) => (
-            <span
-              key={`${letter}-${index}`}
-              className="login-intro-letter"
-              style={{ ["--start" as string]: `${2 - index}em` }}
-            >
-              {letter}
-            </span>
-          ))}
-        </div>
-      ) : null}
-      <section className="role-auth-main" inert={intro.phase === "burst"}>
-        {mode === "login" && !chosen ? (
-          <div className="role-auth-chooser">
-            <div className="auth-role-switch" role="group" aria-label="选择登录身份">
-              <button
-                aria-pressed={role === "student"}
-                className="auth-role-login"
-                onClick={() => {
-                  setChosen(true);
-                  if (role !== "student") onNavigate("login", "student");
-                }}
-                type="button"
-              >
-                学生登录
-                <span aria-hidden="true">→</span>
-              </button>
-              <button
-                aria-pressed={role === "teacher"}
-                className="auth-role-login"
-                onClick={() => {
-                  setChosen(true);
-                  if (role !== "teacher") onNavigate("login", "teacher");
-                }}
-                type="button"
-              >
-                教师登录
-                <span aria-hidden="true">→</span>
-              </button>
-            </div>
-          </div>
-        ) : (
+  const authCard = (
         <div className="role-auth-card">
           <form
-            className="role-auth-form"
+            className={`role-auth-form ${mode === "login" ? "!border-0 !bg-transparent !p-0 !shadow-none" : ""}`}
             autoComplete={mode === "login" ? "off" : "on"}
             id={`${fieldPrefix}-auth-form`}
             name={`${fieldPrefix}-auth-form`}
             onSubmit={submit}
           >
+            {mode !== "login" ? (
             <header className="role-auth-form-header">
               <h2>{role === "teacher" ? "发布者" : "用户"}{mode === "register" ? "注册" : "登录"}</h2>
               <p>{role === "teacher" ? "进入流程设计与管理工作台" : "查看并继续个人填写流程"}</p>
             </header>
+            ) : null}
             <div
               className="account-history-control"
               onBlur={(event) => {
@@ -282,8 +266,7 @@ export function AuthPortal({
                   className="auth-role-login"
                   onClick={() => {
                     if (role === "student") return;
-                    setChosen(false);
-                    onNavigate("login", "student");
+                    openLoginModalForRole("student");
                   }}
                   type="button"
                 >
@@ -295,8 +278,7 @@ export function AuthPortal({
                   className="auth-role-login"
                   onClick={() => {
                     if (role === "teacher") return;
-                    setChosen(false);
-                    onNavigate("login", "teacher");
+                    openLoginModalForRole("teacher");
                   }}
                   type="button"
                 >
@@ -307,8 +289,85 @@ export function AuthPortal({
             ) : null}
           </form>
         </div>
-        )}
+  );
+
+  return (
+    <main className={`role-auth-page is-immersive is-intro-${intro.phase} ${chosen ? "has-auth-form" : "has-auth-chooser"}`}>
+      <section className="role-auth-brand">
+        <BrandGraph
+          centerXRef={intro.centerXRef}
+          className="role-auth-brand-graph"
+          onReady={intro.start}
+        />
       </section>
+      {/* 字标在球体落定时展开，选择身份后淡出 */}
+      {mode === "login" ? (
+        <div className="login-intro-wordmark" aria-hidden="true">
+          {"MOYIN".split("").map((letter, index) => (
+            <span
+              key={`${letter}-${index}`}
+              className="login-intro-letter"
+              style={{ ["--start" as string]: `${2 - index}em` }}
+            >
+              {letter}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <section className="role-auth-main" inert={intro.phase === "burst"}>
+        {mode === "login" ? (
+          <div className="role-auth-chooser">
+            <div className="auth-role-switch" role="group" aria-label="选择登录身份">
+              <button
+                aria-pressed={role === "student"}
+                className="auth-role-login"
+                onClick={() => openLoginModalForRole("student")}
+                type="button"
+              >
+                学生登录
+                <span aria-hidden="true">→</span>
+              </button>
+              <button
+                aria-pressed={role === "teacher"}
+                className="auth-role-login"
+                onClick={() => openLoginModalForRole("teacher")}
+                type="button"
+              >
+                教师登录
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {mode !== "login" ? authCard : null}
+      </section>
+      {mode === "login" ? (
+        <Modal.Backdrop
+          className="bg-overlay/65 backdrop-blur-md"
+          isOpen={loginModalOpen}
+          onOpenChange={(isOpen) => {
+            setLoginModalOpen(isOpen);
+            setChosen(isOpen);
+          }}
+          variant="blur"
+        >
+          <Modal.Container placement="center" scroll="inside" size="md">
+            <Modal.Dialog className="relative w-full gap-5 rounded-3xl border border-border/70 bg-surface text-foreground shadow-2xl ring-1 ring-black/10">
+              <Modal.CloseTrigger className="z-10 grid size-9 place-items-center rounded-full border border-border/70 bg-surface/90 text-muted shadow-sm transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                <X aria-hidden="true" className="size-4" />
+              </Modal.CloseTrigger>
+              <Modal.Header className="relative gap-2 pr-10 text-left [&_.modal__heading]:text-2xl [&_.modal__heading]:font-semibold [&_.modal__heading]:tracking-tight">
+                <div aria-hidden="true" className="pointer-events-none absolute -inset-x-8 -top-8 h-28 bg-linear-to-br from-accent-soft/70 via-surface/20 to-transparent" />
+                <Modal.Heading>{role === "teacher" ? "发布者" : "用户"}登录</Modal.Heading>
+                <p className="text-sm leading-6 text-muted">{role === "teacher" ? "进入流程设计与管理工作台" : "查看并继续个人填写流程"}</p>
+              </Modal.Header>
+              <Modal.Body className="text-foreground">
+                {authCard}
+              </Modal.Body>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      ) : null}
     </main>
   );
 }
