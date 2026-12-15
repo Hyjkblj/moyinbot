@@ -15,6 +15,7 @@ import pytest
 from docx import Document
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 
 from app.api.routes.bot_documents import router
 from app.core.config import SuperAdminConfig, settings
@@ -34,6 +35,33 @@ def docx_bytes():
     row.cells[0].text, row.cells[1].text = "姓名", "学号"
     output = BytesIO()
     word.save(output)
+    return output.getvalue()
+
+
+def xlsx_bytes():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "通知"
+    sheet.append(["事项", "截止时间"])
+    sheet.append(["课程材料", "周五之前"])
+    sheet["C2"] = "=1+1"
+    workbook.create_sheet("说明").append(["请按通知填写"])
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def xls_bytes():
+    import xlwt
+
+    workbook = xlwt.Workbook()
+    sheet = workbook.add_sheet("名单")
+    sheet.write(0, 0, "姓名")
+    sheet.write(0, 1, "提交要求")
+    sheet.write(1, 0, "林同学")
+    sheet.write(1, 1, "周五前提交")
+    output = BytesIO()
+    workbook.save(output)
     return output.getvalue()
 
 
@@ -104,6 +132,30 @@ def test_real_text_pdf_is_extracted(document_client):
     assert "before Friday" in response.json()["blocks"][0]["text"]
 
 
+def test_real_xlsx_is_extracted_with_sheet_row_and_formula_text(document_client):
+    client, _ = document_client
+    data = xlsx_bytes()
+    target = PATH + "?filename=notice.xlsx"
+    response = client.post(target, content=data, headers=headers(target, data))
+    assert response.status_code == 200, response.text
+    blocks = response.json()["blocks"]
+    assert any("工作表：通知" in block["text"] and "课程材料" in block["text"] for block in blocks)
+    assert any("工作表：说明" in block["text"] and "请按通知填写" in block["text"] for block in blocks)
+    assert any("C2==1+1" in block["text"] for block in blocks)
+    assert all(block["locator"].startswith("工作表 ") for block in blocks)
+
+
+def test_real_xls_is_extracted_with_sheet_and_cell_locations(document_client):
+    client, _ = document_client
+    data = xls_bytes()
+    target = PATH + "?" + urlencode({"filename": "名单.xls"})
+    response = client.post(target, content=data, headers=headers(target, data))
+    assert response.status_code == 200, response.text
+    blocks = response.json()["blocks"]
+    assert any("工作表：名单" in block["text"] and "林同学" in block["text"] for block in blocks)
+    assert any("B2=周五前提交" in block["text"] for block in blocks)
+
+
 @pytest.mark.parametrize("change", ["unsigned", "body", "filename", "platform"])
 def test_missing_or_tampered_signature_is_rejected(document_client, change):
     client, _ = document_client
@@ -123,6 +175,7 @@ def test_missing_or_tampered_signature_is_rejected(document_client, change):
 
 @pytest.mark.parametrize("name,data", [
     ("old.doc", b"legacy binary"), ("fake.docx", b"not a zip"),
+    ("fake.xlsx", b"not a zip"), ("fake.xls", b"not a legacy Excel file"),
     ("../outside.docx", b"not a path"), ("https://example.test/a.pdf", b"%PDF-"),
 ])
 def test_invalid_documents_and_path_or_url_names_are_rejected(document_client, name, data):

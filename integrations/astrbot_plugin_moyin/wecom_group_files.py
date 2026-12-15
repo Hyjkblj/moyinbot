@@ -15,14 +15,29 @@ from .notification_errors import NotificationDeliveryError
 from .wecom_cli import WecomCliRunner, WecomCliSettings
 
 MAX_BYTES = 50 * 1024 * 1024
+SUPPORTED_GROUP_EXTENSIONS = frozenset({".docx", ".pdf", ".xlsx", ".xls"})
+SUPPORTED_GROUP_FORMATS_TEXT = "DOCX、PDF 或 Excel（XLSX/XLS）"
+SUPPORTED_GROUP_SUFFIX_PATTERN = "(?:" + "|".join(
+    re.escape(suffix[1:])
+    for suffix in sorted(SUPPORTED_GROUP_EXTENSIONS, key=len, reverse=True)
+) + ")"
 
 
 def requested_filenames(question: str) -> set[str]:
     """Require full filename tokens; a missing-prefixed name cannot match a suffix."""
-    quoted = re.findall(r'["“「《]([^"”」》\n]+\.(?:docx|pdf))["”」》]', question, re.I)
+    quoted = re.findall(
+        rf'["“「《]([^"”」》\n]+\.' rf'{SUPPORTED_GROUP_SUFFIX_PATTERN})["”」》]',
+        question,
+        re.IGNORECASE,
+    )
     remainder = re.sub(r'["“「《][^"”」》\n]+["”」》]', ' ', question)
-    tokens = re.findall(r'[^\s，。！？、；：()（）「」“”"\'《》/\\<>:=]+\.(?:docx|pdf)'
-                        r'(?=$|[\s，。！？、；：()（）「」“”"\'《》])', remainder, re.I)
+    tokens = re.findall(
+        rf'[^\s，。！？、；：()（）「」“”"\'《》/\\<>:=]+\.'
+        rf'{SUPPORTED_GROUP_SUFFIX_PATTERN}'
+        rf'(?=$|[\s，。！？、；：()（）「」“”"\'《》])',
+        remainder,
+        re.IGNORECASE,
+    )
     return {name.casefold() for name in (*quoted, *tokens)}
 
 
@@ -108,7 +123,7 @@ class WecomGroupFileReader(WecomCliRunner):
             if (Path(name.replace("\\", "/")).name != name
                     or any(ord(c) < 32 for c in name)):
                 raise ValueError("群附件文件名无效")
-            if Path(name).suffix.lower() not in {".docx", ".pdf"}:
+            if Path(name).suffix.lower() not in SUPPORTED_GROUP_EXTENSIONS:
                 continue
             if not isinstance(media, str) or not 1 <= len(media) <= 256:
                 raise ValueError("群附件缺少有效下载标识")
@@ -134,7 +149,9 @@ class WecomGroupFileReader(WecomCliRunner):
             if not requested.issubset({item["name"].casefold() for item in files}):
                 raise ValueError("最近 15 分钟未找到全部指定文件，请核对完整文件名并用空格或引号分隔")
             files = [item for item in files if item["name"].casefold() in requested]
-        elif ".docx" in question.lower() or ".pdf" in question.lower():
+        elif any(
+            suffix in question.casefold() for suffix in SUPPORTED_GROUP_EXTENSIONS
+        ):
             raise ValueError("最近 15 分钟未找到指定文件，请核对文件名或重新发送")
         if len(files) > 3:
             raise ValueError("最近文档超过 3 份，请在问题中写明完整文件名")

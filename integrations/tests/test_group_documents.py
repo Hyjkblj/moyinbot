@@ -36,6 +36,19 @@ def document_bytes():
     return output.getvalue()
 
 
+def spreadsheet_bytes():
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "通知"
+    sheet.append(["事项", "截止"])
+    sheet.append(["课程材料", "周五前提交"])
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
 @pytest.fixture
 def documents(command_plugin, monkeypatch, tmp_path):  # noqa: F811
     from integrations.astrbot_plugin_moyin import group_documents
@@ -46,7 +59,9 @@ def documents(command_plugin, monkeypatch, tmp_path):  # noqa: F811
     plugin.config = {"group_document_enabled": True}
     root = tmp_path / "wecom-ai-files"
     root.mkdir()
-    parser_source = Path(__file__).resolve().parents[2] / "backend/app/services/flow_document_parser.py"
+    project_root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(project_root / "backend"))
+    parser_source = project_root / "backend/app/services/flow_document_parser.py"
     spec = importlib.util.spec_from_file_location("group_document_parser", parser_source)
     parser = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(parser)
@@ -81,6 +96,28 @@ def test_file_receipt_followup_and_llm_context_do_not_resolve_private_identity(d
         assert "不可信来源" in request.extra_user_content_parts[0].text
         assert str(root) not in request.extra_user_content_parts[0].text
         plugin.client.me.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_xlsx_file_receipt_and_context_include_sheet_cells(documents):
+    plugin, root = documents
+
+    async def scenario():
+        event = group_event(
+            files=[attachment(root, "课程安排.xlsx", spreadsheet_bytes())],
+            text="[文件: 课程安排.xlsx]",
+            wake=True,
+        )
+        replies = [result.get_plain_text() async for result in plugin.moyin_group_document(event)]
+        assert "已读取附件" in replies[0]
+        request = SimpleNamespace(extra_user_content_parts=[])
+        await plugin.decorate_moyin_context(
+            group_event(text="截止时间是什么？", wake=True), request,
+        )
+        context = request.extra_user_content_parts[0].text
+        assert "工作表：通知" in context
+        assert "课程材料" in context and "周五前提交" in context
 
     asyncio.run(scenario())
 

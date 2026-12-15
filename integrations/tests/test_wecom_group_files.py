@@ -5,17 +5,30 @@ import asyncio
 import json
 import sys
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from openpyxl import Workbook
 
 from test_group_documents import document_bytes, documents, group_event  # noqa: F401
 from test_moyin_commands import plugin as command_plugin  # noqa: F401
 
 from integrations.astrbot_plugin_moyin.wecom_cli import WecomCliRunner, WecomCliSettings
 from integrations.astrbot_plugin_moyin.wecom_group_files import WecomGroupFileReader, group_mappings
+
+
+def xlsx_bytes():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "报名表"
+    sheet.append(["姓名", "材料"])
+    sheet.append(["林同学", "周五前提交"])
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 class FakeReader(WecomGroupFileReader):
@@ -187,6 +200,38 @@ def test_quoted_filename_with_spaces_is_exact(tmp_path):
     reader = FakeReader(tmp_path / "cli", names=["my notice.docx", "notice.docx"])
     files = asyncio.run(reader.recent_files("opaque-cli-group", '读取 "my notice.docx"'))
     assert [item["fileName"] for item in files] == ["my notice.docx"]
+
+
+@pytest.mark.parametrize("extension", [".xlsx", ".xls"])
+def test_requested_excel_filename_is_recognized(tmp_path, extension):
+    from integrations.astrbot_plugin_moyin.wecom_group_files import requested_filenames
+    from integrations.astrbot_plugin_moyin.group_documents import GroupDocuments
+
+    reader = FakeReader(tmp_path / "cli", names=[f"登记表{extension}"])
+    reader.data = xlsx_bytes()
+    files = asyncio.run(reader.recent_files(
+        "opaque-cli-group",
+        f'请读取 "登记表{extension}"',
+    ))
+    assert [item["fileName"] for item in files] == [f"登记表{extension}"]
+    assert requested_filenames(f"读取 登记表{extension}") == {f"登记表{extension}".casefold()}
+    assert GroupDocuments.is_document_question(f"读取 登记表{extension}")
+
+
+def test_cli_downloaded_xlsx_is_parsed_into_group_context(documents, tmp_path):
+    plugin, _ = documents
+    reader = configured(plugin, tmp_path)
+    reader.names = ["登记表.xlsx"]
+    reader.data = xlsx_bytes()
+
+    async def scenario():
+        event = group_event(text="读取 登记表.xlsx", wake=True)
+        assert await _replies(plugin, event) == []
+        context = plugin.group_documents.context(event)
+        assert "工作表：报名表" in context
+        assert "林同学" in context and "周五前提交" in context
+
+    asyncio.run(scenario())
 
 
 def test_download_size_limit_and_cancellation_cleanup(tmp_path, monkeypatch):

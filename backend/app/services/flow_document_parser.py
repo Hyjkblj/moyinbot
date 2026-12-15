@@ -1,13 +1,109 @@
-"""Bounded DOCX/PDF extraction with stable evidence blocks and no external fetches."""
+"""Bounded DOCX/PDF/Excel extraction with stable evidence blocks and no external fetches."""
 import hashlib
+from datetime import date, datetime, time
 from io import BytesIO
 from pathlib import PurePosixPath
+from typing import Any
 from zipfile import BadZipFile, ZipFile
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_CHARS = 100_000
 MAX_PAGES = 500
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLS_MIME = "application/vnd.ms-excel"
+_OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
+
+
+def _excel_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    return str(value)
+
+
+def _excel_row_text(sheet_name: str, row_number: int, cells: list[tuple[str, str]]) -> str:
+    return " | ".join(
+        [f"工作表：{sheet_name}", f"第 {row_number} 行"]
+        + [f"{coordinate}={value}" for coordinate, value in cells]
+    )
+
+
+def _excel_cell_text(entry: dict) -> str:
+    if entry.get("valueType") == "formula":
+        formula = entry.get("formula")
+        cached = entry.get("cachedValue")
+        if formula:
+            rendered = str(formula)
+            if cached is not None:
+                rendered += f"（缓存值：{_excel_value(cached)}）"
+            return rendered
+        return "公式单元格（未执行公式）"
+    value = entry.get("displayValue", entry.get("value"))
+    return _excel_value(value)
+
+
+def _append_excel_rows(entries, issues: list[dict], append) -> None:
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    active_row = None
+    cells: list[tuple[str, str]] = []
+    has_content = False
+
+    def flush_row() -> None:
+        nonlocal has_content
+        if active_row is None or not cells:
+            return
+        sheet_name, row_number = active_row
+        append(
+            _excel_row_text(sheet_name, row_number, cells),
+            "table",
+            locator=f"工作表 {sheet_name} 第 {row_number} 行",
+        )
+        has_content = True
+
+    try:
+        for entry in entries:
+            locator = entry.get("locator", {})
+            sheet_name = locator.get("sheet")
+            address = locator.get("cell")
+            if not isinstance(sheet_name, str) or not isinstance(address, str):
+                continue
+            row_number, _ = coordinate_to_tuple(address)
+            row_key = (sheet_name, row_number)
+            if active_row is not None and active_row != row_key:
+                flush_row()
+                cells = []
+            active_row = row_key
+            value = _excel_cell_text(entry)
+            if value:
+                cells.append((address, value))
+        flush_row()
+    finally:
+        entries.close()
+    if issues and has_content:
+        append(
+            "工作簿包含未读取的隐藏工作表、图片或对象，部分内容可能缺失，请人工核对。",
+            "image",
+            locator="Excel 工作簿",
+        )
+
+
+def _append_xlsx_blocks(data: bytes, append) -> None:
+    from app.services.memory_document_parser import _check_package, _xlsx_entries
+
+    issues: list[dict] = []
+    _check_package(data, "xlsx")
+    entries = _xlsx_entries(data, {}, False, issues)
+    _append_excel_rows(entries, issues, append)
+
+
+def _append_xls_blocks(data: bytes, append) -> None:
+    from app.services.memory_text_parser import xls_entries
+
+    issues: list[dict] = []
+    _append_excel_rows(xls_entries(data, {}, False, issues), issues, append)
 
 
 def inspect_document(data, filename):
@@ -16,8 +112,19 @@ def inspect_document(data, filename):
     suffix = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
     if suffix == ".pdf" and data.startswith(b"%PDF-"):
         return "application/pdf"
+    if suffix == ".xlsx" and data.startswith(b"PK"):
+        from app.services.memory_document_parser import _check_package
+
+        _check_package(data, "xlsx")
+        return XLSX_MIME
+    if suffix in {".xlsx", ".xls"} and data.startswith(_OLE_MAGIC):
+        if "EncryptedPackage".encode("utf-16-le") in data:
+            raise ValueError("Excel 文档已加密，请解除密码后上传")
+        if suffix == ".xls":
+            return XLS_MIME
+        raise ValueError("文件格式与 Excel 扩展名不匹配")
     if suffix != ".docx" or not data.startswith(b"PK"):
-        raise ValueError("仅支持真实的 DOCX 或 PDF 文档")
+        raise ValueError("仅支持真实的 DOCX、PDF 或 Excel 文档")
     try:
         with ZipFile(BytesIO(data)) as archive:
             infos = archive.infolist()
@@ -104,6 +211,10 @@ def parse_document(data, document, *, ocr_budget=None):
             raise
         except Exception as exc:
             raise ValueError("PDF 解析失败，请检查文件是否损坏") from exc
+    elif mime == XLSX_MIME:
+        _append_xlsx_blocks(data, append)
+    elif mime == XLS_MIME:
+        _append_xls_blocks(data, append)
     else:
         from docx import Document
         from docx.table import Table

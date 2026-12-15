@@ -1209,7 +1209,9 @@ class Main(star.Star):
             lines.append("已读取附件：" + "、".join(result["parsed"]) + "。15 分钟内可 @墨印 询问文件内容。")
         if result["errors"]:
             lines.append("附件解析未完成：" + "；".join(result["errors"]))
-        yield event.plain_result("\n".join(lines) or "未取得可解析附件，请重新发送 DOCX 或文本 PDF。")
+        yield event.plain_result(
+            "\n".join(lines) or "未取得可解析附件，请重新发送 DOCX、PDF 或 Excel 文件。"
+        )
 
     @filter.custom_filter(ConfiguredPublicFilter, priority=-5)
     async def moyin_public_help(self, event: AstrMessageEvent):

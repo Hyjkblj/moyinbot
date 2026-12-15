@@ -14,7 +14,13 @@ from astrbot.core.message.components import File
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 from .client import MoyinApiError, SenderContext
-from .wecom_group_files import WecomGroupFileReader, group_mappings
+from .wecom_group_files import (
+    SUPPORTED_GROUP_EXTENSIONS,
+    SUPPORTED_GROUP_FORMATS_TEXT,
+    SUPPORTED_GROUP_SUFFIX_PATTERN,
+    WecomGroupFileReader,
+    group_mappings,
+)
 
 MAX_BYTES = 50 * 1024 * 1024
 CONTEXT_CHARS = 20_000
@@ -32,7 +38,12 @@ class GroupDocuments:
     @staticmethod
     def is_document_question(text: str) -> bool:
         """Avoid CLI history requests for ordinary group conversation."""
-        return bool(re.search(r"文件|文档|附件|材料|通知|截止|提交时间|groupdocument|\.docx|\.pdf", text, re.I))
+        return bool(re.search(
+            r"文件|文档|附件|材料|通知|截止|提交时间|groupdocument|"
+            rf"\.{SUPPORTED_GROUP_SUFFIX_PATTERN}",
+            text,
+            re.IGNORECASE,
+        ))
 
     def wants_cli(self, event: Any, config: Any, text: str) -> bool:
         return bool(self.matches(event, config) and config.get("group_document_cli_groups")
@@ -85,7 +96,10 @@ class GroupDocuments:
                     chat_id, question, {media: doc["sizeBytes"] for media, doc in known.items()},
                 ), timeout=60)
                 if not files:
-                    raise ValueError("最近 15 分钟未找到可读取的 DOCX 或文本 PDF，请重新发文件后再 @提问")
+                    raise ValueError(
+                        f"最近 15 分钟未找到可读取的 {SUPPORTED_GROUP_FORMATS_TEXT}，"
+                        "请重新发文件后再 @提问"
+                    )
                 selected = []
                 for file in files:
                     cached = known.get(file["mediaId"]) if file["data"] is None else None
@@ -115,8 +129,8 @@ class GroupDocuments:
             raise ValueError("附件为空或总大小超过 50 MB")
         if (not name or Path(name.replace("\\", "/")).name != name
                 or any(ord(char) < 32 for char in name)
-                or Path(name).suffix.lower() not in {".docx", ".pdf"}):
-            raise ValueError("仅支持有效文件名的 DOCX 或文本 PDF")
+                or Path(name).suffix.lower() not in SUPPORTED_GROUP_EXTENSIONS):
+            raise ValueError(f"仅支持有效文件名的 {SUPPORTED_GROUP_FORMATS_TEXT}")
         sha256 = hashlib.sha256(data).hexdigest()
         self.context(event)
         key = (str(event.get_platform_id()), str(event.get_group_id()))
@@ -197,8 +211,10 @@ class GroupDocuments:
                         raise ValueError("附件总大小超过 50 MB 或不是有效文件")
                     if not name or Path(name.replace("\\", "/")).name != name:
                         raise ValueError("附件文件名无效")
-                    if Path(name).suffix.lower() not in {".docx", ".pdf"}:
-                        raise ValueError("仅支持 DOCX 或文本 PDF；旧 DOC 请另存为 DOCX")
+                    if Path(name).suffix.lower() not in SUPPORTED_GROUP_EXTENSIONS:
+                        raise ValueError(
+                            f"仅支持 {SUPPORTED_GROUP_FORMATS_TEXT}；旧 DOC 请另存为 DOCX"
+                        )
 
                     def read_bounded():
                         with path.open("rb") as stream:
