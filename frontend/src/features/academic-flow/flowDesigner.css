@@ -934,7 +934,11 @@
 }
 
 .dag-canvas {
-  background-image: none;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-position: 0 0;
+  background-size: 20px 20px;
   min-width: 100%;
   min-height: 0;
   position: relative;
