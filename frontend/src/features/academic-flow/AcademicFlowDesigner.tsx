@@ -1151,10 +1151,6 @@ function AcademicStandaloneHeader({
           <path d="m15 18-6-6 6-6" />
         </svg>
       </button>
-      <div className="academic-product-mark">
-        <span className="logo-mark">OA</span>
-        <strong>教务流程采集设计器</strong>
-      </div>
       {currentLabel ? (
         <nav aria-label="当前位置" className="academic-header-breadcrumb">
           <span>首页</span>
