@@ -14,7 +14,15 @@ export default defineConfig({
       // node fs watcher throws EBUSY on the dot-directory itself. Ignoring it by glob
       // alone leaves the watcher attaching before the pattern applies, so polling is
       // enabled as well: it never takes a per-file watch handle on the staging dir.
-      ignored: ["**/.*.tmpdir*", "**/.*.tmpdir*/**", "**/*.tmp"],
+      ignored: [
+        "**/.*.tmpdir*",
+        "**/.*.tmpdir*/**",
+        "**/*.tmp",
+        "**/.tmp-chrome-cdp",
+        "**/.tmp-chrome-cdp/**",
+        "**/.tmp-chrome-probe",
+        "**/.tmp-chrome-probe/**",
+      ],
       usePolling: true,
       interval: 300,
     }
