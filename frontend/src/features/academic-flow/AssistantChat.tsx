@@ -190,7 +190,7 @@ export function AssistantChat({ session, audience, active, question, onAction, g
   const prompts = audience === "student"
     ? session ? ["这个任务需要我完成什么？", "这个任务下一步怎么做？"] : ["我还有哪些流程没有完成？", "查看我的流程进度"]
     : session ? ["当前任务进展如何？", "请解释当前任务的主要要求。"] : ["哪些流程已全部完成？", "查看我的流程进度"];
-  return <section className="assistant-chat" aria-label={isStuBuddy ? "StuBuddy 学伴" : session ? "当前任务 Chat" : "通用 Chat"}>
+  return <section className={`assistant-chat${isStuBuddy ? " is-stubuddy" : ""}`} aria-label={isStuBuddy ? "StuBuddy 学伴" : session ? "当前任务 Chat" : "通用 Chat"}>
     <div className="assistant-chat-context">
       <div><strong>{isStuBuddy ? "StuBuddy" : session?.flowName ?? "通用对话"}</strong>{session && <small>{session.kind === "student_node" ? session.nodeTitle
         : session.kind === "teacher_export" ? "当前导出任务" : session.scope === "saved_draft" ? "已保存草稿" : "已发布版本"}</small>}</div>

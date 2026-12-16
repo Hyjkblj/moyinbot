@@ -202,6 +202,7 @@
 .is-styled-assistant .assistant-chat-answer { padding: 2px 2px 8px; }
 .is-styled-assistant .assistant-chat-turn small { color: var(--assistant-muted); }
 .is-styled-assistant .assistant-chat-compose { padding-top: 12px; border-color: #e5ecf4; }
+.assistant-chat.is-stubuddy .assistant-chat-compose { border-top: 0; }
 .is-styled-assistant .assistant-chat-compose textarea { border-color: #d6e1ee; border-radius: 10px; background: #f8faff; padding: 10px 12px; caret-color: #175cd3; }
 .is-styled-assistant .assistant-chat-compose textarea::placeholder { color: #586e8a; }
 .is-styled-assistant .assistant-chat-compose-actions { margin-top: 10px; }
