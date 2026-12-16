@@ -1020,6 +1020,7 @@
   isolation: isolate;
   max-width: 448px;
   border-color: #dce6f5;
+  border-top: 0;
   background: linear-gradient(155deg, #fff 0%, #fbfdff 58%, #f3f7ff 100%);
   box-shadow:
     0 32px 96px rgb(2 12 30 / 40%),
