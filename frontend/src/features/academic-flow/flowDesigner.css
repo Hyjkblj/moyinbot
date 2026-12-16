@@ -951,6 +951,11 @@
   min-width: 1200px;
   min-height: 1000px;
   transform-origin: 0 0;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-position: 0 0;
+  background-size: 32px 32px;
 }
 
 .dag-canvas.is-panning {
