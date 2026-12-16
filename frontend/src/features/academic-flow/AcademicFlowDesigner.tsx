@@ -1390,8 +1390,15 @@ function FlowNodeCanvas({
       const centerY = rectangles.length
         ? (Math.min(...rectangles.map(rect => rect.top)) + Math.max(...rectangles.map(rect => rect.bottom))) / 2 - origin.top
         : (layoutBounds.top + layoutBounds.bottom) * zoom / 2;
+      const canvasStyle = window.getComputedStyle(canvas);
+      const visibleWidth = canvas.clientWidth
+        - Number.parseFloat(canvasStyle.paddingLeft || "0")
+        - Number.parseFloat(canvasStyle.paddingRight || "0");
+      const visibleHeight = canvas.clientHeight
+        - Number.parseFloat(canvasStyle.paddingTop || "0")
+        - Number.parseFloat(canvasStyle.paddingBottom || "0");
       initiallyCentered.current = true;
-      setViewportOffset({ x: canvas.clientWidth / 2 - centerX, y: canvas.clientHeight / 2 - centerY });
+      setViewportOffset({ x: visibleWidth / 2 - centerX, y: visibleHeight / 2 - centerY });
     };
     center();
     const observer = new ResizeObserver(center);
