@@ -129,11 +129,12 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     if (isStuBuddy) { void applyConversationControl("clear"); return; }
     stop(); setTurns([]); setError(""); setMessage(""); setFieldIds(undefined); contextKey.current = undefined;
   };
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (controller.current || control.current || !message.trim() || (isStuBuddy && (!stuBuddy || loading))) return;
-    const outgoing = message.trim();
-    const context = session ? requestContext(session, fieldIds) : generalContext ?? { kind: "general" as const };
+  const submit = async (event?: FormEvent, quickMessage?: string) => {
+    event?.preventDefault();
+    const outgoing = (quickMessage ?? message).trim();
+    if (controller.current || control.current || !outgoing || (isStuBuddy && (!stuBuddy || loading))) return;
+    const context = session ? requestContext(session, quickMessage === undefined ? fieldIds : undefined) : generalContext ?? { kind: "general" as const };
+    if (quickMessage !== undefined) { setMessage(outgoing); setFieldIds(undefined); }
     const abort = new AbortController();
     controller.current = abort;
     setSending(true); setError("");
@@ -203,7 +204,10 @@ export function AssistantChat({ session, audience, active, question, onAction, g
       {!turns.length && !loading && <div className="assistant-chat-welcome">
         <span className="assistant-empty-mark"><AssistantIcon name="assistant" size={30} /></span>
         <h3>{audience === "student" ? "今天有什么需要帮忙？" : "今天需要处理什么？"}</h3>
-        <div className="assistant-question-shortcuts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={sending || studentUnavailable} onClick={() => { setMessage(prompt); setFieldIds(undefined); setError(""); inputRef.current?.focus(); }}><AssistantIcon name="chat" size={15} /><span>{prompt}</span></button>)}</div>
+        <div className="assistant-question-shortcuts">{prompts.map((prompt) => <button type="button" key={prompt} disabled={sending || studentUnavailable} onClick={() => {
+          if (isStuBuddy && !session) { void submit(undefined, prompt); return; }
+          setMessage(prompt); setFieldIds(undefined); setError(""); inputRef.current?.focus();
+        }}><AssistantIcon name="chat" size={15} /><span>{prompt}</span></button>)}</div>
       </div>}
       {!loading && turns.map((turn) => <article className="assistant-chat-turn" key={turn.reply.requestId}>
         <div className="assistant-chat-question"><small>你</small><p>{turn.message}</p></div>
