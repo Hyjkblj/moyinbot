@@ -67,8 +67,7 @@ def _continuation(subject):
     if (isinstance(preference, dict) and preference.get("bindingId") == binding_id
             and preference.get("bindingGeneration") == binding["generation"]):
         return True, preference, binding
-    return True, {"bindingId": binding_id, "bindingGeneration": binding["generation"],
-                  "enabledAt": binding["boundAt"]}, binding
+    return True, None, binding
 
 
 @command(read_only=True)

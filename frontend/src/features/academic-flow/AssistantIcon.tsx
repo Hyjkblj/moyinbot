@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-type IconName = "assistant" | "bell" | "chat" | "companions" | "close" | "resize" | "refresh" | "flow" | "export" | "send" | "clear";
+type IconName = "assistant" | "bell" | "chat" | "companions" | "close" | "resize" | "refresh" | "flow" | "export" | "send" | "clear" | "devices" | "arrow-up" | "stop";
 const paths: Record<IconName, string> = {
   assistant: "M12 3v3M4 12H2m20 0h-2M8 16h8M8 11h.01M16 11h.01M7 6h10a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3Z",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4",
@@ -13,6 +13,9 @@ const paths: Record<IconName, string> = {
   export: "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
   send: "m4 4 17 8-17 8 3-8-3-8Zm3 8h14",
   clear: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+  devices: "M14 8V4H3v12h8M7 16v4m-3 0h7M14 8h7v13h-7V8Zm3.5 10h.01",
+  "arrow-up": "M12 20V4m-7 7 7-7 7 7",
+  stop: "M6 6h12v12H6Z",
 };
 
 export function AssistantIcon({ name, size = 18, style }: { name: IconName; size?: number; style?: CSSProperties }) {

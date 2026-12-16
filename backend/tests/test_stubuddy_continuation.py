@@ -24,7 +24,7 @@ def _wecom_ai_request(client, method, path, payload=None, channel="wecom-main-01
     return client.request(method, path, content=body, headers=headers)
 
 
-def test_web_continuation_defaults_on_for_the_current_wecom_binding(bot_client):
+def test_web_continuation_requires_opt_in_for_the_current_wecom_binding(bot_client):
     from datetime import UTC, datetime
 
     _login(bot_client)
@@ -48,6 +48,15 @@ def test_web_continuation_defaults_on_for_the_current_wecom_binding(bot_client):
     bot_client.cookies.set("oa_session", create_session(1))
 
     path = "/api/bot/student/stubuddy-context?binding_id=" + binding["bindingId"] + "&binding_generation=" + binding["bindingGeneration"]
+    bound_conversation = stubuddy.read_conversation(1)
+    assert bound_conversation["continuationAllowed"] is True
+    assert bound_conversation["continuationEnabled"] is False
+    assert stubuddy.continuation_context(1, "web") == []
+    assert _wecom_ai_request(bot_client, "GET", path).json() == []
+    stubuddy.reset_conversation(
+        1, bound_conversation["conversationId"], bound_conversation["revision"], "continuation",
+        continuation_enabled=True,
+    )
     enabled_conversation = stubuddy.read_conversation(1)
     assert enabled_conversation["continuationAllowed"] is True
     assert enabled_conversation["continuationEnabled"] is True

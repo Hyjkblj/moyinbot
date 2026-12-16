@@ -207,6 +207,57 @@
 .is-styled-assistant .assistant-chat-compose textarea::placeholder { color: #586e8a; }
 .is-styled-assistant .assistant-chat-compose-actions { margin-top: 10px; }
 .is-styled-assistant .assistant-chat-compose-actions > button:last-child { padding-inline: 16px; }
+.is-stubuddy .assistant-chat-input-shell {
+  padding: 16px 16px 12px;
+  border: 1px solid var(--ui-divider, #d6e1ee);
+  border-radius: 24px;
+  background: var(--ui-fill, #eef1f5);
+  color: var(--assistant-ink, #172033);
+}
+.is-stubuddy .assistant-chat-input-shell:focus-within { border-color: var(--assistant-blue, #175cd3); }
+.is-stubuddy .assistant-chat-input-shell textarea {
+  min-height: 78px;
+  max-height: 180px;
+  padding: 2px 4px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--assistant-ink, #172033);
+  caret-color: var(--assistant-blue, #175cd3);
+  font-size: 14px;
+  line-height: 1.65;
+  resize: none;
+}
+.is-stubuddy .assistant-chat-input-shell textarea::placeholder { color: var(--assistant-muted, #586e8a); }
+.is-stubuddy .assistant-chat-input-shell textarea:focus-visible { outline: none; }
+.is-stubuddy .assistant-chat-input-shell .assistant-chat-compose-actions { align-items: center; gap: 12px; margin-top: 8px; }
+.is-stubuddy .assistant-chat-input-shell .assistant-continuation-toggle {
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid var(--ui-divider, #d6e1ee);
+  border-radius: 999px;
+  background: var(--ui-surface, #fff);
+  color: var(--assistant-muted, #586e8a);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.is-stubuddy .assistant-chat-input-shell .assistant-continuation-toggle[aria-pressed="true"] { border-color: var(--assistant-blue, #175cd3); background: var(--ui-accent-fill, #eaf2ff); color: var(--assistant-blue, #175cd3); }
+.is-stubuddy .assistant-chat-input-shell .assistant-continuation-toggle:hover:not(:disabled) { border-color: #b6cdf0; background: #edf4ff; color: var(--assistant-blue, #175cd3); }
+.is-stubuddy .assistant-chat-input-shell .assistant-composer-send {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--assistant-blue, #175cd3);
+  color: #fff;
+}
+.assistant-chat.is-stubuddy .assistant-chat-input-shell .assistant-composer-send:hover:not(:disabled) { background: var(--ui-accent-hover, #124daf); }
+.assistant-chat.is-stubuddy .assistant-chat-input-shell .assistant-composer-send:disabled { background: #e1e9f4; color: #8b9bb0; opacity: 1; }
+.is-stubuddy .assistant-chat-input-shell button:focus-visible { outline: 2px solid var(--assistant-blue, #175cd3); outline-offset: 3px; }
 .is-styled-assistant .assistant-placeholder { gap: 14px; }
 .is-styled-assistant .assistant-placeholder strong { font-size: 16px; }
 .is-styled-assistant .assistant-placeholder > span:not(.assistant-empty-mark) { background: transparent; font-size: 12px; color: var(--assistant-muted); padding: 0; }

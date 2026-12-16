@@ -224,9 +224,21 @@ export function AssistantChat({ session, audience, active, question, onAction, g
     </div>
     <form className="assistant-chat-compose" onSubmit={(event) => void submit(event)}>
       <label className="assistant-chat-input-label assistant-sr-only" htmlFor="assistant-chat-message">{session ? "询问当前任务" : "发送消息"}</label>
-      <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder="输入问题…" disabled={sending} />
-      <div className="assistant-chat-compose-actions">
-        {sending ? <button type="button" onClick={stop}>停止</button> : <button type="submit" disabled={!message.trim() || studentUnavailable}><AssistantIcon name="send" size={15} />发送</button>}
+      <div className="assistant-chat-input-shell">
+        <textarea id="assistant-chat-message" ref={inputRef} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2_000} rows={3} placeholder={isStuBuddy ? "给 StuBuddy 发送消息" : "输入问题…"} disabled={sending || (isStuBuddy && controlling)} />
+        <div className="assistant-chat-compose-actions">
+          {isStuBuddy && <button
+            type="button"
+            className="assistant-continuation-toggle"
+            aria-pressed={stuBuddy?.continuationEnabled ?? false}
+            disabled={studentUnavailable || !stuBuddy?.continuationAllowed}
+            title={stuBuddy?.continuationAllowed ? "开启后可在网页与企业微信之间继续对话" : "请先绑定企业微信并开启个人化"}
+            onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy?.continuationEnabled)}
+          ><AssistantIcon name="devices" size={16} /><span>跨端续聊</span></button>}
+          {sending
+            ? <button type="button" className={isStuBuddy ? "assistant-composer-send" : undefined} aria-label="停止生成" onClick={stop}>{isStuBuddy ? <AssistantIcon name="stop" size={18} /> : "停止"}</button>
+            : <button type="submit" className={isStuBuddy ? "assistant-composer-send" : undefined} aria-label="发送消息" disabled={!message.trim() || studentUnavailable}><AssistantIcon name={isStuBuddy ? "arrow-up" : "send"} size={isStuBuddy ? 21 : 15} />{!isStuBuddy && "发送"}</button>}
+        </div>
       </div>
       {sending && <p role="status" className="assistant-muted">正在生成回答…</p>}
       {loading && <p role="status" className="assistant-muted">正在读取对话…</p>}
