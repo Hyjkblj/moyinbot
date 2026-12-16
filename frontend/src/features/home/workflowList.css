@@ -280,9 +280,32 @@
 }
 
 .academic-flow-groups {
+  position: relative;
   display: grid;
   gap: 12px;
   margin-top: 14px;
+}
+
+.workflow-shared-hover {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-hover);
+  box-shadow: inset 0 0 0 1px var(--ui-accent-fill), 0 5px 16px rgb(24 38 60 / 7%);
+}
+
+.academic-flow-groups.has-shared-hover > .academic-flow-item.compact,
+.academic-flow-groups.has-shared-hover .workflow-group-header,
+.academic-flow-groups.has-shared-hover .workflow-group-content > .academic-flow-item.compact {
+  position: relative;
+  z-index: 2;
+}
+
+.academic-flow-groups.has-shared-hover .workflow-group:has(.workflow-group-header:hover),
+.academic-flow-groups.has-shared-hover .workflow-group:has(.workflow-group-content > .academic-flow-item:hover),
+.academic-flow-groups.has-shared-hover .workflow-group:focus-within {
+  background: transparent;
 }
 
 .workflow-group {
