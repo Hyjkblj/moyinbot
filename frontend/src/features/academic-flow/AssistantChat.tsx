@@ -231,10 +231,10 @@ export function AssistantChat({ session, audience, active, question, onAction, g
             type="button"
             className="assistant-continuation-toggle"
             aria-pressed={stuBuddy?.continuationEnabled ?? false}
-            disabled={studentUnavailable || !stuBuddy?.continuationAllowed}
+            disabled={studentUnavailable}
             title={stuBuddy?.continuationAllowed ? "开启后可在网页与企业微信之间继续对话" : "请先绑定企业微信并开启个人化"}
             onClick={() => void applyConversationControl("continuation", undefined, !stuBuddy?.continuationEnabled)}
-          ><AssistantIcon name="devices" size={16} /><span>跨端续聊</span></button>}
+          ><AssistantIcon name="devices" size={16} /><span>{controlling ? "正在更新…" : "跨端续聊"}</span></button>}
           {sending
             ? <button type="button" className={isStuBuddy ? "assistant-composer-send" : undefined} aria-label="停止生成" onClick={stop}>{isStuBuddy ? <AssistantIcon name="stop" size={18} /> : "停止"}</button>
             : <button type="submit" className={isStuBuddy ? "assistant-composer-send" : undefined} aria-label="发送消息" disabled={!message.trim() || studentUnavailable}><AssistantIcon name={isStuBuddy ? "arrow-up" : "send"} size={isStuBuddy ? 21 : 15} />{!isStuBuddy && "发送"}</button>}
