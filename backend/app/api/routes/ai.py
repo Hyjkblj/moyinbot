@@ -193,10 +193,16 @@ async def stu_buddy_conversation(request: Request):
 @router.post("/assist/conversation/control")
 async def stu_buddy_control(payload: StuBuddyControl, request: Request):
     identity = await asyncio.to_thread(_identity, request, "student")
-    subject = await asyncio.to_thread(
-        stubuddy.reset_conversation, int(identity["id"]), payload.conversationId, payload.revision,
-        payload.action, payload.captureEnabled, payload.continuationEnabled)
-    return await stubuddy_chat.read(int(identity["id"]), expected_subject=subject)
+    try:
+        subject = await asyncio.to_thread(
+            stubuddy.reset_conversation, int(identity["id"]), payload.conversationId, payload.revision,
+            payload.action, payload.captureEnabled, payload.continuationEnabled)
+        return await stubuddy_chat.read(int(identity["id"]), expected_subject=subject)
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 -- keep private state details in server logs.
+        logger.exception("StuBuddy conversation control failed")
+        raise HTTPException(status_code=503, detail="续聊设置暂时无法更新，请稍后重试") from exc
 
 
 @teacher_router.get("/versions/{version_id}/assistant-summary")

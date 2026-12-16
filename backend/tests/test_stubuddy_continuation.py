@@ -30,7 +30,14 @@ def test_web_continuation_requires_opt_in_for_the_current_wecom_binding(bot_clie
     _login(bot_client)
     subject = subject_key("student", 1)
     conversation = stubuddy.read_conversation(1)
+    bot_client.cookies.set("oa_session", create_session(1))
     assert conversation["continuationEnabled"] is False
+    denied = bot_client.post("/api/ai/assist/conversation/control", json={
+        "conversationId": conversation["conversationId"], "revision": conversation["revision"],
+        "action": "continuation", "continuationEnabled": True,
+    })
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == "请先绑定企业微信并启用个人化"
     started = stubuddy.begin_turn(
         1, conversation["conversationId"], conversation["revision"], "web-origin",
         "我今天有点担心材料流程。", {"kind": "general"}, "",
@@ -53,11 +60,12 @@ def test_web_continuation_requires_opt_in_for_the_current_wecom_binding(bot_clie
     assert bound_conversation["continuationEnabled"] is False
     assert stubuddy.continuation_context(1, "web") == []
     assert _wecom_ai_request(bot_client, "GET", path).json() == []
-    stubuddy.reset_conversation(
-        1, bound_conversation["conversationId"], bound_conversation["revision"], "continuation",
-        continuation_enabled=True,
-    )
-    enabled_conversation = stubuddy.read_conversation(1)
+    enabled_response = bot_client.post("/api/ai/assist/conversation/control", json={
+        "conversationId": bound_conversation["conversationId"], "revision": bound_conversation["revision"],
+        "action": "continuation", "continuationEnabled": True,
+    })
+    assert enabled_response.status_code == 200, enabled_response.text
+    enabled_conversation = enabled_response.json()
     assert enabled_conversation["continuationAllowed"] is True
     assert enabled_conversation["continuationEnabled"] is True
     occurred = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -110,22 +118,24 @@ def test_web_continuation_requires_opt_in_for_the_current_wecom_binding(bot_clie
     assert [item["text"] for item in capture_disabled.json()] == ["这个流程现在到哪一步了？"]
 
     disable = stubuddy.read_conversation(1)
-    stubuddy.reset_conversation(
-        1, disable["conversationId"], disable["revision"], "continuation",
-        continuation_enabled=False,
-    )
+    disabled_response = bot_client.post("/api/ai/assist/conversation/control", json={
+        "conversationId": disable["conversationId"], "revision": disable["revision"],
+        "action": "continuation", "continuationEnabled": False,
+    })
+    assert disabled_response.status_code == 200, disabled_response.text
     disabled_again = _wecom_ai_request(bot_client, "GET", path)
     assert disabled_again.status_code == 200 and disabled_again.json() == []
-    disabled_conversation = stubuddy.read_conversation(1)
+    disabled_conversation = disabled_response.json()
     assert disabled_conversation["continuationAllowed"] is True
     assert disabled_conversation["continuationEnabled"] is False
     assert stubuddy.continuation_context(1, "web") == []
 
-    stubuddy.reset_conversation(
-        1, disabled_conversation["conversationId"], disabled_conversation["revision"], "continuation",
-        continuation_enabled=True,
-    )
-    reopened = stubuddy.read_conversation(1)
+    reopen_response = bot_client.post("/api/ai/assist/conversation/control", json={
+        "conversationId": disabled_conversation["conversationId"], "revision": disabled_conversation["revision"],
+        "action": "continuation", "continuationEnabled": True,
+    })
+    assert reopen_response.status_code == 200, reopen_response.text
+    reopened = reopen_response.json()
     assert reopened["continuationEnabled"] is True
     assert _wecom_ai_request(bot_client, "GET", path).json() == []
     assert stubuddy.continuation_context(1, "web") == []
