@@ -5,7 +5,6 @@ import type { ServerFlow, WorkflowGroup } from "../academic-flow/api";
 import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flowClone";
 import type { AuthIdentity } from "../auth/authApi";
 import { CompactWorkflowRow } from "./CompactWorkflowRow";
-import { WorkflowHoverList } from "./WorkflowHoverList";
 import { FlowCloneDialog, type FlowCloneResult } from "./FlowCloneDialog";
 import { CreateMethodDialog, FlowDeleteDialog, NameDialog } from "./HomeDialogs";
 import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
@@ -346,7 +345,7 @@ export function AcademicFlowView({
           </div>
           {pageError ? <p className="workflow-page-error" role="alert">{pageError}</p> : null}
           {publishNotice ? <p className="workflow-publish-notice" role="status">{publishNotice}</p> : null}
-          <WorkflowHoverList>
+          <div className="academic-flow-groups" aria-label="采集流程与分组">
             {groupViews.map((group) => {
               const allGroupProcesses = processes.filter((process) => process.groupId === group.id);
               const groupProcesses = visibleProcesses.filter((process) => process.groupId === group.id);
@@ -388,7 +387,7 @@ export function AcademicFlowView({
               >松开后移到顶层</div>
             ) : null}
             {rootProcesses.map(renderProcessRow)}
-          </WorkflowHoverList>
+          </div>
         </section>}
       </section>
 
