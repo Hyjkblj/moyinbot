@@ -73,6 +73,7 @@ import { AnswerSheetEditor } from "./AnswerSheetEditor";
 import { getUpstreamAnswerSheetFormSources } from "./answerSheetConditions";
 import { AnnouncementEditor } from "./AnnouncementEditor";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { ContentTemplateSettings } from "./ContentTemplateSettings";
 import {
   createCurveGeometry,
   createCurvedEdgeGeometries,
@@ -3029,6 +3030,7 @@ function NodeInspector({
             />
           </div>
         )}
+        <ContentTemplateSettings key={node.id} node={node} disabled={editingLocked} onChange={(patch) => onUpdateDraftNode(node.id, patch)} />
         {node.kind !== "branch" && node.kind !== "or_gate" ? <div className="node-basic-actions">
           <button
             aria-haspopup="dialog"

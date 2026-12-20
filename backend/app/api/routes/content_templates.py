@@ -51,11 +51,11 @@ async def teacher_preview(payload: CheckRequest, response: Response, teacher=Dep
 
 
 @student_router.get("/flow-instances/{instance_id}/content")
-def student_content(instance_id: str, target: str = "_flow", student=Depends(get_current_student)):
+def student_content(instance_id: str, target: str = "_flow", retry: bool = False, student=Depends(get_current_student)):
     if len(target) > 256:
         raise HTTPException(status_code=422, detail="节点标识无效")
     try:
-        return jobs.read_content(instance_id, int(student["id"]), target)
+        return jobs.read_content(instance_id, int(student["id"]), target, retry=retry)
     except (KeyError, PermissionError, RosterAccessError) as error:
         raise HTTPException(status_code=404, detail="内容不存在或无权查看") from error
     except (ValueError, StateUnavailable, sqlite3.DatabaseError) as error:

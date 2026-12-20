@@ -6,7 +6,7 @@ from app.domain.file_review_steps import structured_steps
 META_KEY = '_configMeta'
 ANSWER_KEY = 'answerSheetKey'
 AUTHORING_KEY = 'answerSheetAuthoring'
-BASE_FIELDS = ('title', 'requirement', 'contentTemplates')
+BASE_FIELDS = ('title', 'requirement')
 TIMED_FIELDS = (*BASE_FIELDS, 'startAt', 'deadlineAt')
 FIELDS = {
     'form': TIMED_FIELDS,
@@ -18,6 +18,8 @@ FIELDS = {
 }
 # Branch labels still use the existing revision/publish path.
 REVISION_FIELDS = {**FIELDS, 'branch': TIMED_FIELDS}
+for _kind in REVISION_FIELDS:
+    REVISION_FIELDS[_kind] = (*REVISION_FIELDS[_kind], 'contentTemplates')
 for _kind in ('form', 'file'):
     REVISION_FIELDS[_kind] = (*REVISION_FIELDS[_kind], 'consistencyReview')
 AUDIT_FIELDS = ('auditScriptParams', 'auditModelCardId')

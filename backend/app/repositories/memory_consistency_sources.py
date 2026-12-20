@@ -17,7 +17,7 @@ MAX_SESSIONS = 48
 MAX_SESSION_BYTES = 32 * 1024 * 1024
 _EVIDENCE_TYPES = {"flow.node_submitted", "flow.node_approved", "attachment.registered", "flow.document_fragment"}
 _VALUE_TYPES = {str: "text", int: "number", float: "number", bool: "boolean", list: "text[]"}
-VariablePurpose = Literal["audit", "form_prefill", "workbook_prefill"]
+VariablePurpose = Literal["audit", "form_prefill", "workbook_prefill", "content_display"]
 
 
 class GlobalVariableCollection(TypedDict):
@@ -222,7 +222,7 @@ def read_global_variable_collection(
     connection, subject, target, *, purpose: VariablePurpose,
 ) -> GlobalVariableCollection:
     """Read one snapshot for a server-authorized OA target and purpose."""
-    if purpose not in {"audit", "form_prefill", "workbook_prefill"}:
+    if purpose not in {"audit", "form_prefill", "workbook_prefill", "content_display"}:
         raise ValueError("Unsupported global variable collection purpose")
     try:
         current_subject = subject_key("student", target["student_account_id"], connection)
@@ -230,7 +230,7 @@ def read_global_variable_collection(
         raise queries.MemoryAccessError("forbidden") from exc
     if subject != current_subject:
         raise queries.MemoryAccessError("forbidden")
-    for_prefill = purpose in {"form_prefill", "workbook_prefill"}
+    for_prefill = purpose in {"form_prefill", "workbook_prefill", "content_display"}
     records = current_state().scan(f"subjects/{subject}/memories/")
     complete = True
     checked_at = queries._time(queries.now())
@@ -318,17 +318,17 @@ def read_global_variable_collection(
             authorized_sources = []
             has_content_evidence = False
             for event in evidence.values():
-                if for_prefill and (event["sourceRef"].get("flowId") == target["flow_id"]
+                if for_prefill and ((purpose != "content_display" and event["sourceRef"].get("flowId") == target["flow_id"])
                                     or event["eventType"] == "attachment.registered"):
                     break
                 event_ref = event["eventId"]
                 if event_ref not in sources:
-                    source = _approved_source(connection, target, event["sourceRef"])
+                    source = _approved_source(connection, target, event["sourceRef"], cross_teacher=purpose == "content_display")
                     if source and event["eventType"] == "attachment.registered" and not _eligible_attachment(connection, event):
                         source = None
                     sources[event_ref] = source
                 source = sources[event_ref]
-                if source is None or (purpose == "workbook_prefill" and source[0]["kind"] == "answer_sheet"):
+                if source is None or (purpose in {"workbook_prefill", "content_display"} and source[0]["kind"] == "answer_sheet"):
                     break
                 authorized_sources.append(source)
                 has_content_evidence |= event["eventType"] == "flow.document_fragment" or (
@@ -357,6 +357,9 @@ def read_global_variable_collection(
             item = _project(content, authorized_sources[0][0])
         if item is None:
             continue
+        if purpose == "content_display":
+            item["sourceLocations"] = sorted({(event["sourceRef"]["flowId"], event["sourceRef"]["nodeKey"])
+                                               for event in evidence.values()})
         if not for_prefill and len(eligible) == MAX_CANDIDATES:
             complete = False
             break

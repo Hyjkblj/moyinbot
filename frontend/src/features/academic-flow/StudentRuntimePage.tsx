@@ -9,6 +9,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import Markdown from "react-markdown";
 import { CompletedReviewFeedback, ReviewProgress } from "./ReviewProgress";
 import { AnnouncementMarkdown } from "./AnnouncementMarkdown";
+import { PersonalizedContent } from "./PersonalizedContent";
 import { FileFormatIcon } from "./FileFormatIcon";
 
 import type { AcademicFlowNode } from "../../types";
@@ -502,7 +503,7 @@ export function StudentRuntimePage({
         <span className="runtime-inline-progress">{instance.nodeInstances.filter(node => node.status === "approved").length} / {instance.nodeInstances.filter(node => node.status !== "skipped").length}<span> 已通过</span></span>
         {instance.description && <details className="runtime-header-description">
           <summary aria-label="流程说明"><span aria-hidden="true">ⓘ</span><span className="runtime-description-label">说明</span></summary>
-          <p>{instance.description}</p>
+          {instance.config.personalizedDescription && !preview ? <PersonalizedContent key={instance.id} instanceId={instance.id} /> : <p>{instance.description}</p>}
         </details>}
         <div className="runtime-inline-identity" aria-label={preview ? "学生预览身份" : "学生身份"}>
           <span aria-hidden="true" className="runtime-student-avatar">{instance.student.name.slice(0, 1) || "学"}</span>
@@ -1332,7 +1333,7 @@ function RuntimeNodeDialog({
             <h2>{node.title}</h2>
             {node.kind !== "announcement" && requirement?.trim() ? <div className="runtime-node-description">
               <span className="runtime-description-icon" aria-hidden="true">!</span>
-              <p>{requirement}</p>
+              {node.personalizedRequirement && !preview ? <PersonalizedContent key={`${instanceId}:${node.id}`} instanceId={instanceId} target={node.id} /> : <p>{requirement}</p>}
             </div> : null}
             {completedBranch ? <p className="runtime-branch-requirement">分支选择已完成，可返回流程查看对应任务。</p> : null}
             {node.kind === "answer_sheet" ? (
@@ -1398,7 +1399,7 @@ function RuntimeNodeDialog({
           <section aria-label="公告正文" className="runtime-announcement-body runtime-node-description">
             <span className="runtime-description-icon" aria-hidden="true">!</span>
             <div className="runtime-description-content">
-            <AnnouncementMarkdown instanceId={instanceId} nodeId={node.id}>{node.requirement}</AnnouncementMarkdown>
+            {node.personalizedRequirement && !preview ? <PersonalizedContent key={`${instanceId}:${node.id}`} instanceId={instanceId} target={node.id} /> : <AnnouncementMarkdown instanceId={instanceId} nodeId={node.id}>{node.requirement}</AnnouncementMarkdown>}
             </div>
           </section>
         ) : null}

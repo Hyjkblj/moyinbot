@@ -44,7 +44,7 @@ def identity_values(identity, definitions):
             continue
         if name in {"学生姓名", "本人姓名", "姓名"}:
             values[name] = {"status": "resolved", "type": "text", "value": identity["account"]["name"], "sourceDescription": "当前学生账号"}
-        if name in {"学生学号", "学号"}:
+        if name in {"学生学号", "学号", "学籍号"}:
             values[name] = {"status": "resolved", "type": "text", "value": identity["account"]["student_no"], "sourceDescription": "当前学生账号"}
     return values
 
@@ -105,27 +105,26 @@ def candidate(connection, identity, ref):
 
 
 def read_candidates(connection, identity):
+    from app.repositories.memory_consistency_sources import read_global_variable_collection
+    target = {"student_account_id": identity["account"]["id"],
+              "owner_id": identity["version"]["owner_id"],
+              "flow_id": identity["version"]["flow_id"],
+              "submission_id": "content-template-no-submission",
+              "node_instance_id": "content-template-no-node"}
+    collection = read_global_variable_collection(connection, identity["subject"], target, purpose="content_display")
     items = []
-    complete = True
-    inspected = 0
-    for key, record in current_state().scan(f"subjects/{identity['subject']}/memories/"):
-        if record.get("sourceType") != "business_event" or record.get("status") not in {"active", "proposed"}:
-            continue
-        inspected += 1
-        if inspected > 256:
+    complete = collection["complete"]
+    size = 0
+    for item in collection["items"]:
+        row = {**item, "ref": item["memoryRef"],
+               "context": item.get("flowTitle", "") + " / " + item.get("nodeTitle", ""),
+               "sourceDescription": "来源于本人已通过的流程记录",
+               "fingerprint": q.digest([collection["snapshotFingerprint"], item])}
+        size += len(q.canonical(row).encode())
+        if len(items) >= 48 or size > 48 * 1024:
             complete = False
             break
-        try:
-            item = candidate(connection, identity, key.rsplit("/", 1)[-1])
-        except q.MemoryAccessError as error:
-            if error.status in {"unavailable", "limit_exceeded"}:
-                complete = False
-            continue
-        if item:
-            if len(items) >= 48 or sum(len(q.canonical(row)) for row in [*items, item]) > 48 * 1024:
-                complete = False
-                break
-            items.append(item)
+        items.append(row)
     return items, complete
 
 

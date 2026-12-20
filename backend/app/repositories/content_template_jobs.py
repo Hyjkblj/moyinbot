@@ -163,13 +163,12 @@ def _valid_capture(connection, identity, job):
     if q.digest(sources.identity_values(identity, job["variables"])) != capture.get(
             "identityFingerprint", q.digest(capture.get("identityValues", {}))):
         return False
-    for item in capture.get("candidates", []):
-        try:
-            current = sources.candidate(connection, identity, item["ref"])
-        except q.MemoryAccessError:
-            return False
-        if current is None or current["fingerprint"] != item["fingerprint"]:
-            return False
+    candidates, complete = sources.read_candidates(connection, identity)
+    if complete != capture.get("complete", complete):
+        return False
+    expected = {item["ref"]: item["fingerprint"] for item in capture.get("candidates", [])}
+    if expected != {item["ref"]: item["fingerprint"] for item in candidates}:
+        return False
     return True
 
 
@@ -204,6 +203,7 @@ def finish_job(key, token, rendered, values, dependencies):
                "updatedAt": _now(), "expiresAt": (datetime.now(UTC) + timedelta(minutes=10)).isoformat()}
     updated["capture"] = {
         "memoryRevision": job["capture"]["memoryRevision"],
+        "complete": job["capture"]["complete"],
         "identityFingerprint": job["capture"]["identityFingerprint"],
         "candidates": [{"ref": item["ref"], "fingerprint": item["fingerprint"]}
                        for item in job["capture"]["candidates"]],
@@ -228,7 +228,7 @@ def fail_job(key, token):
 
 
 @command
-def read_content(instance_id, account_id, target):
+def read_content(instance_id, account_id, target, retry=False):
     with closing(get_connection()) as connection:
         instance = connection.execute(
             """SELECT i.flow_version_id,v.flow_id FROM flow_instances i
@@ -246,7 +246,7 @@ def read_content(instance_id, account_id, target):
                  and _valid_capture(connection, identity, job))
         if valid:
             return {"status": job["status"], "renderRevision": job["renderRevision"], "content": job["result"]}
-        if job["status"] in {"ready", "partial"}:
+        if job["status"] in {"ready", "partial"} or (retry and job["status"] == "failed"):
             job = {**job, "status": "queued", "attempts": 0, "nextAttemptAt": _now(), "updatedAt": _now()}
             job.pop("capture", None)
             job.pop("inputFingerprint", None)

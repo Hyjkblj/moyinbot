@@ -181,7 +181,7 @@ export type RuntimeNodeInstance = {
 };
 
 export type RuntimeFlowInstance = {
-  config: { edges: AcademicFlowEdge[]; nodes: AcademicFlowNode[] };
+  config: { edges: AcademicFlowEdge[]; nodes: AcademicFlowNode[]; personalizedDescription?: boolean };
   description: string;
   flowId: string;
   flowVersionId: string;

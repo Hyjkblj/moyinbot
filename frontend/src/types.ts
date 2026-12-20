@@ -233,6 +233,8 @@ export type FileReviewConfigHistory = Record<string, {
 }>;
 
 export type AcademicFlowNode = {
+  contentTemplates?: { requirement?: { format: "memory-markdown-v1" } };
+  personalizedRequirement?: boolean;
   consistencyReview?: {
     mode: "observe" | "enforce";
     ruleText: string;
@@ -289,6 +291,8 @@ export type AcademicFlowEdge = {
 };
 
 export type AcademicFlowConfig = {
+  contentTemplates?: { description?: { format: "memory-markdown-v1"; source?: string } };
+  personalizedDescription?: boolean;
   edges: AcademicFlowEdge[];
   nodes: AcademicFlowNode[];
 };

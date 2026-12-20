@@ -60,9 +60,12 @@ def validate_publish_templates(connection, flow_id, config, description):
 
 def redact_config(config):
     result = copy.deepcopy(config)
+    result["personalizedDescription"] = enabled(config, "description")
     result.pop("contentTemplates", None)
     for node in result.get("nodes", []):
+        node.pop("personalizedRequirement", None)
         if enabled(node, "requirement"):
             node["requirement"] = PLACEHOLDER
+            node["personalizedRequirement"] = True
         node.pop("contentTemplates", None)
     return result

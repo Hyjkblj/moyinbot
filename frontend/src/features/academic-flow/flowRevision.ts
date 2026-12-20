@@ -15,7 +15,7 @@ export function filterPublishedNodeRevisionPatch(
 }
 
 export function createFlowConfig(process: AcademicProcess) {
-  return { edges: process.edges, nodes: process.nodes };
+  return { ...(process.draftConfig.contentTemplates ? { contentTemplates: process.draftConfig.contentTemplates } : {}), edges: process.edges, nodes: process.nodes };
 }
 
 export function createPublishRequestPayload(
