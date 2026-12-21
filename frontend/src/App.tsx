@@ -58,10 +58,13 @@ function canonicalizeLegacyAuthPath() {
     : "student";
   let target: string | null = null;
   if (window.location.pathname === "/auth/login") {
-    target = role === "teacher" ? "/teacher/login" : "/login";
+    target = role === "teacher" ? "/login?role=teacher" : "/login";
+  } else if (window.location.pathname === "/teacher/login") {
+    // 教师登录已并入 /login，旧地址保留为跳转，避免书签和历史链接失效。
+    target = "/login?role=teacher";
   } else if (window.location.pathname === "/auth/register") {
     target = role === "teacher"
-      ? "/teacher/login?notice=invitation-required"
+      ? "/login?role=teacher&notice=invitation-required"
       : "/student/register";
   } else if (window.location.pathname === "/auth/forgot-password") {
     target = role === "teacher" ? "/teacher/forgot-password" : "/student/forgot-password";
@@ -84,13 +87,16 @@ function getRouteFromPathname(): AppRoute {
     return { ...base, authRole: "teacher", screen: "workflowTemplates" };
   }
   if (pathname === "/login") {
-    return { ...base, authRole: "student", screen: "authLogin" };
+    // 学生与教师共用 /login；?role=teacher 时按教师身份渲染同一个登录页。
+    const roleParam = new URLSearchParams(window.location.search).get("role");
+    return {
+      ...base,
+      authRole: roleParam === "teacher" ? "teacher" : "student",
+      screen: "authLogin",
+    };
   }
   if (pathname === "/student/register") {
     return { ...base, authRole: "student", screen: "authRegister" };
-  }
-  if (pathname === "/teacher/login") {
-    return { ...base, authRole: "teacher", screen: "authLogin" };
   }
   if (pathname === "/student/forgot-password") {
     return { ...base, authRole: "student", screen: "authForgot" };
@@ -241,7 +247,7 @@ export function App() {
     if (!authReady) return;
     const currentRoute = getRouteFromPathname();
     if (TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
-      window.history.replaceState(null, "", "/teacher/login");
+      window.history.replaceState(null, "", "/login?role=teacher");
       applyRoute(getRouteFromPathname());
       return;
     }
@@ -383,7 +389,7 @@ export function App() {
 
   const navigateAuth = (mode: "forgot" | "login" | "register", role: AuthRole) => {
     const pathname = role === "teacher"
-      ? mode === "forgot" ? "/teacher/forgot-password" : "/teacher/login"
+      ? mode === "forgot" ? "/teacher/forgot-password" : "/login?role=teacher"
       : mode === "forgot" ? "/student/forgot-password"
         : mode === "register" ? "/student/register" : "/login";
     pushAppPath(pathname);
