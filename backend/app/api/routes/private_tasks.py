@@ -164,10 +164,13 @@ class NodeEdit(TaskInput):
 
 @router.get("/tasks/availability")
 def availability():
+    enabled = _enabled()
     return {
-        "enabled": _enabled(), "driveEnabled": _enabled() and settings.unified_drive,
-        "visibilityEnabled": _enabled() and settings.unified_task_visibility,
-        "memoryEnabled": _enabled() and settings.unified_memory_events,
+        "enabled": enabled,
+        "driveEnabled": enabled and settings.unified_drive,
+        "visibilityEnabled": enabled and settings.unified_task_visibility,
+        "memoryEnabled": enabled and settings.unified_memory_events,
+        "workspaceEnabled": enabled and settings.unified_identity_write and settings.unified_workspace,
     }
 
 

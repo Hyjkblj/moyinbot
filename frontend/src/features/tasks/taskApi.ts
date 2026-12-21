@@ -4,7 +4,7 @@ export type TaskUser = {
   userId: string; userGeneration: string; displayName: string; restrictedActions: string[]; capabilities?: string[];
 };
 export type TaskAvailability = {
-  enabled: boolean; driveEnabled?: boolean; visibilityEnabled?: boolean; memoryEnabled?: boolean;
+  enabled: boolean; driveEnabled?: boolean; visibilityEnabled?: boolean; memoryEnabled?: boolean; workspaceEnabled?: boolean;
 };
 export type TaskBox = "received" | "published" | "visible";
 type TaskStatus = "draft" | "published" | "archived";
@@ -154,8 +154,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const taskApi = {
   pinUser: (user: TaskUser | null) => { expectedGeneration = user?.userGeneration; },
-  availability: () => request<TaskAvailability>("/tasks/availability"),
-  currentUser: () => request<TaskUser>("/me"),
+  availability: (signal?: AbortSignal) => request<TaskAvailability>("/tasks/availability", { signal }),
+  currentUser: (signal?: AbortSignal) => request<TaskUser>("/me", { signal }),
   selectUser: (choice?: AuthRole) => request<TaskUser>("/auth/user-session", {
     method: "POST", body: JSON.stringify({ credentialChoice: choice }),
   }),

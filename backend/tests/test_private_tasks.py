@@ -118,6 +118,25 @@ def _enter(client, task_id):
     return response.json()
 
 
+@pytest.mark.parametrize("disabled", [
+    "unified_workspace", "unified_identity_read", "unified_identity_write", "unified_task_private", None,
+])
+def test_login_landing_availability_requires_workspace_and_credential_exchange(monkeypatch, disabled):
+    flags = ("unified_workspace", "unified_identity_read", "unified_identity_write", "unified_task_private")
+    for flag in flags:
+        monkeypatch.setattr(settings, flag, flag != disabled)
+    app = FastAPI()
+    app.include_router(api_router, prefix="/api")
+
+    with TestClient(app) as client:
+        response = client.get("/api/tasks/availability")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json()["workspaceEnabled"] == (disabled is None)
+    assert response.json()["enabled"] == (disabled not in {"unified_identity_read", "unified_task_private"})
+
+
 def test_all_account_pairs_share_runtime_and_result_permissions(storage):
     initialize_database()
     with _sample_users() as users:

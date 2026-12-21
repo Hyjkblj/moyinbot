@@ -32,6 +32,7 @@ import { StudentAccountPage } from "./features/auth/StudentAccountPage";
 import { StudentPasswordChangeForm } from "./features/auth/StudentPasswordChangeForm";
 import { TeacherInvitationRegistrationPage } from "./features/auth/TeacherInvitationRegistrationPage";
 import { authApi, type AuthIdentity, type AuthRole } from "./features/auth/authApi";
+import { taskApi } from "./features/tasks/taskApi";
 import { initialAccounts, initialStudents } from "./data/mockData";
 import type {
   AcademicProcess,
@@ -186,6 +187,7 @@ export function App() {
   const authRestore = useRef<AbortController | null>(null);
   const [teacherIdentity, setTeacherIdentity] = useState<AuthIdentity | null>(null);
   const [studentIdentity, setStudentIdentity] = useState<AuthIdentity | null>(null);
+  const [loginLanding, setLoginLanding] = useState<{ role: AuthRole; accountId: number } | null>(null);
   useStudentPresence(authReady && authRole === "student" ? studentIdentity?.id ?? null : null);
   const [tab, setTab] = useState<Tab>("edit");
   const [students, setStudents] = useState<Student[]>(initialStudents);
@@ -218,6 +220,7 @@ export function App() {
   const [notice, setNotice] = useState("最近保存 12:28");
 
   const applyRoute = useCallback((route: AppRoute) => {
+    setLoginLanding(null);
     setActiveAcademicProcessId(route.processId);
     setActiveRuntimeInstanceId(route.studentInstanceId);
     setTeacherInvitationToken(route.teacherInvitationToken);
@@ -317,6 +320,37 @@ export function App() {
     return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
   }, [authSessionRole]);
 
+  const landingIdentity = loginLanding?.role === "teacher" ? teacherIdentity : studentIdentity;
+  const checkingWorkspace = authReady && loginLanding !== null && authRole === loginLanding.role
+    && landingIdentity?.id === loginLanding.accountId && !landingIdentity.mustChangePassword
+    && (loginLanding.role === "teacher" ? screen === "academicFlow" : screen === "studentHome" && landingIdentity.phoneBound);
+
+  useEffect(() => {
+    if (!checkingWorkspace || !loginLanding) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
+    const currentUrl = window.location.href;
+
+    async function resolveLanding(role: AuthRole) {
+      try {
+        const availability = await taskApi.availability(signal);
+        if (availability.workspaceEnabled) {
+          const user = await taskApi.currentUser(signal);
+          if (!signal.aborted && window.location.href === currentUrl && user.restrictedActions.length === 0) {
+            window.location.replace("/tasks?from=" + role);
+            return;
+          }
+        }
+      } catch {
+        // A failed availability or session check leaves the legacy home available.
+      }
+      if (!controller.signal.aborted) setLoginLanding(null);
+    }
+
+    void resolveLanding(loginLanding.role);
+    return () => controller.abort();
+  }, [checkingWorkspace, loginLanding]);
+
   const stats = useMemo(() => {
     const submitted = students.filter((student) => student.submitStatus !== "未提交").length;
     const overwritten = students.filter((student) => student.submitStatus === "已覆盖").length;
@@ -365,6 +399,7 @@ export function App() {
     authRestore.current?.abort();
     setAuthRole(role);
     setAuthReadyRole(role);
+    setLoginLanding({ role, accountId: identity.id });
     if (role === "teacher") {
       setTeacherIdentity(identity);
       openAcademicFlow();
@@ -603,6 +638,10 @@ export function App() {
   };
 
   const renderScreen = () => {
+  if (checkingWorkspace) {
+    return <main className="auth-loading-page"><strong>正在打开工作台…</strong></main>;
+  }
+
   if (screen === "authLogin") {
     // Finish initial session restoration before clearing this role's session.
     if (!authReady) return <main className="auth-loading-page"><strong>正在准备登录…</strong></main>;

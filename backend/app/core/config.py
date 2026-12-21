@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     unified_drive: bool = False
     unified_task_visibility: bool = False
     unified_memory_events: bool = False
+    unified_workspace: bool = False
     drive_user_quota_bytes: int = Field(default=5 * 1024**3, ge=1)
     drive_max_file_bytes: int = Field(default=100 * 1024**2, ge=1, le=512 * 1024**2)
     audit_node_modules_path: str = str(
