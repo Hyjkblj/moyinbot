@@ -5,6 +5,7 @@ import type { AuthIdentity } from "../auth/authApi";
 import { getAcademicFlowStatus } from "../academic-flow/academicFlowStatus";
 import { MoveWorkflowMenu, type WorkflowGroupOption } from "./MoveWorkflowMenu";
 import { WorkflowIcon } from "./WorkflowIcon";
+import { Chip } from "../../components/ui/Chip";
 
 export function CompactWorkflowRow({
   groups,
@@ -89,7 +90,13 @@ export function CompactWorkflowRow({
           <span className="academic-flow-title">
             <strong>{process.name}</strong>
             {process.publishedVersionNo ? <span className="workflow-version">v{process.publishedVersionNo}</span> : null}
-            <span className={`academic-flow-status ${status.tone}`}>{status.label}</span>
+            <Chip
+              className={`academic-flow-status ${status.tone}`}
+              color={status.tone === "published" ? "lime" : status.tone === "changed" ? "yellow" : "neutral"}
+              variant="caption"
+            >
+              {status.label}
+            </Chip>
           </span>
           <small>创建时间：{process.createdAt}</small>
         </span>
