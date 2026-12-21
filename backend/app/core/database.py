@@ -755,6 +755,8 @@ def initialize_database() -> None:
     migrate_private_tasks()
     from app.core.drive_migration import migrate_drive
     migrate_drive()
+    from app.core.task_visibility_migration import migrate_task_visibility
+    migrate_task_visibility()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:

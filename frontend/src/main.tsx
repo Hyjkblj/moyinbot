@@ -9,7 +9,7 @@ const TaskWorkspace = React.lazy(() => import("./features/tasks/TaskWorkspace"))
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {window.location.pathname.replace(/\/$/, "") === "/tasks" ? (
+    {["/tasks", "/drive"].includes(window.location.pathname.replace(/\/$/, "")) ? (
       <React.Suspense fallback={<main className="auth-loading-page">正在打开任务…</main>}>
         <TaskWorkspace />
       </React.Suspense>

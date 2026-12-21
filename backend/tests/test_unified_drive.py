@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from io import BytesIO
@@ -277,6 +278,66 @@ def test_recover_upload_after_storage_write_and_before_sql_commit(drive, monkeyp
         assert _upload(client, "recover.txt", b"different", key=key, status=409)["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
         assert _list(client)["reservedBytes"] == 0
         assert _download(client, replay["file"], source="drive").content == b"payload"
+
+
+@pytest.mark.parametrize("kind", ["asset", "import"])
+def test_recover_copy_after_storage_write_and_before_sql_commit(drive, monkeypatch, kind):
+    initialize_database()
+    payload = b"copy recovery"
+    with _sample_users() as users:
+        publisher, _ = users["student"][0]
+        receiver, receiver_user = users["teacher"][0]
+        source = _upload(publisher, "recover-copy.txt", payload)["file"]
+        task_id = _new_task(publisher, "复制恢复")
+        if kind == "asset":
+            actor = publisher
+            path = f"/tasks/{task_id}/assets/from-drive"
+            draft_revision = _detail(publisher, task_id)["draftRevision"]
+            body = {"fileId": source["fileId"], "expectedFileRevision": source["revision"],
+                    "expectedDraftRevision": draft_revision}
+        else:
+            asset = _attach(publisher, task_id, source)["file"]
+            _publish(publisher, task_id, [receiver_user["userId"]])
+            actor = receiver
+            path = "/me/drive/import-task-file"
+            body = {"taskFileId": asset["fileId"], "expectedSourceRevision": asset["revision"]}
+
+        targets = []
+        drive.on_copy = targets.append
+        key = str(uuid4())
+        with monkeypatch.context() as fault:
+            def crash(*_):
+                raise RuntimeError("simulated process exit before SQL commit")
+
+            fault.setattr(drive_operations, "_finish", crash)
+            with pytest.raises(RuntimeError, match="simulated process exit"):
+                _write(actor, "POST", path, body, key=key, status=202)
+
+        with closing(get_connection()) as db:
+            op = db.execute("SELECT * FROM user_file_operations WHERE status='pending'").fetchone()
+        assert op["kind"] == kind and targets == [op["storage_key"]]
+        assert json.loads(op["command_json"])["file"]["name"] == "recover-copy.txt"
+        assert drive.file_metadata(op["storage_key"]).operation_id == op["id"]
+        if kind == "asset":
+            assert _detail(publisher, task_id)["draftRevision"] == draft_revision
+            assert _detail(publisher, task_id)["attachments"] == []
+        else:
+            assert _list(receiver)["items"] == []
+            assert _list(receiver)["reservedBytes"] == len(payload)
+
+        _retry_pending(op["id"])
+        replay = _write(actor, "POST", path, body, key=key, status=202)
+        assert replay["status"] == "ready" and replay["operationId"] == op["id"]
+        file = replay["file"]
+        assert file["fileId"] == op["file_id"]
+        assert targets == [op["storage_key"]]
+        if kind == "asset":
+            detail = _detail(publisher, task_id)
+            assert detail["draftRevision"] == draft_revision + 1 and detail["attachments"] == [file]
+        else:
+            assert _list(receiver)["items"] == [file]
+            assert _list(receiver)["reservedBytes"] == 0 and _list(receiver)["usedBytes"] == len(payload)
+        assert _download(actor, file, source="task" if kind == "asset" else "drive").content == payload
 
 
 def test_copy_rechecks_source_deletion_and_assignment_changes(drive):

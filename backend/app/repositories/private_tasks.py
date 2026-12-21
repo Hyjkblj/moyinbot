@@ -3,28 +3,34 @@
 import base64
 import hashlib
 import json
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import timedelta
 from uuid import uuid4
 
+from app.core.config import settings
 from app.core.database import get_connection
+from app.core.organization_authorization import organization_authorization
 from app.domain.node_configuration import public_config
 from app.domain.task_access import TaskError, can_manage_task, may_show_publisher_result, require_revision, task_not_found
 from app.domain.workflow import FlowValidationError, validate_flow_config
 from app.domain.workflow_runtime import deadline_has_passed, parse_datetime
-from app.repositories import task_files
+from app.repositories import organizations, task_files
+from app.repositories.users import ACTIVE_USER_DIRECTORY as DIRECTORY
 from app.repositories.workflows import canonical_json
 from app.services.security import utc_now, utc_now_iso
 from app.services.user_identity import recheck_user_session
 
-DIRECTORY = """
-    SELECT user_id,user_generation,name,student_no AS number,'student' AS account_type
-    FROM student_accounts WHERE status='active' AND account_kind='normal'
-        AND user_id IS NOT NULL AND user_generation IS NOT NULL
-    UNION ALL
-    SELECT user_id,user_generation,name,employee_no AS number,'teacher' AS account_type
-    FROM teacher_accounts WHERE status='active' AND user_id IS NOT NULL AND user_generation IS NOT NULL
-"""
+RECEIVER_MATCH = """r.flow_id=f.id AND r.binding_state='bound' AND r.status='active'
+                   AND r.receiver_user_id=:user_id AND r.receiver_user_generation=:generation
+                   AND r.received_at IS NOT NULL"""
+PUBLISHER_MATCH = "(f.publisher_user_id=:user_id AND f.publisher_user_generation=:generation)"
+SHARED_MATCH = """(f.visibility='authenticated' OR (f.visibility='organization' AND EXISTS (
+                      SELECT 1 FROM json_each(f.visibility_org_ids_json) organization
+                      WHERE organization.value IN (
+                          SELECT value FROM json_each(CASE WHEN f.include_descendants
+                              THEN :ancestors ELSE :direct END)
+                      )
+                  )))"""
 
 
 @contextmanager
@@ -43,10 +49,7 @@ def _pair(user: dict) -> tuple[str, str]:
     return user["userId"], user["userGeneration"]
 
 
-def mutation(connection, user: dict, key: str, action: str, command: dict, execute):
-    """Store a small, non-content receipt in the same transaction as the change."""
-    receipt_id = _digest([*_pair(user), key])
-    request_hash = _digest([action, command])
+def _mutation_receipt(connection, receipt_id, request_hash):
     row = connection.execute(
         """SELECT after_data,created_at FROM audit_logs WHERE action='unified_operation_committed'
            AND entity_type='user_operation' AND entity_id=?""", (receipt_id,),
@@ -58,6 +61,16 @@ def mutation(connection, user: dict, key: str, action: str, command: dict, execu
         if parse_datetime(row["created_at"]) <= utc_now() - timedelta(days=30):
             raise TaskError(409, "OPERATION_EXPIRED", "操作回执已超过重试期限")
         return receipt["result"]
+    return None
+
+
+def mutation(connection, user: dict, key: str, action: str, command: dict, execute):
+    """Store a small, non-content receipt in the same transaction as the change."""
+    receipt_id = _digest([*_pair(user), key])
+    request_hash = _digest([action, command])
+    replay = _mutation_receipt(connection, receipt_id, request_hash)
+    if replay is not None:
+        return replay
     result = execute(receipt_id)
     connection.execute(
         """INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at)
@@ -98,7 +111,11 @@ def _assignment_event(connection, actor, task, assignment, event_type, operation
     )
 
 
-def load_task(connection, user, task_id: str):
+def _scope_arguments(scope):
+    return {"direct": canonical_json(scope["directIds"]), "ancestors": canonical_json(scope["ancestorIds"])}
+
+
+def load_task(connection, user, task_id: str, *, org_scope=None, lookup_organization=False):
     task = connection.execute(
         "SELECT * FROM flows WHERE id=? AND authoring_mode='simple' AND kind='normal'", (task_id,),
     ).fetchone()
@@ -112,13 +129,25 @@ def load_task(connection, user, task_id: str):
                AND receiver_user_id=? AND receiver_user_generation=? AND status='active'
                AND received_at IS NOT NULL""", (task_id, *_pair(user)),
         ).fetchone()
-    if not owner and assignment is None:
-        raise task_not_found()
-    return task, owner, assignment
+    if owner or assignment is not None:
+        return task, owner, assignment, None
+    if task["status"] == "published":
+        if task["visibility"] == "authenticated":
+            return task, False, None, None
+        if task["visibility"] == "organization":
+            if org_scope is None and lookup_organization:
+                with organizations.owner_errors():
+                    org_scope = organizations.scope(*_pair(user))
+            if org_scope is not None and connection.execute(
+                f"SELECT 1 FROM flows f WHERE f.id=:task AND {SHARED_MATCH}",
+                {"task": task_id, **_scope_arguments(org_scope)},
+            ).fetchone():
+                return task, False, None, org_scope["organizationRevision"]
+    raise task_not_found()
 
 
-def _owned_task(connection, user, task_id):
-    task, owner, _ = load_task(connection, user, task_id)
+def _owned_task(connection, user, task_id, *, lookup_organization=False):
+    task, owner, _, _ = load_task(connection, user, task_id, lookup_organization=lookup_organization)
     if not owner:
         raise TaskError(403, "ACTION_FORBIDDEN", "仅发布者可以管理此任务")
     return task
@@ -199,21 +228,23 @@ def update_draft(user, task_id, key, command):
 
 def search_directory(user, query: str):
     with task_transaction(user) as connection:
+        manage = "organization.manage" in recheck_user_session(connection, user)["capabilities"]
         rows = connection.execute(
-            f"""SELECT user_id,name,number,account_type FROM ({DIRECTORY})
+            f"""SELECT user_id,user_generation,name,number,account_type FROM ({DIRECTORY})
                 WHERE name=? OR number=? ORDER BY name,user_id LIMIT 26""", (query, query),
         ).fetchall()
         return {"items": [
             {"userId": row["user_id"], "displayName": row["name"],
+             **({"userGeneration": row["user_generation"]} if manage else {}),
              "accountHint": ("学号" if row["account_type"] == "student" else "工号") + " · " + row["number"][-4:]}
             for row in rows[:25]
         ], "truncated": len(rows) > 25}
 
 
 def _active_recipients(connection, user_ids):
-    placeholders = ",".join("?" for _ in user_ids)
     rows = connection.execute(
-        f"SELECT * FROM ({DIRECTORY}) WHERE user_id IN ({placeholders})", user_ids,
+        f"SELECT * FROM ({DIRECTORY}) WHERE user_id IN (SELECT value FROM json_each(?))",
+        (canonical_json(user_ids),),
     ).fetchall()
     if sorted(row["user_id"] for row in rows) != user_ids:
         raise TaskError(422, "INVALID_RECIPIENT", "所选接收人中有账号不可用，请重新选择")
@@ -221,7 +252,27 @@ def _active_recipients(connection, user_ids):
 
 
 def assign_recipients(user, task_id, key, command):
-    user_ids = sorted(set(command["userIds"]))
+    action = f"task.assign:{task_id}"
+    snapshot = None
+    user_ids = command.get("userIds")
+    if user_ids is not None:
+        command = {**command, "userIds": sorted(set(user_ids))}
+    else:
+        operation_id = _digest([*_pair(user), key])
+        with task_transaction(user) as connection:
+            task = _owned_task(connection, user, task_id)
+            replay = _mutation_receipt(connection, operation_id, _digest([action, command]))
+            if replay is not None:
+                return replay
+            _require_task_status(task, "draft", "published")
+            require_revision(command["expectedRecipientRevision"], task["recipient_revision"])
+            require_revision(command["expectedAclRevision"], task["acl_revision"])
+        if not settings.unified_task_visibility:
+            raise TaskError(422, "INVALID_ORGANIZATION", "组织下发暂未开放")
+        with organizations.owner_errors():
+            snapshot = organizations.freeze_recipients(user, task_id, operation_id, command)
+            targets_current = organizations.frozen_targets_current(snapshot["targets"])
+
     with task_transaction(user, write=True) as connection:
         task = _owned_task(connection, user, task_id)
 
@@ -229,24 +280,45 @@ def assign_recipients(user, task_id, key, command):
             _require_task_status(task, "draft", "published")
             require_revision(command["expectedRecipientRevision"], task["recipient_revision"])
             require_revision(command["expectedAclRevision"], task["acl_revision"])
-            people = _active_recipients(connection, user_ids)
+            sources = {}
+            if snapshot is None:
+                people = _active_recipients(connection, command["userIds"])
+            else:
+                if snapshot["expiresAt"] <= utc_now_iso():
+                    raise TaskError(409, "RECIPIENT_SNAPSHOT_EXPIRED", "接收人快照已过期，请重新预览")
+                targets = snapshot["targets"]
+                sources = {p["userId"]: p for p in targets}
+                try:
+                    people = _active_recipients(connection, sorted(sources))
+                except TaskError as exc:
+                    raise TaskError(409, "AUTHORIZATION_CHANGED", "接收人账号已变化，请重新预览") from exc
+                if not targets_current or any(
+                    sources[row["user_id"]]["generation"] != row["user_generation"] for row in people
+                ):
+                    raise TaskError(409, "AUTHORIZATION_CHANGED", "接收人账号已变化，请重新预览")
             now = utc_now_iso()
             version = published_version(connection, task_id) if task["status"] == "published" else None
             changes = []
             for person in people:
+                source = sources.get(person["user_id"])
+                provenance = canonical_json({
+                    "snapshotId": snapshot["snapshotId"], "digest": snapshot["digest"],
+                    "frozenAt": snapshot["frozenAt"], "organizationRevision": snapshot["organizationRevision"],
+                    "organizationIds": source["organizationIds"], "explicit": source["explicit"],
+                }) if source else "{}"
                 row = connection.execute(
                     """INSERT INTO flow_roster_entries
                        (flow_id,name,created_at,updated_at,updated_by,receiver_user_id,receiver_user_generation,
-                        binding_state,received_at)
-                       VALUES (?,?,?,?,?,?,?,'bound',?)
+                        binding_state,received_at,source_json)
+                       VALUES (?,?,?,?,?,?,?,'bound',?,?)
                        ON CONFLICT(flow_id,receiver_user_id,receiver_user_generation) WHERE binding_state='bound'
                        DO UPDATE SET status='active', assignment_revision=assignment_revision+1,
                            updated_at=excluded.updated_at, updated_by=excluded.updated_by,
-                           received_at=excluded.received_at, name=excluded.name
+                           received_at=excluded.received_at, name=excluded.name, source_json=excluded.source_json
                        WHERE flow_roster_entries.status='revoked'
                        RETURNING *""",
                     (task_id, person["name"], now, now, user["userId"], person["user_id"],
-                     person["user_generation"], now if version is not None else None),
+                     person["user_generation"], now if version is not None else None, provenance),
                 ).fetchone()
                 if row is not None:
                     changes.append(row)
@@ -255,8 +327,8 @@ def assign_recipients(user, task_id, key, command):
                 total = connection.execute(
                     "SELECT COUNT(*) FROM flow_roster_entries WHERE flow_id=? AND status='active'", (task_id,),
                 ).fetchone()[0]
-                if total > 1000:
-                    raise TaskError(422, "INVALID_RECIPIENT", "单个私有任务最多分配给 1000 人")
+                if total > organizations.MAX_RECIPIENTS:
+                    raise TaskError(422, "INVALID_RECIPIENT", f"单个任务最多分配给 {organizations.MAX_RECIPIENTS} 人")
                 current_task = connection.execute(
                     """UPDATE flows SET recipient_revision=recipient_revision+1,acl_revision=acl_revision+1,
                        updated_at=? WHERE id=? RETURNING *""", (now, task_id),
@@ -264,10 +336,69 @@ def assign_recipients(user, task_id, key, command):
             if version is not None:
                 for row in changes:
                     _assignment_event(connection, user, current_task, row, "task.received", operation, version["id"], now)
-            return {"taskId": task_id, "recipientRevision": current_task["recipient_revision"],
-                    "aclRevision": current_task["acl_revision"], "changedCount": len(changes)}
+            result = {"taskId": task_id, "recipientRevision": current_task["recipient_revision"],
+                      "aclRevision": current_task["acl_revision"], "changedCount": len(changes)}
+            if snapshot is not None:
+                result.update(recipientSnapshotRef=snapshot["snapshotId"], frozenAt=snapshot["frozenAt"],
+                              digest=snapshot["digest"])
+            return result
 
-        return mutation(connection, user, key, f"task.assign:{task_id}", {**command, "userIds": user_ids}, assign)
+        return mutation(connection, user, key, action, command, assign)
+
+
+def preview_recipients(user, task_id, key, command):
+    if not settings.unified_task_visibility:
+        raise TaskError(422, "INVALID_ORGANIZATION", "组织下发暂未开放")
+    with task_transaction(user) as connection:
+        task = _owned_task(connection, user, task_id)
+        _require_task_status(task, "draft", "published")
+        acl, recipients = task["acl_revision"], task["recipient_revision"]
+    with organizations.owner_errors():
+        return organizations.preview_recipients(user, task_id, key, command["orgIds"], command["includeDescendants"],
+                                                command["userIds"], acl, recipients)
+
+
+def update_access(user, task_id, key, command):
+    visibility = command["visibility"]
+    org_ids = sorted(set(command["organizationIds"]))
+    include_descendants = command["includeDescendants"]
+    if (visibility == "organization") != bool(org_ids) or (not org_ids and include_descendants):
+        raise TaskError(422, "INVALID_ORGANIZATION", "仅选中组织可见时可设置组织范围")
+    command = {**command, "organizationIds": org_ids}
+    coordination = organization_authorization() if org_ids else nullcontext()
+    with coordination, organizations.owner_errors():
+        selection = organizations.selection_scope(*_pair(user), org_ids) if org_ids else None
+        return _update_access(user, task_id, key, command, selection)
+
+
+def _update_access(user, task_id, key, command, selection):
+    visibility = command["visibility"]
+    with task_transaction(user, write=True) as connection:
+        task = _owned_task(connection, user, task_id)
+
+        def update(_operation):
+            _require_task_status(task, "draft", "published")
+            require_revision(command["expectedAclRevision"], task["acl_revision"])
+            if visibility != "private" and not settings.unified_task_visibility:
+                raise TaskError(422, "POLICY_CONFLICT", "共享可见性暂未开放")
+            if selection is not None:
+                context = recheck_user_session(connection, user)
+                if not selection["active"]:
+                    raise TaskError(422, "INVALID_ORGANIZATION", "请选择有效组织")
+                if not selection["member"] and "organization.manage" not in context["capabilities"]:
+                    raise TaskError(403, "ACTION_FORBIDDEN", "只能选择本人所属或获管理授权的组织")
+            revision = task["acl_revision"]
+            scope = (visibility, canonical_json(command["organizationIds"]), command["includeDescendants"])
+            if scope != (task["visibility"], task["visibility_org_ids_json"], task["include_descendants"]):
+                revision += 1
+                connection.execute(
+                    """UPDATE flows SET visibility=?,visibility_org_ids_json=?,include_descendants=?,
+                       acl_revision=?,updated_at=? WHERE id=?""",
+                    (*scope, revision, utc_now_iso(), task_id),
+                )
+            return {"taskId": task_id, "visibility": visibility, "aclRevision": revision}
+
+        return mutation(connection, user, key, f"task.access:{task_id}", command, update)
 
 
 def revoke_recipient(user, task_id, assignment_id, key, command):
@@ -375,107 +506,159 @@ def withdraw_task(user, task_id, key, command):
         return mutation(connection, user, key, f"task.withdraw:{task_id}", command, withdraw)
 
 
-def _summary(task) -> dict:
+def _summary(task, *, participant: bool) -> dict:
     return {
         "taskId": task["id"], "name": task["name"], "status": task["status"],
-        "visibility": task["visibility"], "updatedAt": task["updated_at"],
+        "visibility": task["visibility"],
+        **({"updatedAt": task["updated_at"]} if participant else {}),
     }
 
 
 def list_tasks(user, box, query, cursor, limit):
-    conditions = ["f.authoring_mode='simple'"]
-    args = [*_pair(user)]
-    execution_status = "NULL"
-    if box == "published":
-        join = ""
-        conditions.append("f.publisher_user_id=? AND f.publisher_user_generation=?")
-    else:
-        join = """JOIN flow_roster_entries r ON r.flow_id=f.id AND r.binding_state='bound'
-                  AND r.receiver_user_id=? AND r.receiver_user_generation=? AND r.status='active'
-                  AND r.received_at IS NOT NULL"""
-        conditions.append("f.status='published'")
-        execution_status = """COALESCE((
-            SELECT i.status FROM flow_instances i JOIN flow_versions v ON v.id=i.flow_version_id
-            WHERE i.assignment_id=r.id AND v.flow_id=f.id AND v.status='published'
-            ORDER BY v.version_no DESC LIMIT 1
-        ), 'not_entered')"""
-    if query:
-        conditions.append("instr(lower(f.name),lower(?))>0")
-        args.append(query)
-    scope = [user["userId"], user["userGeneration"], box, query]
+    scope = [*_pair(user), box, query]
+    position = None
     if cursor:
         try:
-            owner_scope, created, key = json.loads(base64.urlsafe_b64decode(cursor))
-            if owner_scope != scope or not isinstance(created, str) or not isinstance(key, str):
+            owner_scope, catalog, organization_revision, created, key = json.loads(base64.urlsafe_b64decode(cursor))
+            if owner_scope != scope or type(catalog) is not int or type(organization_revision) is not int:
+                raise ValueError
+            if not isinstance(created, str) or not isinstance(key, str):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError) as exc:
             raise TaskError(422, "INVALID_CURSOR", "列表游标无效，请刷新") from exc
-        conditions.append("(f.created_at,f.id)<(?,?)")
-        args.extend((created, key))
-    with task_transaction(user) as connection:
-        rows = connection.execute(
-            f"""SELECT f.id,f.name,f.status,f.visibility,f.updated_at,f.created_at,
-                       {execution_status} AS execution_status FROM flows f {join}
-                WHERE {" AND ".join(conditions)} ORDER BY f.created_at DESC,f.id DESC LIMIT ?""",
-            (*args, limit + 1),
-        ).fetchall()
+        position = (catalog, organization_revision, created, key)
+    # A published organization ACL is still enforced when its write switch is off.
+    check_org = box == "visible" or settings.unified_task_visibility
+    for _ in range(2):
+        with organizations.owner_errors():
+            org = organizations.scope(*_pair(user)) if check_org else {
+                "organizationRevision": 0, "directIds": [], "ancestorIds": [],
+            }
+        with task_transaction(user) as connection:
+            result = _task_page(connection, user, box, query, scope, org, position, limit)
+        with organizations.owner_errors():
+            if not check_org or org["organizationRevision"] == organizations.revision():
+                return result
+    raise TaskError(409, "AUTHORIZATION_CHANGED", "组织授权已变化，请重新查询任务")
+
+
+def _task_page(connection, user, box, query, scope, org, position, limit):
+    conditions = ["f.authoring_mode='simple'", "f.kind='normal'"]
+    args = {"user_id": user["userId"], "generation": user["userGeneration"], "limit": limit + 1,
+            **_scope_arguments(org)}
+    join = f"LEFT JOIN flow_roster_entries r ON {RECEIVER_MATCH}"
+    if box == "published":
+        conditions.append(PUBLISHER_MATCH)
+    else:
+        conditions.append("f.status='published'")
+        conditions.append("r.id IS NOT NULL" if box == "received" else
+                          f"({PUBLISHER_MATCH} OR r.id IS NOT NULL OR {SHARED_MATCH})")
+    if query:
+        conditions.append("instr(lower(f.name),lower(:query))>0")
+        args["query"] = query
+    catalog = connection.execute("SELECT revision FROM unified_task_catalog WHERE id=1").fetchone()[0]
+    org_revision = org["organizationRevision"]
+    if position:
+        if position[:2] != (catalog, org_revision):
+            raise TaskError(409, "AUTHORIZATION_CHANGED", "任务列表已更新，请从第一页开始")
+        args.update(created=position[2], key=position[3])
+    where = " AND ".join(conditions)
+    total = connection.execute(f"SELECT COUNT(*) FROM flows f {join} WHERE {where}", args).fetchone()[0]
+    if position:
+        where += " AND (f.created_at,f.id)<(:created,:key)"
+    rows = connection.execute(
+        f"""SELECT f.id,f.name,f.status,f.visibility,f.updated_at,f.created_at,{PUBLISHER_MATCH} AS publisher,
+                   CASE WHEN r.id IS NOT NULL THEN COALESCE((
+                       SELECT i.status FROM flow_instances i JOIN flow_versions v ON v.id=i.flow_version_id
+                       WHERE i.assignment_id=r.id AND v.flow_id=f.id AND v.status='published'
+                       ORDER BY v.version_no DESC LIMIT 1
+                   ),'not_entered') END AS execution_status
+            FROM flows f {join} WHERE {where} ORDER BY f.created_at DESC,f.id DESC LIMIT :limit""",
+        args,
+    ).fetchall()
     next_cursor = None
     if len(rows) > limit:
         last = rows[limit - 1]
-        next_cursor = base64.urlsafe_b64encode(canonical_json([scope, last["created_at"], last["id"]]).encode()).decode()
+        raw = canonical_json([scope, catalog, org_revision, last["created_at"], last["id"]])
+        next_cursor = base64.urlsafe_b64encode(raw.encode()).decode()
     items = []
     for row in rows[:limit]:
-        item = _summary(row)
-        if row["execution_status"] is not None:
+        receiver = row["execution_status"] is not None
+        publisher = bool(row["publisher"])
+        item = {**_summary(row, participant=publisher or receiver), "relation": _relation(publisher, receiver),
+                "allowedActions": ["task.read", "task.execute"] if receiver else ["task.read"]}
+        if receiver and box != "published":
             item["executionStatus"] = row["execution_status"]
         items.append(item)
-    return {"items": items, "nextCursor": next_cursor}
+    return {"items": items, "nextCursor": next_cursor, "total": total}
+
+
+def _relation(publisher, receiver):
+    if publisher:
+        return "publisher_receiver" if receiver else "publisher"
+    return "receiver" if receiver else "viewer"
 
 
 def get_task(user, task_id):
-    with task_transaction(user) as connection:
-        task, owner, assignment = load_task(connection, user, task_id)
-        version = None if task["status"] == "draft" else published_version(connection, task_id)
-        config = json.loads(task["draft_config"] if version is None else version["config_snapshot"])
-        publisher = connection.execute(
-            f"SELECT name FROM ({DIRECTORY}) WHERE user_id=? AND user_generation=?",
-            (task["publisher_user_id"], task["publisher_user_generation"]),
-        ).fetchone()
-        result = {
-            **_summary(task), "description": task["description"], "node": config["nodes"][0],
-            "publisherName": publisher["name"] if publisher else None,
-            "relation": "publisher_receiver" if owner and assignment is not None else "publisher" if owner else "receiver",
-            "aclRevision": task["acl_revision"], "allowedActions": ["task.read"],
-            "attachments": task_files.assets(connection, task_id, version["id"] if version else None),
-        }
-        if owner:
-            result.update(draftRevision=task["draft_revision"], draftConfigHash=_digest(config),
-                          recipientRevision=task["recipient_revision"])
-            if task["status"] != "archived":
-                result["allowedActions"].append("task.assign")
-            if task["status"] == "draft":
-                result["allowedActions"].extend(["task.edit", "task.publish"])
-            else:
-                result["allowedActions"].append("task.results")
-                if task["status"] == "published":
-                    result["allowedActions"].append("task.withdraw")
-        if assignment is not None:
-            instance = connection.execute(
-                "SELECT id,status FROM flow_instances WHERE assignment_id=? AND flow_version_id=?",
-                (assignment["id"], version["id"]),
-            ).fetchone()
-            result["assignment"] = {
-                "id": assignment["id"], "revision": assignment["assignment_revision"],
-                "receivedAt": assignment["received_at"], "instanceId": instance["id"] if instance else None,
-                "status": instance["status"] if instance else "not_entered",
-            }
-            result["allowedActions"].append("task.execute")
+    for _ in range(2):
+        with task_transaction(user) as connection:
+            task, owner, assignment, org_revision = load_task(connection, user, task_id, lookup_organization=True)
+            result = _task_detail(connection, task, owner, assignment)
+        with organizations.owner_errors():
+            if org_revision is None or org_revision == organizations.revision():
+                return result
+    raise TaskError(409, "AUTHORIZATION_CHANGED", "组织授权已变化，请刷新任务")
+
+
+def _task_detail(connection, task, owner, assignment):
+    task_id = task["id"]
+    version = None if task["status"] == "draft" else published_version(connection, task_id)
+    publisher = connection.execute(
+        f"SELECT name FROM ({DIRECTORY}) WHERE user_id=? AND user_generation=?",
+        (task["publisher_user_id"], task["publisher_user_generation"]),
+    ).fetchone()
+    result = {
+        **_summary(task, participant=owner or assignment is not None),
+        "description": task["description"], "publisherName": publisher["name"] if publisher else None,
+        "relation": _relation(owner, assignment is not None), "allowedActions": ["task.read"],
+        "attachments": task_files.assets(connection, task_id, version["id"] if version else None),
+    }
+    if not owner and assignment is None:
         return result
+    config = json.loads(task["draft_config"] if version is None else version["config_snapshot"])
+    result.update(node=config["nodes"][0], aclRevision=task["acl_revision"])
+    if owner:
+        result.update(draftRevision=task["draft_revision"], draftConfigHash=_digest(config),
+                      recipientRevision=task["recipient_revision"],
+                      organizationIds=json.loads(task["visibility_org_ids_json"]),
+                      includeDescendants=bool(task["include_descendants"]))
+        if task["status"] != "archived":
+            result["allowedActions"].append("task.assign")
+            if settings.unified_task_visibility or task["visibility"] != "private":
+                result["allowedActions"].append("task.access")
+        if task["status"] == "draft":
+            result["allowedActions"].extend(["task.edit", "task.publish"])
+        else:
+            result["allowedActions"].append("task.results")
+            if task["status"] == "published":
+                result["allowedActions"].append("task.withdraw")
+    if assignment is not None:
+        instance = connection.execute(
+            "SELECT id,status FROM flow_instances WHERE assignment_id=? AND flow_version_id=?",
+            (assignment["id"], version["id"]),
+        ).fetchone()
+        result["assignment"] = {
+            "id": assignment["id"], "revision": assignment["assignment_revision"],
+            "receivedAt": assignment["received_at"], "instanceId": instance["id"] if instance else None,
+            "status": instance["status"] if instance else "not_entered",
+        }
+        result["allowedActions"].append("task.execute")
+    return result
 
 
 def list_recipients(user, task_id, after_id, limit):
     with task_transaction(user) as connection:
-        task = _owned_task(connection, user, task_id)
+        task = _owned_task(connection, user, task_id, lookup_organization=True)
         version = None if task["status"] == "draft" else published_version(connection, task_id)
         node = json.loads(version["config_snapshot"])["nodes"][0] if version is not None else {}
         can_view_result = may_show_publisher_result(node)

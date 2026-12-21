@@ -212,9 +212,12 @@ def freeze_subject(role, account_id, deletion_spec=None):
 
 @command
 def purge_subject(subject):
+    from app.repositories.organizations import purge_user_records
+
     tx = current_state()
     if tx.get("deletions/" + subject) is None:
         raise ValueError("主体未进入删除流程")
+    purge_user_records(tx, subject)
     # Collect before removing bindings: SSO only stores a binding reference,
     # and old receipts may contain binding fences without a subject field.
     binding_ids = {key[9:] for key, value in tx.scan("bindings/")

@@ -7,6 +7,14 @@ from app.core.database import get_connection
 from app.core.extension_state import StateConflict, command, current_state, subject_key
 
 ACCOUNT_TYPES = ("student", "teacher")
+ACTIVE_USER_DIRECTORY = """
+    SELECT user_id,user_generation,name,student_no AS number,'student' AS account_type
+    FROM student_accounts WHERE status='active' AND account_kind='normal'
+        AND user_id IS NOT NULL AND user_generation IS NOT NULL
+    UNION ALL
+    SELECT user_id,user_generation,name,employee_no AS number,'teacher' AS account_type
+    FROM teacher_accounts WHERE status='active' AND user_id IS NOT NULL AND user_generation IS NOT NULL
+"""
 
 
 def account_row(connection, account_type: str, account_id: int):

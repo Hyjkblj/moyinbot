@@ -79,7 +79,8 @@ def _context(record: dict, account_type: str, row) -> dict:
         "userGeneration": record["userGeneration"],
         "displayName": row["name"],
         "accountStatus": row["status"],
-        "capabilities": ["account.manage"] if account_type == "teacher" and row["role"] == "super_admin" else [],
+        "capabilities": ["account.manage", "organization.manage"]
+        if account_type == "teacher" and row["role"] == "super_admin" else [],
         "restrictedActions": restricted,
     }
 
@@ -139,13 +140,15 @@ def _require_unrestricted(context: dict) -> None:
         raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
 
 
-def recheck_user_session(connection, record: dict) -> None:
+def recheck_user_session(connection, record: dict) -> dict:
     """Verify the selected credential in the same SQL snapshot as a business action."""
     try:
         row = _bound_credential(connection, record)
     except ValueError as exc:
         raise _session_required() from exc
-    _require_unrestricted(_context(record, record["accountType"], row))
+    context = _context(record, record["accountType"], row)
+    _require_unrestricted(context)
+    return context
 
 
 def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:

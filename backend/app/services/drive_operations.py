@@ -14,9 +14,10 @@ from fastapi import HTTPException
 from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, StateUnavailable
+from app.core.organization_authorization import organization_authorization
 from app.domain.task_access import TaskError, require_revision
 from app.domain.workflow_runtime import parse_datetime
-from app.repositories import personal_drive, task_files, users
+from app.repositories import organizations, personal_drive, task_files, users
 from app.repositories.workflows import canonical_json
 from app.services.object_storage import ObjectStorageError, get_object_storage, object_key
 from app.services.security import utc_now, utc_now_iso
@@ -60,9 +61,18 @@ def authorize_session(session_hash, owner):
     return actor
 
 
-def _source(db, actor, kind, request):
+@contextmanager
+def _source_scope(actor, kind):
     if kind == "import":
-        row, fence = task_files.read_file(db, actor, request["fileId"])
+        with organization_authorization(), organizations.owner_errors():
+            yield organizations.scope(*_owner(actor))
+    else:
+        yield None
+
+
+def _source(db, actor, kind, request, org_scope):
+    if kind == "import":
+        row, fence = task_files.read_file(db, actor, request["fileId"], org_scope=org_scope)
         require_revision(request["expectedFileRevision"], 1)
         return row, fence
     row = personal_drive.get_owned_file(db, actor, request["fileId"])
@@ -80,7 +90,7 @@ def _file_metadata(row):
 def begin(actor, key, kind, request, *, stream=None):
     request_key = _hash([*_owner(actor), key])
     request_hash = _hash([kind, request])
-    with personal_drive.transaction(actor, write=True) as db:
+    with _source_scope(actor, kind) as org_scope, personal_drive.transaction(actor, write=True) as db:
         op = db.execute("SELECT * FROM user_file_operations WHERE request_key=?", (request_key,)).fetchone()
         if op is not None:
             if op["request_hash"] != request_hash:
@@ -88,7 +98,7 @@ def begin(actor, key, kind, request, *, stream=None):
             _require_current_receipt(op)
             claim = None
         else:
-            op = _register(db, actor, kind, request, request_key, request_hash)
+            op = _register(db, actor, kind, request, request_key, request_hash, org_scope)
             claim = op if op["lease_token"] else None
     if claim is None and op["status"] in {"pending", "discarding"}:
         claim = _claim(op["id"])
@@ -97,7 +107,7 @@ def begin(actor, key, kind, request, *, stream=None):
     return operation_view(actor, op["id"])
 
 
-def _register(db, actor, kind, request, request_key, request_hash):
+def _register(db, actor, kind, request, request_key, request_hash, org_scope):
     op_id, file_id, token = str(uuid4()), str(uuid4()), uuid4().hex
     created = utc_now()
     flow_id = node_id = version_id = None
@@ -115,7 +125,7 @@ def _register(db, actor, kind, request, request_key, request_hash):
         row = None
         file = request.get("upload")
         if file is None:
-            source, fence = _source(db, actor, kind, request)
+            source, fence = _source(db, actor, kind, request, org_scope)
             file = _file_metadata(source)
             payload["source"] = {"key": source["storage_key"], "etag": source["etag"], "fence": fence}
         payload["file"] = file
@@ -261,12 +271,14 @@ def _erase(storage, op):
         _close(db, current, failed=current["status"] == "discarding")
 
 
-def _validate(db, actor, op, payload):
+def _validate(db, actor, op, payload, org_scope):
     kind, request = op["kind"], payload["request"]
     if payload.get("source"):
         try:
-            row, fence = _source(db, actor, kind, request)
+            row, fence = _source(db, actor, kind, request, org_scope)
         except TaskError as exc:
+            if exc.status >= 500:
+                raise
             code = "AUTHORIZATION_CHANGED" if kind == "import" else "SOURCE_CHANGED"
             raise TaskError(409, code, "源文件或访问权限已更新") from exc
         if row["storage_key"] != payload["source"]["key"] or fence != payload["source"]["fence"]:
@@ -317,11 +329,11 @@ def _ensure_object(storage, op, payload, stream):
 
 
 def _finish(op, actor, payload, metadata):
-    with personal_drive.transaction(actor, write=True) as db:
+    with _source_scope(actor, op["kind"]) as org_scope, personal_drive.transaction(actor, write=True) as db:
         current = _current(db, op)
         if current is None or current["status"] != "pending":
             return
-        _validate(db, actor, current, payload)
+        _validate(db, actor, current, payload, org_scope)
         file = payload["file"]
         if op["kind"] in TASK_CREATES:
             task_files.add_snapshot(db, current, file, payload["versionId"], metadata.etag)
@@ -356,8 +368,8 @@ def _process(op, *, stream=None):
                 return
             payload = json.loads(op["command_json"])
             actor = _authorized_actor(op)
-            with personal_drive.transaction(actor) as db:
-                _validate(db, actor, op, payload)
+            with _source_scope(actor, op["kind"]) as org_scope, personal_drive.transaction(actor) as db:
+                _validate(db, actor, op, payload, org_scope)
             if not _set_lease(op, utc_now() + LEASE):
                 return
             metadata = _ensure_object(storage, op, payload, stream)
@@ -366,7 +378,8 @@ def _process(op, *, stream=None):
         except (StateUnavailable, ObjectStorageError):
             logger.info("File operation %s will retry", op["id"])
         except (StateConflict, TaskError, HTTPException) as exc:
-            if isinstance(exc, HTTPException) and exc.status_code >= 500:
+            if ((isinstance(exc, HTTPException) and exc.status_code >= 500)
+                or (isinstance(exc, TaskError) and exc.status >= 500)):
                 logger.info("File operation %s is waiting for authorization", op["id"])
             else:
                 code = exc.code if isinstance(exc, TaskError) else "AUTHORIZATION_CHANGED"

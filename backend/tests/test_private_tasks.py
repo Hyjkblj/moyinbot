@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.router import api_router
-from app.core import private_task_migration
+from app.core import private_task_migration, task_visibility_migration
 from app.core.config import SuperAdminConfig, settings
 from app.core.database import get_connection, initialize_database
 from app.core.extension_state import shutdown_existing
@@ -271,6 +271,7 @@ def test_recipients_and_database_admin_cannot_read_private_task_content(storage,
 def test_migration_preserves_live_legacy_rows_indexes_and_sequence(storage, monkeypatch):
     with monkeypatch.context() as scoped:
         scoped.setattr(private_task_migration, "migrate_private_tasks", lambda: None)
+        scoped.setattr(task_visibility_migration, "migrate_task_visibility", lambda: None)
         initialize_database()
     _seed_user("student", 11, "旧接收人")
     teacher = _seed_user("teacher", 11, "旧发布者")
@@ -305,7 +306,12 @@ def test_migration_preserves_live_legacy_rows_indexes_and_sequence(storage, monk
         connection.execute("CREATE INDEX fixture_instance_status ON flow_instances(status)")
     private_task_migration.migrate_private_tasks()
     private_task_migration.migrate_private_tasks()
+    task_visibility_migration.migrate_task_visibility()
+    task_visibility_migration.migrate_task_visibility()
     with closing(get_connection()) as connection:
+        assert tuple(connection.execute(
+            "SELECT visibility,visibility_org_ids_json,include_descendants FROM flows WHERE id='old'",
+        ).fetchone()) == ("private", "[]", 0)
         assert connection.execute("SELECT student_account_id FROM flow_instances WHERE id='old-instance'").fetchone()[0] == 11
         assert connection.execute("SELECT flow_instance_id FROM node_instances WHERE id='old-node'").fetchone()[0] == "old-instance"
         assert connection.execute("SELECT seq FROM sqlite_sequence WHERE name='flow_roster_entries'").fetchone()[0] == 27

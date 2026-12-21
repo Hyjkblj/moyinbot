@@ -1,8 +1,11 @@
 import type { AuthRole } from "../auth/authApi";
 
-export type TaskUser = { userId: string; userGeneration: string; displayName: string; restrictedActions: string[] };
-export type TaskBox = "received" | "published";
+export type TaskUser = {
+  userId: string; userGeneration: string; displayName: string; restrictedActions: string[]; capabilities?: string[];
+};
+export type TaskBox = "received" | "published" | "visible";
 type TaskStatus = "draft" | "published" | "archived";
+export type TaskVisibility = "private" | "organization" | "authenticated";
 export type ResultVisibility = "publisher_and_receiver" | "receiver_only";
 export type StepKind = "form" | "confirmation";
 export type TaskNode = { kind: StepKind; resultVisibility: ResultVisibility; deadlineAt?: string };
@@ -28,17 +31,20 @@ export type FileOperation = {
   status: "pending" | "ready" | "failed";
   errorCode?: string;
 };
-export type TaskSummary = { taskId: string; name: string; status: TaskStatus; updatedAt: string; executionStatus?: string };
+export type TaskSummary = {
+  taskId: string; name: string; status: TaskStatus; updatedAt?: string; executionStatus?: string;
+  visibility: TaskVisibility; relation: "viewer" | "publisher" | "receiver" | "publisher_receiver"; allowedActions: string[];
+};
 export type TaskDetail = TaskSummary & {
   description: string;
   publisherName: string | null;
-  node: TaskNode;
-  relation: "publisher" | "receiver" | "publisher_receiver";
-  aclRevision: number;
+  node?: TaskNode;
+  aclRevision?: number;
+  organizationIds?: string[];
+  includeDescendants?: boolean;
   draftRevision?: number;
   draftConfigHash?: string;
   recipientRevision?: number;
-  allowedActions: string[];
   attachments?: TaskFile[];
   assignment?: { id: number; revision: number; instanceId: string | null };
 };
@@ -49,7 +55,21 @@ export type TaskDraft = {
   resultVisibility: ResultVisibility;
   deadlineAt: string | null;
 };
-export type DirectoryUser = { userId: string; displayName: string; accountHint: string };
+export type DirectoryUser = { userId: string; displayName: string; accountHint: string; userGeneration?: string };
+export type OrganizationType = "organization" | "campus" | "college" | "program" | "class" | "department";
+export type Organization = {
+  orgId: string; parentId: string | null; name: string; type: OrganizationType; status: "active" | "archived"; revision: number;
+};
+export type OrganizationDirectory = { items: Organization[]; organizationRevision: number; canManage: boolean };
+export type OrganizationMember = { userId: string; userGeneration: string; displayName: string };
+export type MemberPage = { items: OrganizationMember[]; nextAfterUserId: string | null; organizationRevision: number };
+export type RecipientPreview = {
+  previewRef: string; digest: string; count: number; sample: string[]; expiresAt: string; organizationRevision: number;
+};
+export type ClassImportPreview = {
+  digest: string; organizationRevision: number; conflicts: string[];
+  items: { name: string; matchedCount: number; unmatchedCount: number }[];
+};
 export type TaskPayload = { response?: string; confirmed?: boolean };
 export type TaskRecipient = {
   id: number;
@@ -109,18 +129,25 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const taskApi = {
   pinUser: (user: TaskUser | null) => { expectedGeneration = user?.userGeneration; },
-  availability: () => request<{ enabled: boolean; driveEnabled?: boolean }>("/tasks/availability"),
+  availability: () => request<{ enabled: boolean; driveEnabled?: boolean; visibilityEnabled?: boolean }>("/tasks/availability"),
   currentUser: () => request<TaskUser>("/me"),
   selectUser: (choice?: AuthRole) => request<TaskUser>("/auth/user-session", {
     method: "POST", body: JSON.stringify({ credentialChoice: choice }),
   }),
-  list: (box: TaskBox, query: string, cursor?: string) => request<{ items: TaskSummary[]; nextCursor: string | null }>(
+  list: (box: TaskBox, query: string, cursor?: string) => request<{ items: TaskSummary[]; nextCursor: string | null; total: number }>(
     "/tasks?" + new URLSearchParams({ box, query, ...(cursor ? { cursor } : {}) }),
   ),
   detail: (id: string) => request<TaskDetail>("/tasks/" + id),
   people: (query: string) => request<{ items: DirectoryUser[]; truncated: boolean }>(
     "/users/search?" + new URLSearchParams({ query }),
   ),
+  organizations: () => request<OrganizationDirectory>("/organizations"),
+  organizationMembers: (id: string, after?: string, revision?: number) => request<MemberPage>(
+    "/organizations/" + encodeURIComponent(id) + "/members?" + new URLSearchParams(after ? {
+      afterUserId: after, organizationRevision: String(revision),
+    } : {}),
+  ),
+  classImportPreview: () => request<ClassImportPreview>("/organizations/import-preview"),
   recipients: (id: string, afterId = 0) => request<{ items: TaskRecipient[]; nextAfterId: number | null }>(
     "/tasks/" + id + "/recipients?afterId=" + afterId,
   ),

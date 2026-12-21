@@ -162,28 +162,33 @@ def get_operation(user: DriveUser, op_id: UUID):
     return drive_operations.operation_view(user, str(op_id))
 
 
-def _download(user, read):
-    with personal_drive.transaction(user) as db:
-        file, fence = read(db)
-    try:
-        stream = get_object_storage().open_download(file["storage_key"])
-    except ObjectStorageError as exc:
-        raise identity_error(503, "STORAGE_UNAVAILABLE", "文件存储暂不可用") from exc
-    try:
-        drive_operations.authorize_session(user["sessionHash"], (user["userId"], user["userGeneration"]))
+def _download(user, read, *, is_task_file=False):
+    for attempt in range(2):
         with personal_drive.transaction(user) as db:
-            current, current_fence = read(db)
-            if (current["storage_key"], current_fence) != (file["storage_key"], fence):
+            file, fence = read(db)
+        try:
+            stream = get_object_storage().open_download(file["storage_key"])
+        except ObjectStorageError as exc:
+            raise identity_error(503, "STORAGE_UNAVAILABLE", "文件存储暂不可用") from exc
+        try:
+            drive_operations.authorize_session(user["sessionHash"], (user["userId"], user["userGeneration"]))
+            with personal_drive.transaction(user) as db:
+                current, current_fence = read(db)
+            same_source = (current["storage_key"], current_fence) == (file["storage_key"], fence)
+            if same_source and (not is_task_file or task_files.organization_fence_is_current(current_fence)):
+                break
+            if attempt or not is_task_file or task_files.organization_fence(fence) is None:
                 raise TaskError(409, "AUTHORIZATION_CHANGED", "文件或权限已更新，请刷新")
-    except StateConflict as exc:
-        stream.close()
-        raise identity_error(409, "AUTHORIZATION_CHANGED", "当前账号授权已变化") from exc
-    except StateUnavailable as exc:
-        stream.close()
-        raise identity_error(503, "IDENTITY_UNAVAILABLE", "统一身份暂不可用") from exc
-    except BaseException:
-        stream.close()
-        raise
+            stream.close()
+        except StateConflict as exc:
+            stream.close()
+            raise identity_error(409, "AUTHORIZATION_CHANGED", "当前账号授权已变化") from exc
+        except StateUnavailable as exc:
+            stream.close()
+            raise identity_error(503, "IDENTITY_UNAVAILABLE", "统一身份暂不可用") from exc
+        except BaseException:
+            stream.close()
+            raise
 
     def chunks():
         with stream:
@@ -208,4 +213,5 @@ def drive_file_content(user: DriveUser, file_id: FileId):
 
 @router.get("/task-files/{file_id}/content")
 def task_file_content(user: DriveUser, file_id: UUID):
-    return _download(user, lambda db: task_files.read_file(db, user, str(file_id)))
+    return _download(user, lambda db: task_files.read_file(db, user, str(file_id), lookup_organization=True),
+                     is_task_file=True)

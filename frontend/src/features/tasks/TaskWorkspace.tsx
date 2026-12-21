@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { randomUuid } from "../../utils/randomUuid";
 import type { AuthRole } from "../auth/authApi";
 import { DriveNavIcon } from "../home/DriveNavIcon";
 import { DrivePanel, DrivePicker, SubmissionUpload, TaskFileList } from "./DriveFiles";
-import { TaskApiError, taskApi, waitForFileOperation } from "./taskApi";
+import { OrganizationChoices, OrganizationPanel } from "./Organizations";
+import { TaskApiError, taskApi } from "./taskApi";
+import { errorMessage, useTaskAction } from "./useTaskAction";
 import type {
-  DirectoryUser, FileOperation, TaskBox, TaskDetail, TaskDraft, TaskFile, TaskInstance, TaskPayload,
-  TaskRecipient, TaskSummary, TaskUser,
+  DirectoryUser, RecipientPreview, TaskBox, TaskDetail, TaskDraft, TaskFile, TaskInstance, TaskPayload,
+  TaskRecipient, TaskSummary, TaskUser, TaskVisibility,
 } from "./taskApi";
 import "./taskWorkspace.css";
 
@@ -16,9 +17,9 @@ const labels: Record<string, string> = {
   in_progress: "办理中", completed: "已完成", approved: "已提交", expired: "已截止", revoked: "已撤销",
 };
 
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "请求失败，请稍后重试";
-}
+const visibilityLabels: Record<TaskVisibility, string> = {
+  private: "私有", organization: "选中组织可见", authenticated: "全部可见",
+};
 
 function userChoice(value: string | null): AuthRole | undefined {
   return value === "student" || value === "teacher" ? value : undefined;
@@ -37,65 +38,6 @@ async function openWorkspace(entry: AuthRole | undefined, availability: { enable
   }
 }
 
-function useTaskAction() {
-  const pending = useRef(false);
-  const lastRequest = useRef<{ signature: string; key: string } | null>(null);
-  const fileRequest = useRef<{ signature: string; key: string; file?: File } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function run(action: () => Promise<void>) {
-    if (pending.current) return false;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      await action();
-      return true;
-    } catch (failure) {
-      setError(errorMessage(failure));
-      return false;
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function write<T>(method: string, path: string, input?: object): Promise<T> {
-    const body = input === undefined ? undefined : JSON.stringify(input);
-    const signature = JSON.stringify([method, path, body]);
-    if (lastRequest.current?.signature !== signature) {
-      lastRequest.current = { signature, key: randomUuid() };
-    }
-    const result = await taskApi.write<T>(method, path, body, lastRequest.current.key);
-    lastRequest.current = null;
-    return result;
-  }
-
-  async function writeFile(method: string, path: string, input: object, options?: { file?: File; wait?: boolean }) {
-    const signature = JSON.stringify([method, path, input]);
-    if (fileRequest.current?.signature !== signature || fileRequest.current.file !== options?.file) {
-      fileRequest.current = { signature, key: randomUuid(), file: options?.file };
-    }
-    let body: string | FormData = JSON.stringify(input);
-    if (options?.file) {
-      body = new FormData();
-      body.set("file", options.file);
-      for (const [name, value] of Object.entries(input)) body.set(name, String(value));
-    }
-    try {
-      const operation = await taskApi.write<FileOperation>(method, path, body, fileRequest.current.key);
-      if (options?.wait !== false || operation.status === "failed") await waitForFileOperation(operation);
-    } catch (failure) {
-      if (failure instanceof TaskApiError && failure.status === 409) fileRequest.current = null;
-      throw failure;
-    }
-    fileRequest.current = null;
-  }
-
-  return { busy, error, run, write, writeFile };
-}
-
 function Panel({ children, title }: { children: ReactNode; title: string }) {
   return <section className="task-panel"><h2>{title}</h2>{children}</section>;
 }
@@ -106,9 +48,12 @@ function ErrorNotice({ message }: { message: string }) {
 
 export default function TaskWorkspace() {
   const [entry] = useState(() => userChoice(new URLSearchParams(window.location.search).get("from")));
-  const [section, setSection] = useState(() => new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks");
-  const initial = useRef<Promise<{ user: TaskUser; drive: boolean }> | null>(null);
+  const [section, setSection] = useState<"tasks" | "drive" | "organizations">(() =>
+    window.location.pathname.replace(/\/$/, "") === "/drive" ||
+    new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks");
+  const initial = useRef<Promise<{ user: TaskUser; drive: boolean; visibility: boolean }> | null>(null);
   const [driveEnabled, setDriveEnabled] = useState(false);
+  const [visibilityEnabled, setVisibilityEnabled] = useState(false);
   const [user, setUser] = useState<TaskUser | null>(null);
   const [problem, setProblem] = useState<TaskApiError | Error | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,12 +62,14 @@ export default function TaskWorkspace() {
     let active = true;
     initial.current ??= taskApi.availability().then(async availability => ({
       user: await openWorkspace(entry, availability), drive: Boolean(availability.driveEnabled),
+      visibility: Boolean(availability.visibilityEnabled),
     }));
     void initial.current.then(value => {
       if (active) {
         taskApi.pinUser(value.user);
         setUser(value.user);
         setDriveEnabled(value.drive);
+        setVisibilityEnabled(value.visibility);
       }
     }).catch(error => {
       if (active) setProblem(error);
@@ -143,6 +90,7 @@ export default function TaskWorkspace() {
       taskApi.pinUser(selected);
       setUser(selected);
       setDriveEnabled(Boolean(availability.driveEnabled));
+      setVisibilityEnabled(Boolean(availability.visibilityEnabled));
     } catch (error) {
       setProblem(error instanceof Error ? error : new Error(errorMessage(error)));
     } finally {
@@ -153,21 +101,39 @@ export default function TaskWorkspace() {
   const back = entry === "teacher" ? "/academic-flow" : entry === "student" ? "/student" : "/login";
   const candidates = problem instanceof TaskApiError ? problem.candidates : [];
   const showDrive = section === "drive" && driveEnabled;
+  const canManageOrganizations = visibilityEnabled && user?.capabilities?.includes("organization.manage");
+  const showOrganizations = section === "organizations" && canManageOrganizations;
+
+  function navigate(next: typeof section) {
+    setSection(next);
+    const query = new URLSearchParams(window.location.search);
+    query.delete("view");
+    const path = next === "drive" ? "/drive" : "/tasks";
+    window.history.replaceState(null, "", path + (query.size ? "?" + query : ""));
+  }
+
   return <div className="task-workspace">
     <header className="task-topbar">
       <a href={back} className="task-brand"><DriveNavIcon kind="tasks" />墨印</a>
-      {user && driveEnabled && <nav className="task-actions" aria-label="工作台导航">
-        <button type="button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>收发任务</button>
-        <button type="button" aria-pressed={section === "drive"} onClick={() => setSection("drive")}>个人云盘</button>
-      </nav>}
       <span className="task-topbar-account">{user?.displayName}</span>
       {user && <button type="button" onClick={() => void choose()}>切换账号</button>}
       <a href={back}>返回工作台</a>
     </header>
-    {user && !user.restrictedActions.length ? <>
-      <div hidden={showDrive}><TaskBoard key={user.userGeneration} driveEnabled={driveEnabled} /></div>
-      {showDrive && <DrivePanel key={user.userGeneration} />}
-    </>
+    {user && !user.restrictedActions.length ? <div className="task-workspace-layout">
+      <nav className="task-workspace-nav" aria-label="工作台导航">
+        <button type="button" aria-pressed={!showDrive && !showOrganizations} onClick={() => navigate("tasks")}>收发任务</button>
+        {driveEnabled && <button type="button" aria-pressed={showDrive} onClick={() => navigate("drive")}>个人云盘</button>}
+        {canManageOrganizations && <button type="button" aria-pressed={Boolean(showOrganizations)}
+          onClick={() => navigate("organizations")}>组织管理</button>}
+      </nav>
+      <div className="task-workspace-content">
+        <div hidden={showDrive || showOrganizations}>
+          <TaskBoard key={user.userGeneration} driveEnabled={driveEnabled} visibilityEnabled={visibilityEnabled} />
+        </div>
+        {showDrive && <DrivePanel key={user.userGeneration} />}
+        {showOrganizations && <OrganizationPanel key={user.userGeneration} />}
+      </div>
+    </div>
       : <main className="task-auth">
           <Panel title="收发任务">
             {loading ? <p role="status">正在读取账号…</p> : user ? <p>请在原工作台完成账号设置后再进入任务。</p>
@@ -188,11 +154,12 @@ export default function TaskWorkspace() {
   </div>;
 }
 
-function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
+function TaskBoard({ driveEnabled, visibilityEnabled }: { driveEnabled: boolean; visibilityEnabled: boolean }) {
   const [box, setBox] = useState<TaskBox>("received");
   const [queryDraft, setQueryDraft] = useState("");
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<TaskSummary[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -211,8 +178,15 @@ function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
       if (token !== listRequest.current) return;
       setItems(previous => next ? [...previous, ...result.items] : result.items);
       setCursor(result.nextCursor);
+      setTotal(result.total ?? null);
     } catch (error) {
-      if (token === listRequest.current) setListError(errorMessage(error));
+      if (token !== listRequest.current) return;
+      if (next && error instanceof TaskApiError && error.code === "AUTHORIZATION_CHANGED") {
+        setSelected(null);
+        setRefresh(value => value + 1);
+      } else {
+        setListError(errorMessage(error));
+      }
     } finally {
       if (token === listRequest.current) setLoading(false);
     }
@@ -221,6 +195,7 @@ function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
   useEffect(() => {
     setItems([]);
     setCursor(null);
+    setTotal(null);
     void loadList();
     return () => { listRequest.current++; };
   }, [box, query, refresh]);
@@ -241,19 +216,21 @@ function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
         <nav className="task-tabs" aria-label="任务分类">
           <button type="button" aria-pressed={box === "received"} onClick={() => switchBox("received")}>我收到的</button>
           <button type="button" aria-pressed={box === "published"} onClick={() => switchBox("published")}>我发出的</button>
+          {visibilityEnabled && <button type="button" aria-pressed={box === "visible"} onClick={() => switchBox("visible")}>可查看的</button>}
         </nav>
         <form className="task-inline" onSubmit={event => { event.preventDefault(); setQuery(queryDraft.trim()); }}>
-          <input aria-label="搜索任务标题" placeholder="搜索任务标题" value={queryDraft} maxLength={120}
+          <input aria-label="搜索任务标题" placeholder="搜索任务标题" value={queryDraft} maxLength={200}
             onChange={event => setQueryDraft(event.target.value)} />
           <button type="submit">搜索</button>
         </form>
         <ErrorNotice message={listError} />
+        {total !== null && total > 0 && <p className="task-muted" role="status">共 {total} 项任务</p>}
         <ul className="task-list">
           {items.map(task => <li key={task.taskId}>
             <button type="button" aria-current={selected === task.taskId ? "true" : undefined}
               onClick={() => { setSelected(task.taskId); setCreating(false); }}>
               <span>{task.name}</span>
-              <small>{labels[task.executionStatus ?? task.status]}</small>
+              <small>{task.relation === "viewer" ? visibilityLabels[task.visibility] : labels[task.executionStatus ?? task.status]}</small>
             </button>
           </li>)}
         </ul>
@@ -261,7 +238,7 @@ function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
         {!loading && !items.length && !listError && <p className="task-muted">{query ? "没有匹配的任务" : "当前列表没有任务"}</p>}
         {cursor && <button type="button" disabled={loading} onClick={() => void loadList(cursor)}>加载更多</button>}
       </section>
-      {creating ? <Panel title="新建私有任务">
+      {creating ? <Panel title="新建任务">
         <DraftForm key="create" busy={create.busy} onSave={draft => void create.run(async () => {
           const result = await create.write<{ taskId: string }>("POST", "/tasks", draft);
           setCreating(false);
@@ -270,7 +247,7 @@ function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
           setRefresh(value => value + 1);
         })} />
         <ErrorNotice message={create.error} />
-      </Panel> : selected ? <TaskView key={selected} id={selected} driveEnabled={driveEnabled}
+      </Panel> : selected ? <TaskView key={selected} id={selected} driveEnabled={driveEnabled} visibilityEnabled={visibilityEnabled}
         changed={() => setRefresh(value => value + 1)} />
         : <Panel title="任务详情"><p className="task-muted">从列表选择任务，或新建任务。</p></Panel>}
     </div>
@@ -286,9 +263,9 @@ function localDeadline(iso?: string) {
 function DraftForm({ task, busy, onSave }: { task?: TaskDetail; busy: boolean; onSave: (draft: TaskDraft) => void }) {
   const [name, setName] = useState(task?.name ?? "");
   const [description, setDescription] = useState(task?.description ?? "");
-  const [kind, setKind] = useState<TaskDraft["stepKind"]>(task?.node.kind ?? "form");
-  const [visibility, setVisibility] = useState<TaskDraft["resultVisibility"]>(task?.node.resultVisibility ?? "publisher_and_receiver");
-  const [deadline, setDeadline] = useState(localDeadline(task?.node.deadlineAt));
+  const [kind, setKind] = useState<TaskDraft["stepKind"]>(task?.node?.kind ?? "form");
+  const [visibility, setVisibility] = useState<TaskDraft["resultVisibility"]>(task?.node?.resultVisibility ?? "publisher_and_receiver");
+  const [deadline, setDeadline] = useState(localDeadline(task?.node?.deadlineAt));
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -311,11 +288,19 @@ function DraftForm({ task, busy, onSave }: { task?: TaskDetail; busy: boolean; o
   </form>;
 }
 
-function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => void; driveEnabled: boolean }) {
+function mayListRecipients(task: TaskDetail) {
+  return task.allowedActions.includes("task.assign") || task.allowedActions.includes("task.results");
+}
+
+function TaskView({ id, changed, driveEnabled, visibilityEnabled }: {
+  id: string; changed: () => void; driveEnabled: boolean; visibilityEnabled: boolean;
+}) {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
+  const [editingAccess, setEditingAccess] = useState(false);
+  const [pickingOrganizations, setPickingOrganizations] = useState(false);
   const [instance, setInstance] = useState<TaskInstance | null>(null);
   const [recipients, setRecipients] = useState<TaskRecipient[]>([]);
   const [nextRecipient, setNextRecipient] = useState<number | null>(null);
@@ -328,7 +313,7 @@ function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => vo
     void (async () => {
       try {
         const detail = await taskApi.detail(id);
-        const manage = detail.relation !== "receiver" ? await taskApi.recipients(id) : null;
+        const manage = mayListRecipients(detail) ? await taskApi.recipients(id) : null;
         if (!active) return;
         setTask(detail);
         setRecipients(manage?.items ?? []);
@@ -343,14 +328,23 @@ function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => vo
   }, [id]);
 
   async function reload() {
-    const detail = await taskApi.detail(id);
-    setTask(detail);
-    if (detail.relation !== "receiver") {
-      const manage = await taskApi.recipients(id);
-      setRecipients(manage.items);
-      setNextRecipient(manage.nextAfterId);
+    try {
+      const detail = await taskApi.detail(id);
+      const manage = mayListRecipients(detail) ? await taskApi.recipients(id) : null;
+      setTask(detail);
+      setRecipients(manage?.items ?? []);
+      setNextRecipient(manage?.nextAfterId ?? null);
+      if (!detail.allowedActions.includes("task.execute")) setInstance(null);
+      changed();
+    } catch (error) {
+      if (error instanceof TaskApiError && error.status === 404) {
+        setTask(null);
+        setInstance(null);
+        setLoadError(error.message);
+        changed();
+      }
+      throw error;
     }
-    changed();
   }
 
   if (!task) return <Panel title="任务详情">{loading ? <p role="status">正在读取任务…</p> : <ErrorNotice message={loadError} />}</Panel>;
@@ -411,22 +405,37 @@ function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => vo
     <p className="task-description">{current.description}</p>
     <dl className="task-meta">
       <div><dt>状态</dt><dd>{labels[current.status]}</dd></div>
-      <div><dt>可见范围</dt><dd>私有</dd></div>
+      <div><dt>可见范围</dt><dd>{visibilityLabels[current.visibility]}</dd></div>
       {current.publisherName && <div><dt>发布者</dt><dd>{current.publisherName}</dd></div>}
-      <div><dt>办理方式</dt><dd>{current.node.kind === "form" ? "文本回复" : "确认完成"}</dd></div>
-      {current.node.deadlineAt && <div><dt>截止时间</dt><dd>{new Date(current.node.deadlineAt).toLocaleString("zh-CN")}</dd></div>}
+      {current.node && <div><dt>办理方式</dt><dd>{current.node.kind === "form" ? "文本回复" : "确认完成"}</dd></div>}
+      {current.node?.deadlineAt && <div><dt>截止时间</dt><dd>{new Date(current.node.deadlineAt).toLocaleString("zh-CN")}</dd></div>}
     </dl>
     <ErrorNotice message={action.error} />
-    {can("task.edit") && <div className="task-actions">
-      <button type="button" disabled={action.busy} onClick={() => setEditing(value => !value)}>{editing ? "收起编辑" : "编辑任务"}</button>
-      <button type="button" className="task-primary" disabled={action.busy || editing} onClick={() => void action.run(async () => {
+    {(can("task.edit") || can("task.access")) && <div className="task-actions">
+      {can("task.edit") && <button type="button" disabled={action.busy}
+        onClick={() => setEditing(value => !value)}>{editing ? "收起编辑" : "编辑任务"}</button>}
+      {can("task.access") && <button type="button" disabled={action.busy} onClick={() => setEditingAccess(value => !value)}>
+        {editingAccess ? "收起可见范围" : "设置可见范围"}
+      </button>}
+      {can("task.publish") && <button type="button" className="task-primary" disabled={action.busy || editing || editingAccess}
+        onClick={() => void action.run(async () => {
         await action.write("POST", path + "/publish", {
           expectedDraftRevision: current.draftRevision, expectedDraftConfigHash: current.draftConfigHash,
           expectedRecipientRevision: current.recipientRevision, expectedAclRevision: current.aclRevision,
         });
         await reload();
-      })}>发布任务</button>
+      })}>发布任务</button>}
     </div>}
+    {editingAccess && can("task.access") && <TaskAccessForm
+      key={current.aclRevision} task={current} sharedEnabled={visibilityEnabled} busy={action.busy}
+      onSave={(visibility, organizationIds, includeDescendants) => void action.run(async () => {
+        await action.write("PUT", path + "/access", {
+          visibility, organizationIds, includeDescendants, expectedAclRevision: current.aclRevision,
+        });
+        setEditingAccess(false);
+        await reload();
+      })}
+    />}
     {editing && can("task.edit") && <DraftForm key={current.draftRevision} task={current} busy={action.busy}
       onSave={draft => void action.run(async () => {
         await action.write("PUT", path + "/draft", { ...draft, expectedDraftRevision: current.draftRevision });
@@ -441,9 +450,14 @@ function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => vo
           onRemove={driveEnabled && can("task.edit") && !editing ? removeAsset : undefined} />}
         {driveEnabled && can("task.edit") && !editing && <DrivePicker busy={action.busy} onPick={copyAsset} />}
       </section>}
-    {current.relation !== "receiver" && <section className="task-section">
+    {mayListRecipients(current) && <section className="task-section">
       <h3>接收人</h3>
       {can("task.assign") && <RecipientPicker busy={action.busy} onAdd={updateRecipients} />}
+      {can("task.assign") && visibilityEnabled && <>
+        <button type="button" disabled={action.busy} aria-expanded={pickingOrganizations}
+          onClick={() => setPickingOrganizations(value => !value)}>按组织下发</button>
+        {pickingOrganizations && <OrganizationRecipients task={current} busy={action.busy} onChanged={reload} />}
+      </>}
       {!recipients.length ? <p className="task-muted">还没有添加接收人</p> : <ul className="task-people">
         {recipients.map(person => <li key={person.id}>
           <div><strong>{person.displayName}</strong>
@@ -514,6 +528,72 @@ function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => vo
       await reload();
     })}>刷新详情</button>
   </Panel>;
+}
+
+function TaskAccessForm({ task, sharedEnabled, busy, onSave }: {
+  task: TaskDetail; sharedEnabled: boolean; busy: boolean;
+  onSave: (visibility: TaskVisibility, orgIds: string[], includeDescendants: boolean) => void;
+}) {
+  const [visibility, setVisibility] = useState(task.visibility);
+  const [selected, setSelected] = useState(task.organizationIds ?? []);
+  const [descendants, setDescendants] = useState(task.includeDescendants ?? false);
+  const organization = visibility === "organization";
+
+  return <form className="task-fields task-section" onSubmit={event => {
+    event.preventDefault();
+    onSave(visibility, organization ? selected : [], organization && descendants);
+  }}>
+    <label>可见范围<select value={visibility} disabled={busy} onChange={event => setVisibility(event.target.value as TaskVisibility)}>
+      <option value="private">私有</option>
+      {(sharedEnabled || task.visibility === "organization") && <option disabled={!sharedEnabled} value="organization">选中组织可见</option>}
+      {(sharedEnabled || task.visibility === "authenticated") && <option disabled={!sharedEnabled} value="authenticated">全部可见</option>}
+    </select></label>
+    {organization && sharedEnabled && <OrganizationChoices selected={selected} onChange={setSelected}
+      descendants={descendants} onDescendants={setDescendants} disabled={busy} />}
+    <button type="submit" disabled={busy || (!sharedEnabled && visibility !== "private") || (organization && !selected.length)}>
+      保存可见范围
+    </button>
+  </form>;
+}
+
+function OrganizationRecipients({ task, busy, onChanged }: { task: TaskDetail; busy: boolean; onChanged: () => Promise<void> }) {
+  const [orgIds, setOrgIds] = useState<string[]>([]);
+  const [descendants, setDescendants] = useState(false);
+  const [preview, setPreview] = useState<RecipientPreview | null>(null);
+  const action = useTaskAction();
+  const path = "/tasks/" + task.taskId;
+  const disabled = busy || action.busy;
+
+  return <div>
+    <OrganizationChoices selected={orgIds} onChange={ids => { setOrgIds(ids); setPreview(null); }}
+      descendants={descendants} onDescendants={value => { setDescendants(value); setPreview(null); }} disabled={disabled} />
+    <div className="task-actions">
+      <button type="button" disabled={disabled || !orgIds.length} onClick={() => void action.run(async () => {
+        setPreview(null);
+        setPreview(await action.write<RecipientPreview>("POST", path + "/recipient-preview", {
+          orgIds, includeDescendants: descendants,
+        }));
+      })}>预览接收人</button>
+      {preview && <button type="button" className="task-primary" disabled={disabled} onClick={() => void action.run(async () => {
+        try {
+          await action.write("PUT", path + "/recipients", {
+            previewRef: preview.previewRef, digest: preview.digest, expectedAclRevision: task.aclRevision,
+            expectedRecipientRevision: task.recipientRevision,
+          });
+        } catch (error) {
+          if (error instanceof TaskApiError && error.status === 409) setPreview(null);
+          throw error;
+        }
+        setPreview(null);
+        await onChanged();
+      })}>确认分配给 {preview.count} 人</button>}
+    </div>
+    {preview && <p className="task-muted">
+      {preview.sample.join("、")}{preview.count > preview.sample.length ? "等" : ""}，共 {preview.count} 人
+      <br />本次预览有效至 {new Date(preview.expiresAt).toLocaleTimeString("zh-CN")}
+    </p>}
+    <ErrorNotice message={action.error} />
+  </div>;
 }
 
 function RecipientPicker({ busy, onAdd }: { busy: boolean; onAdd: (userIds: string[]) => Promise<boolean> }) {

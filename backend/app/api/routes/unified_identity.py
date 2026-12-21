@@ -4,7 +4,9 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from app.api.routes.auth import set_unified_user_cookie, session_cookie_secure
+from app.core.config import settings
 from app.core.extension_state import StateConflict, StateUnavailable
+from app.repositories import organizations
 from app.repositories.users import resolve_user_subject
 from app.services.user_identity import (
     USER_SESSION_COOKIE,
@@ -54,6 +56,11 @@ def sign_out(moyin_user_session: str | None = Cookie(default=None)) -> Response:
 @router.get("/me")
 def current_user(response: Response, user: dict = Depends(get_authenticated_user)) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    if settings.unified_task_visibility:
+        try:
+            user["organizationRevision"] = organizations.revision()
+        except StateUnavailable as exc:
+            raise identity_error(503, "SOURCE_UNAVAILABLE", "组织服务暂不可用") from exc
     return user
 
 

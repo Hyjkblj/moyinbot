@@ -9,6 +9,7 @@ from app.domain.task_access import (
     task_not_found,
 )
 from app.domain.workflow_runtime import deadline_has_passed
+from app.repositories import organizations
 from app.services.security import utc_now_iso
 
 MAX_TASK_FILES = 10
@@ -36,20 +37,27 @@ def _files(db, condition, args):
     )]
 
 
-def read_file(db, user, file_id):
+def read_file(db, user, file_id, *, org_scope=None, lookup_organization=False):
     from app.repositories.private_tasks import load_task, published_version
 
     file = db.execute("SELECT * FROM task_file_snapshots WHERE id=?", (file_id,)).fetchone()
     if file is None:
         raise task_not_found()
-    task, publisher, assignment = load_task(db, user, file["flow_id"])
+    task, publisher, assignment, org_revision = load_task(
+        db, user, file["flow_id"], org_scope=org_scope, lookup_organization=lookup_organization,
+    )
     version = None if task["status"] == "draft" else published_version(db, task["id"])
     version_id = version["id"] if version else None
     if file["flow_version_id"] != version_id:
         raise task_not_found()
     fence = [task["acl_revision"], version_id]
     if file["node_instance_id"] is None:
-        return file, [*fence, None if publisher else [assignment["id"], assignment["assignment_revision"]]]
+        assignment_fence = [assignment["id"], assignment["assignment_revision"]] if not publisher and assignment else None
+        if org_revision is not None:
+            return file, [*fence, assignment_fence, {"organizationRevision": org_revision}]
+        return file, [*fence, assignment_fence]
+    if not publisher and assignment is None:
+        raise task_not_found()
 
     result = db.execute(
         """SELECT i.receiver_user_id, i.receiver_user_generation, i.assignment_id,
@@ -77,6 +85,16 @@ def read_file(db, user, file_id):
     ):
         return file, [*fence, None, result["submission_id"], result["attempt_no"]]
     raise task_not_found()
+
+
+def organization_fence(fence):
+    return fence[-1].get("organizationRevision") if isinstance(fence[-1], dict) else None
+
+
+def organization_fence_is_current(fence):
+    revision = organization_fence(fence)
+    with organizations.owner_errors():
+        return revision is None or revision == organizations.revision()
 
 
 def editable_target(db, user, kind, target_id, command):

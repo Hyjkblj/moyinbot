@@ -18,7 +18,7 @@ export function TaskWorkspaceLink({ account }: { account: AuthRole }) {
       <DriveNavIcon kind="tasks" /><span className="workspace-sidebar-label">收发任务</span>
     </button>
     {availability.driveEnabled &&
-      <button type="button" onClick={() => window.location.assign("/tasks?view=drive&from=" + account)} title="个人云盘">
+      <button type="button" onClick={() => window.location.assign("/drive?from=" + account)} title="个人云盘">
         <DriveNavIcon kind="cloud" /><span className="workspace-sidebar-label">个人云盘</span>
       </button>}
   </>;

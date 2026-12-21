@@ -8,7 +8,7 @@ from app.domain.task_access import TaskError, may_show_publisher_result, require
 from app.domain.workflow_runtime import deadline_has_passed
 from app.repositories import task_files
 from app.repositories.flow_runtime_state import complete_flow_if_ready, effective_deadline, initialize_node_instances
-from app.repositories.private_tasks import load_task, mutation, published_version, record_task_event, task_transaction
+from app.repositories.private_tasks import get_task, load_task, mutation, published_version, record_task_event, task_transaction
 from app.repositories.workflows import canonical_json
 from app.services.security import utc_now_iso
 
@@ -38,8 +38,19 @@ def _subject(user):
 
 
 def enter_task(user, task_id, key):
+    try:
+        return _enter_task(user, task_id, key)
+    except TaskError as exc:
+        if exc.status != 404:
+            raise
+        if get_task(user, task_id)["relation"] == "viewer":
+            raise TaskError(403, "ACTION_FORBIDDEN", "只有已分配的接收人可以办理") from exc
+        raise
+
+
+def _enter_task(user, task_id, key):
     with task_transaction(user, write=True) as connection:
-        task, _, assignment = load_task(connection, user, task_id)
+        task, _, assignment, _ = load_task(connection, user, task_id)
         if assignment is None:
             raise TaskError(403, "ACTION_FORBIDDEN", "只有已分配的接收人可以办理")
         version = published_version(connection, task_id)

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Path, Que
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.config import settings
 from app.domain.task_access import TaskError
@@ -24,7 +24,7 @@ class PrivateTaskRoute(APIRoute):
             except TaskError as exc:
                 response = JSONResponse(
                     status_code=exc.status,
-                    content={"detail": {"code": exc.code, "message": str(exc), "retryable": False}},
+                    content={"detail": {"code": exc.code, "message": str(exc), "retryable": exc.status == 503}},
                 )
             except RequestValidationError:
                 response = JSONResponse(
@@ -71,6 +71,8 @@ User = Annotated[dict, Depends(_task_user)]
 Operation = Annotated[str, Depends(_write_key)]
 Revision = Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
 UserId = Annotated[str, StringConstraints(pattern=r"^u_[a-f0-9]{32}$")]
+UserGeneration = Annotated[str, StringConstraints(pattern=r"^g_[a-f0-9]{32}$")]
+Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 AssignmentId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 
 
@@ -103,6 +105,32 @@ class Assignments(TaskInput):
     expectedAclRevision: Revision | None = None
 
 
+class SnapshotAssignments(TaskInput):
+    previewRef: UUID
+    digest: Digest
+    expectedRecipientRevision: Revision | None = None
+    expectedAclRevision: Revision | None = None
+
+
+class RecipientPreview(TaskInput):
+    orgIds: list[UUID] = Field(default_factory=list, max_length=100)
+    userIds: list[UserId] = Field(default_factory=list, max_length=100)
+    includeDescendants: bool = False
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if (not self.orgIds and self.includeDescendants) or not (self.orgIds or self.userIds):
+            raise ValueError("请选择组织或接收人")
+        return self
+
+
+class Access(TaskInput):
+    visibility: Literal["private", "organization", "authenticated"]
+    organizationIds: list[UUID] = Field(default_factory=list, max_length=100)
+    includeDescendants: bool = False
+    expectedAclRevision: Revision | None = None
+
+
 class Revocation(TaskInput):
     expectedRecipientRevision: Revision | None = None
     expectedAssignmentRevision: Revision | None = None
@@ -112,7 +140,7 @@ class Publish(TaskInput):
     expectedDraftRevision: Revision | None = None
     expectedRecipientRevision: Revision | None = None
     expectedAclRevision: Revision | None = None
-    expectedDraftConfigHash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    expectedDraftConfigHash: Digest
     expectedCurrentVersionId: None = None
 
 
@@ -136,7 +164,10 @@ class NodeEdit(TaskInput):
 
 @router.get("/tasks/availability")
 def availability():
-    return {"enabled": _enabled(), "driveEnabled": _enabled() and settings.unified_drive}
+    return {
+        "enabled": _enabled(), "driveEnabled": _enabled() and settings.unified_drive,
+        "visibilityEnabled": _enabled() and settings.unified_task_visibility,
+    }
 
 
 @router.get("/users/search")
@@ -146,8 +177,8 @@ def search_users(user: User, query: str = Query(min_length=1, max_length=64)):
 
 @router.get("/tasks")
 def list_tasks(
-    user: User, box: Literal["received", "published"] = "received",
-    query: str = Query(default="", max_length=120), cursor: str | None = Query(default=None, max_length=768),
+    user: User, box: Literal["received", "published", "visible"] = "received",
+    query: str = Query(default="", max_length=200), cursor: str | None = Query(default=None, max_length=1536),
     limit: int = Query(default=20, ge=1, le=100),
 ):
     return private_tasks.list_tasks(user, box, query.strip(), cursor, limit)
@@ -177,8 +208,18 @@ def list_recipients(
 
 
 @router.put("/tasks/{task_id}/recipients")
-def assign_recipients(task_id: UUID, payload: Assignments, user: User, key: Operation):
-    return private_tasks.assign_recipients(user, str(task_id), key, payload.model_dump())
+def assign_recipients(task_id: UUID, payload: Assignments | SnapshotAssignments, user: User, key: Operation):
+    return private_tasks.assign_recipients(user, str(task_id), key, payload.model_dump(mode="json"))
+
+
+@router.post("/tasks/{task_id}/recipient-preview")
+def preview_recipients(task_id: UUID, payload: RecipientPreview, user: User, key: Operation):
+    return private_tasks.preview_recipients(user, str(task_id), key, payload.model_dump(mode="json"))
+
+
+@router.put("/tasks/{task_id}/access")
+def update_access(task_id: UUID, payload: Access, user: User, key: Operation):
+    return private_tasks.update_access(user, str(task_id), key, payload.model_dump(mode="json"))
 
 
 @router.delete("/tasks/{task_id}/recipients/{assignment_id}")
