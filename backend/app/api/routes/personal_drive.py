@@ -1,84 +1,56 @@
-from pathlib import PurePosixPath
+"""Compatibility endpoints for the teacher material library."""
+
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, UploadFile
 
+from app.api.routes.private_tasks import PrivateTaskRoute
 from app.core.config import settings
-from app.core.database import get_connection
-from app.repositories.personal_drive import get_file, serialize_file
-from app.services.object_storage import ObjectStorageError, get_object_storage, object_key
-from app.services.security import get_current_teacher, utc_now_iso
+from app.repositories import personal_drive
+from app.services import drive_operations
+from app.services.object_storage import ObjectStorageError, get_object_storage
+from app.services.security import get_current_teacher
 
-router = APIRouter()
-MAX_FILE_BYTES = 100 * 1024 * 1024
+router = APIRouter(route_class=PrivateTaskRoute)
+
+
+def _actor(
+    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher_session: str | None = Cookie(default=None),
+):
+    return personal_drive.legacy_actor(teacher_session, int(teacher["id"]))
+
+
+DriveActor = Annotated[dict, Depends(_actor)]
 
 
 @router.post("/personal-files", status_code=201)
 def upload_personal_file(
-    file: UploadFile = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
-) -> dict[str, object]:
-    filename = PurePosixPath((file.filename or "").replace("\\", "/")).name
-    if not filename:
-        raise HTTPException(422, detail="请选择文件")
-    file.file.seek(0, 2)
-    size = file.file.tell()
-    file.file.seek(0)
-    if size > MAX_FILE_BYTES:
-        raise HTTPException(413, detail="单个文件不能超过 100 MB")
-    owner_id = int(teacher["id"])
-    file_id = str(uuid4())
-    key = object_key(settings.oss_prefix, "personal", str(owner_id), file_id, filename)
-    content_type = file.content_type or "application/octet-stream"
-    try:
-        storage = get_object_storage()
-        storage.put_object(key, file.file, content_type)
-    except ObjectStorageError as exc:
-        raise HTTPException(503, detail="文件存储暂不可用，上传失败") from exc
-    try:
-        with get_connection() as db:
-            db.execute(
-                """INSERT INTO teacher_drive_files
-                (id, owner_teacher_id, original_name, content_type, size_bytes, storage_key, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (file_id, owner_id, filename, content_type, size, key, utc_now_iso()),
-            )
-            result = serialize_file(get_file(db, file_id, owner_id))
-    except Exception:
-        storage.delete_object(key)
-        raise
-    return result
+    file: Annotated[UploadFile, File()], actor: DriveActor,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
+) -> dict:
+    info = personal_drive.inspect_upload(file.file, file.filename, file.content_type, settings.drive_max_file_bytes)
+    result = drive_operations.begin(actor, idempotency_key or str(uuid4()), "upload", {"upload": info}, stream=file.file)
+    if result["status"] != "ready":
+        raise HTTPException(503, detail="文件仍在处理，请稍后刷新云盘")
+    return result["file"]
 
 
 @router.get("/personal-files/{file_id}/download")
-def download_personal_file(
-    file_id: str, teacher: dict[str, object] = Depends(get_current_teacher),
-) -> dict[str, object]:
+def download_personal_file(file_id: str, actor: DriveActor) -> dict:
+    with personal_drive.transaction(actor) as db:
+        row = personal_drive.get_owned_file(db, actor, file_id)
     try:
-        with get_connection() as db:
-            row = get_file(db, file_id, int(teacher["id"]))
-        return {**serialize_file(row), "url": get_object_storage().signed_download_url(
-            row["storage_key"], row["original_name"],
-        )}
-    except KeyError as exc:
-        raise HTTPException(404, detail="个人文件不存在") from exc
+        url = get_object_storage().signed_download_url(row["storage_key"], row["original_name"])
     except ObjectStorageError as exc:
         raise HTTPException(503, detail="文件下载链接生成失败") from exc
+    return {**personal_drive.serialize_file(row), "url": url}
 
 
 @router.delete("/personal-files/{file_id}")
-def delete_personal_file(
-    file_id: str, teacher: dict[str, object] = Depends(get_current_teacher),
-) -> dict[str, bool]:
-    try:
-        with get_connection() as db:
-            # Serialize against account deletion and concurrent file deletion.
-            db.execute("BEGIN IMMEDIATE")
-            row = get_file(db, file_id, int(teacher["id"]))
-            get_object_storage().delete_object(row["storage_key"])
-            db.execute("DELETE FROM teacher_drive_files WHERE id = ?", (file_id,))
-    except KeyError as exc:
-        raise HTTPException(404, detail="个人文件不存在") from exc
-    except ObjectStorageError as exc:
-        raise HTTPException(503, detail="文件删除失败，请重试") from exc
+def delete_personal_file(file_id: str, actor: DriveActor) -> dict:
+    result = drive_operations.begin(actor, str(uuid4()), "delete_drive", {"fileId": file_id})
+    if result["status"] != "ready":
+        raise HTTPException(503, detail="文件正在删除，请稍后刷新云盘")
     return {"deleted": True}

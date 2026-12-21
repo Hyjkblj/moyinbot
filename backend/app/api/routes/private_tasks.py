@@ -136,7 +136,7 @@ class NodeEdit(TaskInput):
 
 @router.get("/tasks/availability")
 def availability():
-    return {"enabled": _enabled()}
+    return {"enabled": _enabled(), "driveEnabled": _enabled() and settings.unified_drive}
 
 
 @router.get("/users/search")

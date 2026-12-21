@@ -22,7 +22,7 @@ export type StudentFlowSummary = {
   publishedAt: string;
   lastActiveAt: string | null;
   name: string;
-  status: "completed" | "in_progress" | "not_started";
+  status: "completed" | "in_progress" | "not_started" | "rejected";
 };
 
 export class AuthApiError extends Error {

@@ -6,6 +6,7 @@ from uuid import uuid4
 from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
 from app.domain.task_access import TaskError, may_show_publisher_result, require_revision, task_not_found
 from app.domain.workflow_runtime import deadline_has_passed
+from app.repositories import task_files
 from app.repositories.flow_runtime_state import complete_flow_if_ready, effective_deadline, initialize_node_instances
 from app.repositories.private_tasks import load_task, mutation, published_version, record_task_event, task_transaction
 from app.repositories.workflows import canonical_json
@@ -99,6 +100,7 @@ def get_instance(user, instance_id):
             "draft": json.loads(row["draft_payload"]) if row["draft_payload"] else None,
             "submission": json.loads(row["submission_payload"]) if row["submission_id"] else None,
             "submittedAt": row["submitted_at"],
+            "files": task_files.submissions(connection, row["node_id"], row["submission_id"]),
             "allowedActions": ["submission.write"] if status in {"available", "draft"} else [],
         }
 
@@ -161,6 +163,7 @@ def _submit(connection, user, row, node, payload, operation, now):
             "resultVisibility": node["resultVisibility"], "taskVersionId": row["version_id"],
         })),
     )
+    task_files.freeze_submission(connection, row["node_id"], submission_id)
     connection.execute("DELETE FROM node_drafts WHERE node_instance_id=?", (row["node_id"],))
     connection.execute(
         "UPDATE node_instances SET status='approved',attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",

@@ -3,9 +3,11 @@ import type { FormEvent, ReactNode } from "react";
 import { randomUuid } from "../../utils/randomUuid";
 import type { AuthRole } from "../auth/authApi";
 import { DriveNavIcon } from "../home/DriveNavIcon";
-import { TaskApiError, taskApi } from "./taskApi";
+import { DrivePanel, DrivePicker, SubmissionUpload, TaskFileList } from "./DriveFiles";
+import { TaskApiError, taskApi, waitForFileOperation } from "./taskApi";
 import type {
-  DirectoryUser, TaskBox, TaskDetail, TaskDraft, TaskInstance, TaskPayload, TaskRecipient, TaskSummary, TaskUser,
+  DirectoryUser, FileOperation, TaskBox, TaskDetail, TaskDraft, TaskFile, TaskInstance, TaskPayload,
+  TaskRecipient, TaskSummary, TaskUser,
 } from "./taskApi";
 import "./taskWorkspace.css";
 
@@ -22,8 +24,8 @@ function userChoice(value: string | null): AuthRole | undefined {
   return value === "student" || value === "teacher" ? value : undefined;
 }
 
-async function openWorkspace(entry?: AuthRole) {
-  if (!(await taskApi.availability()).enabled) {
+async function openWorkspace(entry: AuthRole | undefined, availability: { enabled: boolean }) {
+  if (!availability.enabled) {
     throw new TaskApiError(503, "PRIVATE_TASKS_UNAVAILABLE", "收发任务暂未开放");
   }
   if (entry) return taskApi.selectUser(entry);
@@ -38,18 +40,21 @@ async function openWorkspace(entry?: AuthRole) {
 function useTaskAction() {
   const pending = useRef(false);
   const lastRequest = useRef<{ signature: string; key: string } | null>(null);
+  const fileRequest = useRef<{ signature: string; key: string; file?: File } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function run(action: () => Promise<void>) {
-    if (pending.current) return;
+    if (pending.current) return false;
     pending.current = true;
     setBusy(true);
     setError("");
     try {
       await action();
+      return true;
     } catch (failure) {
       setError(errorMessage(failure));
+      return false;
     } finally {
       pending.current = false;
       setBusy(false);
@@ -67,7 +72,28 @@ function useTaskAction() {
     return result;
   }
 
-  return { busy, error, run, write };
+  async function writeFile(method: string, path: string, input: object, options?: { file?: File; wait?: boolean }) {
+    const signature = JSON.stringify([method, path, input]);
+    if (fileRequest.current?.signature !== signature || fileRequest.current.file !== options?.file) {
+      fileRequest.current = { signature, key: randomUuid(), file: options?.file };
+    }
+    let body: string | FormData = JSON.stringify(input);
+    if (options?.file) {
+      body = new FormData();
+      body.set("file", options.file);
+      for (const [name, value] of Object.entries(input)) body.set(name, String(value));
+    }
+    try {
+      const operation = await taskApi.write<FileOperation>(method, path, body, fileRequest.current.key);
+      if (options?.wait !== false || operation.status === "failed") await waitForFileOperation(operation);
+    } catch (failure) {
+      if (failure instanceof TaskApiError && failure.status === 409) fileRequest.current = null;
+      throw failure;
+    }
+    fileRequest.current = null;
+  }
+
+  return { busy, error, run, write, writeFile };
 }
 
 function Panel({ children, title }: { children: ReactNode; title: string }) {
@@ -80,18 +106,23 @@ function ErrorNotice({ message }: { message: string }) {
 
 export default function TaskWorkspace() {
   const [entry] = useState(() => userChoice(new URLSearchParams(window.location.search).get("from")));
-  const initial = useRef<Promise<TaskUser> | null>(null);
+  const [section, setSection] = useState(() => new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks");
+  const initial = useRef<Promise<{ user: TaskUser; drive: boolean }> | null>(null);
+  const [driveEnabled, setDriveEnabled] = useState(false);
   const [user, setUser] = useState<TaskUser | null>(null);
   const [problem, setProblem] = useState<TaskApiError | Error | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
-    initial.current ??= openWorkspace(entry);
+    initial.current ??= taskApi.availability().then(async availability => ({
+      user: await openWorkspace(entry, availability), drive: Boolean(availability.driveEnabled),
+    }));
     void initial.current.then(value => {
       if (active) {
-        taskApi.pinUser(value);
-        setUser(value);
+        taskApi.pinUser(value.user);
+        setUser(value.user);
+        setDriveEnabled(value.drive);
       }
     }).catch(error => {
       if (active) setProblem(error);
@@ -107,9 +138,11 @@ export default function TaskWorkspace() {
     taskApi.pinUser(null);
     setUser(null);
     try {
+      const availability = await taskApi.availability();
       const selected = await taskApi.selectUser(choice);
       taskApi.pinUser(selected);
       setUser(selected);
+      setDriveEnabled(Boolean(availability.driveEnabled));
     } catch (error) {
       setProblem(error instanceof Error ? error : new Error(errorMessage(error)));
     } finally {
@@ -119,14 +152,22 @@ export default function TaskWorkspace() {
 
   const back = entry === "teacher" ? "/academic-flow" : entry === "student" ? "/student" : "/login";
   const candidates = problem instanceof TaskApiError ? problem.candidates : [];
+  const showDrive = section === "drive" && driveEnabled;
   return <div className="task-workspace">
     <header className="task-topbar">
       <a href={back} className="task-brand"><DriveNavIcon kind="tasks" />墨印</a>
+      {user && driveEnabled && <nav className="task-actions" aria-label="工作台导航">
+        <button type="button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>收发任务</button>
+        <button type="button" aria-pressed={section === "drive"} onClick={() => setSection("drive")}>个人云盘</button>
+      </nav>}
       <span className="task-topbar-account">{user?.displayName}</span>
       {user && <button type="button" onClick={() => void choose()}>切换账号</button>}
       <a href={back}>返回工作台</a>
     </header>
-    {user && !user.restrictedActions.length ? <TaskBoard key={user.userGeneration} />
+    {user && !user.restrictedActions.length ? <>
+      <div hidden={showDrive}><TaskBoard key={user.userGeneration} driveEnabled={driveEnabled} /></div>
+      {showDrive && <DrivePanel key={user.userGeneration} />}
+    </>
       : <main className="task-auth">
           <Panel title="收发任务">
             {loading ? <p role="status">正在读取账号…</p> : user ? <p>请在原工作台完成账号设置后再进入任务。</p>
@@ -147,7 +188,7 @@ export default function TaskWorkspace() {
   </div>;
 }
 
-function TaskBoard() {
+function TaskBoard({ driveEnabled }: { driveEnabled: boolean }) {
   const [box, setBox] = useState<TaskBox>("received");
   const [queryDraft, setQueryDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -229,7 +270,8 @@ function TaskBoard() {
           setRefresh(value => value + 1);
         })} />
         <ErrorNotice message={create.error} />
-      </Panel> : selected ? <TaskView key={selected} id={selected} changed={() => setRefresh(value => value + 1)} />
+      </Panel> : selected ? <TaskView key={selected} id={selected} driveEnabled={driveEnabled}
+        changed={() => setRefresh(value => value + 1)} />
         : <Panel title="任务详情"><p className="task-muted">从列表选择任务，或新建任务。</p></Panel>}
     </div>
   </main>;
@@ -269,7 +311,7 @@ function DraftForm({ task, busy, onSave }: { task?: TaskDetail; busy: boolean; o
   </form>;
 }
 
-function TaskView({ id, changed }: { id: string; changed: () => void }) {
+function TaskView({ id, changed, driveEnabled }: { id: string; changed: () => void; driveEnabled: boolean }) {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -324,6 +366,47 @@ function TaskView({ id, changed }: { id: string; changed: () => void }) {
     });
   }
 
+  function saveFile(file: TaskFile) {
+    return action.run(() => action.writeFile("POST", "/me/drive/import-task-file", {
+      taskFileId: file.fileId, expectedSourceRevision: file.revision,
+    }));
+  }
+
+  function copyAsset(file: TaskFile) {
+    return action.run(async () => {
+      await action.writeFile("POST", path + "/assets/from-drive", {
+        fileId: file.fileId, expectedFileRevision: file.revision, expectedDraftRevision: current.draftRevision,
+      });
+      await reload();
+    });
+  }
+
+  function removeAsset(file: TaskFile) {
+    return action.run(async () => {
+      await action.writeFile("DELETE", path + "/assets/" + file.fileId,
+        { expectedDraftRevision: current.draftRevision }, { wait: false });
+      await reload();
+    });
+  }
+
+  function editSubmissionFiles(kind: "copy" | "upload" | "remove", file: TaskFile | File) {
+    if (!instance) return Promise.resolve(false);
+    const nodePath = "/task-nodes/" + instance.nodeInstanceId;
+    const fence = { expectedDraftRevision: instance.draftRevision, expectedAssignmentRevision: instance.assignmentRevision };
+    return action.run(async () => {
+      if (kind === "upload" && file instanceof File) {
+        await action.writeFile("POST", nodePath + "/files", fence, { file });
+      } else if (kind === "copy" && "fileId" in file) {
+        await action.writeFile("POST", nodePath + "/copy-from-drive", {
+          ...fence, fileId: file.fileId, expectedFileRevision: file.revision,
+        });
+      } else if (kind === "remove" && "fileId" in file) {
+        await action.writeFile("DELETE", nodePath + "/files/" + file.fileId, fence, { wait: false });
+      }
+      setInstance(await taskApi.instance(instance.instanceId));
+    });
+  }
+
   return <Panel title={current.name}>
     <p className="task-description">{current.description}</p>
     <dl className="task-meta">
@@ -350,6 +433,14 @@ function TaskView({ id, changed }: { id: string; changed: () => void }) {
         setEditing(false);
         await reload();
       })} />}
+    {((current.attachments?.length ?? 0) > 0 || driveEnabled && can("task.edit") && !editing) &&
+      <section className="task-section">
+        <h3>任务附件</h3>
+        {(current.attachments?.length ?? 0) > 0 && <TaskFileList files={current.attachments ?? []} busy={action.busy}
+          onSave={driveEnabled ? saveFile : undefined}
+          onRemove={driveEnabled && can("task.edit") && !editing ? removeAsset : undefined} />}
+        {driveEnabled && can("task.edit") && !editing && <DrivePicker busy={action.busy} onPick={copyAsset} />}
+      </section>}
     {current.relation !== "receiver" && <section className="task-section">
       <h3>接收人</h3>
       {can("task.assign") && <RecipientPicker busy={action.busy} onAdd={updateRecipients} />}
@@ -358,6 +449,8 @@ function TaskView({ id, changed }: { id: string; changed: () => void }) {
           <div><strong>{person.displayName}</strong>
             <small>{labels[person.status === "revoked" ? "revoked" : person.executionStatus] ?? person.executionStatus}</small>
             {person.submission && <p className="task-description">{person.submission.response ?? "已确认"}</p>}
+            {!!person.submissionFiles?.length && <TaskFileList files={person.submissionFiles} busy={action.busy}
+              onSave={driveEnabled ? saveFile : undefined} />}
           </div>
           {can("task.assign") && (person.status === "revoked"
             ? <button type="button" disabled={action.busy} onClick={() => void updateRecipients([person.userId])}>恢复分配</button>
@@ -377,14 +470,27 @@ function TaskView({ id, changed }: { id: string; changed: () => void }) {
     </section>}
     {can("task.execute") && <section className="task-section">
       <h3>我的办理</h3>
-      {instance ? <TaskResponse key={instance.instanceId + ":" + instance.draftRevision + ":" + instance.nodeStatus}
+      {instance ? <>
+        {((instance.files?.length ?? 0) > 0 || driveEnabled && instance.allowedActions.includes("submission.write")) &&
+          <div className="task-submission-files">
+            <h4>提交附件</h4>
+            {!!instance.files?.length && <TaskFileList files={instance.files} busy={action.busy}
+              onSave={driveEnabled ? saveFile : undefined}
+              onRemove={driveEnabled && instance.allowedActions.includes("submission.write")
+                ? file => void editSubmissionFiles("remove", file) : undefined} />}
+            {driveEnabled && instance.allowedActions.includes("submission.write") && <>
+              <DrivePicker busy={action.busy} onPick={file => void editSubmissionFiles("copy", file)} />
+              <SubmissionUpload busy={action.busy} onUpload={file => editSubmissionFiles("upload", file)} />
+            </>}
+          </div>}
+        <TaskResponse key={instance.instanceId + ":" + instance.nodeStatus}
         instance={instance} busy={action.busy} onSave={(payload, final) => void action.run(async () => {
           await action.write(final ? "POST" : "PUT", "/task-nodes/" + instance.nodeInstanceId + (final ? "/submit" : "/draft"), {
             payload, expectedDraftRevision: instance.draftRevision, expectedAssignmentRevision: instance.assignmentRevision,
           });
           setInstance(await taskApi.instance(instance.instanceId));
           await reload();
-        })} />
+        })} /></>
         : <button type="button" className="task-primary" disabled={action.busy} onClick={() => void action.run(async () => {
           const instanceId = current.assignment?.instanceId ?? (await action.write<{ instanceId: string }>("POST", path + "/enter")).instanceId;
           setInstance(await taskApi.instance(instanceId));
@@ -410,7 +516,7 @@ function TaskView({ id, changed }: { id: string; changed: () => void }) {
   </Panel>;
 }
 
-function RecipientPicker({ busy, onAdd }: { busy: boolean; onAdd: (userIds: string[]) => Promise<void> }) {
+function RecipientPicker({ busy, onAdd }: { busy: boolean; onAdd: (userIds: string[]) => Promise<boolean> }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<DirectoryUser[]>([]);
   const [checked, setChecked] = useState<string[]>([]);

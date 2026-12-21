@@ -70,8 +70,10 @@ SENSITIVE_COLUMNS = frozenset({
     "password_hash",
     "token_hash",
     "token_value",
+    "keys_json",
 })
 REDACTED_VALUE = "******"
+PRIVATE_FILE_TABLES = {"teacher_drive_files", "task_file_snapshots", "user_file_operations"}
 
 
 class DatabaseAdminError(ValueError):
@@ -368,7 +370,7 @@ def _table_names(connection: sqlite3.Connection) -> list[str]:
     rows = connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
     ).fetchall()
-    return [str(row["name"]) for row in rows]
+    return [str(row["name"]) for row in rows if row["name"] not in PRIVATE_FILE_TABLES]
 
 
 def _policy(connection: sqlite3.Connection, table: str) -> TablePolicy:

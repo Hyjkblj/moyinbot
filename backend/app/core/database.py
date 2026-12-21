@@ -753,6 +753,8 @@ def initialize_database() -> None:
     ensure_confirmations()
     from app.core.private_task_migration import migrate_private_tasks
     migrate_private_tasks()
+    from app.core.drive_migration import migrate_drive
+    migrate_drive()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:

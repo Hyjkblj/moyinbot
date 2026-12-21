@@ -4,17 +4,23 @@ import { DriveNavIcon } from "../home/DriveNavIcon";
 import { taskApi } from "./taskApi";
 
 export function TaskWorkspaceLink({ account }: { account: AuthRole }) {
-  const [enabled, setEnabled] = useState(false);
+  const [availability, setAvailability] = useState<{ enabled: boolean; driveEnabled?: boolean } | null>(null);
   useEffect(() => {
     let active = true;
     void taskApi.availability().then(result => {
-      if (active) setEnabled(result.enabled);
+      if (active) setAvailability(result);
     }).catch(() => {});
     return () => { active = false; };
   }, []);
-  if (!enabled) return null;
-  const link = <button type="button" onClick={() => window.location.assign("/tasks?from=" + account)} title="收发任务">
-    <DriveNavIcon kind="tasks" /><span className="workspace-sidebar-label">收发任务</span>
-  </button>;
-  return account === "student" ? <nav className="drive-nav" aria-label="收发任务入口">{link}</nav> : link;
+  if (!availability?.enabled) return null;
+  const links = <>
+    <button type="button" onClick={() => window.location.assign("/tasks?from=" + account)} title="收发任务">
+      <DriveNavIcon kind="tasks" /><span className="workspace-sidebar-label">收发任务</span>
+    </button>
+    {availability.driveEnabled &&
+      <button type="button" onClick={() => window.location.assign("/tasks?view=drive&from=" + account)} title="个人云盘">
+        <DriveNavIcon kind="cloud" /><span className="workspace-sidebar-label">个人云盘</span>
+      </button>}
+  </>;
+  return account === "student" ? <nav className="drive-nav" aria-label="统一工作台入口">{links}</nav> : links;
 }

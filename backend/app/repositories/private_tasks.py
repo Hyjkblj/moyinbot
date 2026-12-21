@@ -12,6 +12,7 @@ from app.domain.node_configuration import public_config
 from app.domain.task_access import TaskError, can_manage_task, may_show_publisher_result, require_revision, task_not_found
 from app.domain.workflow import FlowValidationError, validate_flow_config
 from app.domain.workflow_runtime import deadline_has_passed, parse_datetime
+from app.repositories import task_files
 from app.repositories.workflows import canonical_json
 from app.services.security import utc_now, utc_now_iso
 from app.services.user_identity import recheck_user_session
@@ -337,6 +338,7 @@ def publish_task(user, task_id, key, command):
                    VALUES (?,?,1,?,?,?,?,?,?)""",
                 (version_id, task_id, task["draft_config"], config_hash, user["userId"], now, *_pair(user)),
             )
+            task_files.freeze_assets(connection, task_id, version_id)
             connection.execute("UPDATE flows SET status='published',updated_at=? WHERE id=?", (now, task_id))
             connection.execute(
                 "UPDATE flow_roster_entries SET received_at=? WHERE flow_id=? AND status='active'", (now, task_id),
@@ -444,6 +446,7 @@ def get_task(user, task_id):
             "publisherName": publisher["name"] if publisher else None,
             "relation": "publisher_receiver" if owner and assignment is not None else "publisher" if owner else "receiver",
             "aclRevision": task["acl_revision"], "allowedActions": ["task.read"],
+            "attachments": task_files.assets(connection, task_id, version["id"] if version else None),
         }
         if owner:
             result.update(draftRevision=task["draft_revision"], draftConfigHash=_digest(config),
@@ -478,7 +481,7 @@ def list_recipients(user, task_id, after_id, limit):
         can_view_result = may_show_publisher_result(node)
         rows = connection.execute(
             """SELECT r.id,r.name,r.status,r.assignment_revision,r.received_at,r.receiver_user_id,
-                      i.status AS execution_status,
+                      i.status AS execution_status,n.id AS node_id,s.id AS submission_id,
                       CASE WHEN ? THEN s.payload_snapshot END AS submission_payload,
                       CASE WHEN ? THEN s.submitted_at END AS submitted_at
                FROM flow_roster_entries r
@@ -490,14 +493,16 @@ def list_recipients(user, task_id, after_id, limit):
                WHERE r.flow_id=? AND r.binding_state='bound' AND r.id>? ORDER BY r.id LIMIT ?""",
             (can_view_result, can_view_result, version["id"] if version else None, task_id, after_id, limit + 1),
         ).fetchall()
-    return {
-        "items": [{
+        items = [{
             "id": row["id"], "displayName": row["name"], "status": row["status"],
             "userId": row["receiver_user_id"], "revision": row["assignment_revision"],
             "receivedAt": row["received_at"],
             "executionStatus": row["execution_status"] or "not_entered",
-            **({"submission": json.loads(row["submission_payload"]), "submittedAt": row["submitted_at"]}
+            **({"submission": json.loads(row["submission_payload"]), "submittedAt": row["submitted_at"],
+                "submissionFiles": task_files.submissions(connection, row["node_id"], row["submission_id"])}
                if row["submission_payload"] is not None else {}),
-        } for row in rows[:limit]],
+        } for row in rows[:limit]]
+    return {
+        "items": items,
         "nextAfterId": rows[limit - 1]["id"] if len(rows) > limit else None,
     }

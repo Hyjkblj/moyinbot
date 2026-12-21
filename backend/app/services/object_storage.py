@@ -28,6 +28,14 @@ class UploadedObject:
 
 
 @dataclass(frozen=True)
+class FileObjectMetadata:
+    size_bytes: int
+    etag: str
+    operation_id: str
+    sha256: str
+
+
+@dataclass(frozen=True)
 class StoredObject:
     key: str
     size_bytes: int
@@ -86,12 +94,15 @@ class ObjectStorage:
         _ensure_success(response, "上传")
         return UploadedObject(etag=str(getattr(response, "etag", "")).strip('"'))
 
-    def put_object_if_absent(self, key: str, fileobj: BinaryIO, content_type: str) -> UploadedObject | None:
+    def put_object_if_absent(
+        self, key: str, fileobj: BinaryIO, content_type: str, *, metadata: dict[str, str] | None = None,
+    ) -> UploadedObject | None:
         """Create a durable source once; an existing key must be verified by callers."""
         try:
             response = self._bucket.put_object(key, fileobj, headers={
                 "Content-Type": content_type or "application/octet-stream",
                 "x-oss-forbid-overwrite": "true",
+                **(metadata or {}),
             })
         except Exception as exc:
             if getattr(exc, "status", None) == 409 and getattr(exc, "code", None) == "FileAlreadyExists":
@@ -102,17 +113,46 @@ class ObjectStorage:
         _ensure_success(response, "上传")
         return UploadedObject(etag=str(getattr(response, "etag", "")).strip('"'))
 
-    def copy_object(self, source_key: str, target_key: str) -> UploadedObject:
+    def copy_object(self, source_key: str, target_key: str, *, headers: dict[str, str] | None = None) -> UploadedObject:
         try:
             response = self._bucket.copy_object(
                 self._bucket.bucket_name,
                 source_key,
                 target_key,
+                **({"headers": headers} if headers is not None else {}),
             )
         except Exception as exc:
             raise ObjectStorageError("OSS 复制失败") from exc
         _ensure_success(response, "复制")
         return UploadedObject(etag=str(getattr(response, "etag", "")).strip('"'))
+
+    def file_metadata(self, key: str) -> FileObjectMetadata | None:
+        try:
+            result = self._bucket.head_object(key)
+            if result.status == 404:
+                return None
+            _ensure_success(result, "读取元数据")
+            return FileObjectMetadata(
+                int(result.content_length), str(result.etag or "").strip('"'),
+                result.headers.get("x-oss-meta-moyin-operation", ""),
+                result.headers.get("x-oss-meta-moyin-sha256", ""),
+            )
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return None
+            raise ObjectStorageError("OSS 元数据读取失败") from exc
+
+    def open_download(self, key: str):
+        try:
+            response = self._bucket.get_object(key)
+            try:
+                _ensure_success(response, "下载")
+            except ObjectStorageError:
+                response.close()
+                raise
+            return response
+        except Exception as exc:
+            raise ObjectStorageError("OSS 下载失败") from exc
 
     def delete_object(self, key: str) -> None:
         try:

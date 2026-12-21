@@ -85,6 +85,12 @@ index index.html;
 
 正式站点的 `/api/` 代理到 `127.0.0.1:8000`，root 为 `/var/www/moyin/v1`。root 是前端发布目录，不是后端或整个仓库目录。
 
+统一云盘默认每人 5 GiB，单文件 100 MiB。Nginx 对 `/api/me/drive/files` 和 `/api/task-nodes/<id>/files` 单独设为 `105m`，为 multipart 字段留出空间。若部署已有独立的用户级站点配置，在生效的站点中加入同样的上传路径匹配，并沿用该站点 `/api/` 的后端上游和转发头。用生效配置执行 `nginx -t` 后再重载。调高 `DRIVE_MAX_FILE_BYTES` 时，同步调整经过的每层代理。
+
+身份回填和私有任务验收完成后，通过 `UNIFIED_DRIVE=true` 开启师生云盘写入及工作台入口。新下载接口通过后端鉴权并传输字节，旧教师材料库仍按 `OSS_SIGNED_URL_EXPIRES_SECONDS` 签发链接，默认有效期 600 秒。历史教师文件沿用原 OSS 对象和归属。
+
+开启后，新旧教师云盘入口共用容量。关闭 `UNIFIED_DRIVE` 可暂停统一入口的文件写入，原教师材料库可继续使用，已登记的 OSS 作业由后台处理。任务附件的快照和文件作业与任务修订一起记录在 SQLite。回退时应使用兼容这些记录的后端版本，并保留已登记的 OSS 对象。
+
 首次安装站点前检查：
 
 ```bash

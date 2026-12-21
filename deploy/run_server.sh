@@ -22,17 +22,21 @@ deployment_settings="$(awk '
     directive = $1
     value = $0
     sub(/^[ \t]*[^ \t]+[ \t]+/, "", value)
+    sub(/\r$/, "", value)
     if (!sub(/;[ \t]*(#.*)?$/, "", value)) invalid = 1
     if (value ~ /^".*"$/) value = substr(value, 2, length(value) - 2)
     if (directive == "root") { roots++; root = value }
-    else { proxies++; proxy = value }
+    else {
+      if (proxy != "" && proxy != value) invalid = 1
+      proxy = value
+    }
   }
   END {
     port = proxy
     sub(/^http:\/\/127[.]0[.]0[.]1:/, "", port)
-    if (invalid || roots != 1 || proxies != 1 || root !~ /^\// || index(root, "$") ||
+    if (invalid || roots != 1 || root !~ /^\// || index(root, "$") ||
         proxy !~ /^http:\/\/127[.]0[.]0[.]1:[0-9]+$/ || port + 0 < 1 || port + 0 > 65535) {
-      print "nginx.conf 必须包含唯一的绝对路径 root 和 http://127.0.0.1:端口 格式的 proxy_pass。" > "/dev/stderr"
+      print "nginx.conf 必须包含唯一的绝对路径 root，所有 proxy_pass 须指向同一个 http://127.0.0.1:端口。" > "/dev/stderr"
       exit 1
     }
     print root

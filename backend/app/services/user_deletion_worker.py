@@ -23,7 +23,8 @@ def cleanup_one():
             key = keys[0]
             with get_connection() as db:
                 shared = any(db.execute(f'SELECT 1 FROM {table} WHERE storage_key = ? LIMIT 1', (key,)).fetchone()
-                             for table in ['student_uploaded_files', 'audit_manual_feedback_files', 'flow_assets'])
+                             for table in ['student_uploaded_files', 'audit_manual_feedback_files', 'flow_assets',
+                                           'task_file_snapshots'])
                 shared = shared or bool(db.execute("""SELECT 1 FROM flows f, json_each(f.source_documents_json) d
                     WHERE json_extract(d.value, '$.storageKey') = ? LIMIT 1""", (key,)).fetchone())
             if not shared:

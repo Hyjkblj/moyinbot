@@ -6,6 +6,28 @@ type TaskStatus = "draft" | "published" | "archived";
 export type ResultVisibility = "publisher_and_receiver" | "receiver_only";
 export type StepKind = "form" | "confirmation";
 export type TaskNode = { kind: StepKind; resultVisibility: ResultVisibility; deadlineAt?: string };
+export type TaskFile = {
+  fileId: string;
+  originalName: string;
+  contentType: string;
+  sizeBytes: number;
+  createdAt: string;
+  revision: number;
+};
+export type DriveFile = TaskFile & { state: "ready" | "deleting" };
+export type DrivePage = {
+  items: DriveFile[];
+  nextCursor: string | null;
+  quotaBytes: number;
+  usedBytes: number;
+  reservedBytes: number;
+  maxFileBytes: number;
+};
+export type FileOperation = {
+  operationId: string;
+  status: "pending" | "ready" | "failed";
+  errorCode?: string;
+};
 export type TaskSummary = { taskId: string; name: string; status: TaskStatus; updatedAt: string; executionStatus?: string };
 export type TaskDetail = TaskSummary & {
   description: string;
@@ -17,6 +39,7 @@ export type TaskDetail = TaskSummary & {
   draftConfigHash?: string;
   recipientRevision?: number;
   allowedActions: string[];
+  attachments?: TaskFile[];
   assignment?: { id: number; revision: number; instanceId: string | null };
 };
 export type TaskDraft = {
@@ -36,6 +59,7 @@ export type TaskRecipient = {
   status: "active" | "revoked";
   executionStatus: string;
   submission?: TaskPayload;
+  submissionFiles?: TaskFile[];
 };
 export type TaskInstance = {
   instanceId: string;
@@ -46,6 +70,7 @@ export type TaskInstance = {
   draftRevision: number;
   draft: TaskPayload | null;
   submission: TaskPayload | null;
+  files?: TaskFile[];
   allowedActions: string[];
 };
 
@@ -64,7 +89,7 @@ let expectedGeneration: string | undefined;
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
-  if (options?.body !== undefined) headers.set("Content-Type", "application/json");
+  if (typeof options?.body === "string") headers.set("Content-Type", "application/json");
   if (expectedGeneration) headers.set("X-Moyin-User-Generation", expectedGeneration);
   const response = await fetch("/api" + path, {
     credentials: "include",
@@ -84,7 +109,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const taskApi = {
   pinUser: (user: TaskUser | null) => { expectedGeneration = user?.userGeneration; },
-  availability: () => request<{ enabled: boolean }>("/tasks/availability"),
+  availability: () => request<{ enabled: boolean; driveEnabled?: boolean }>("/tasks/availability"),
   currentUser: () => request<TaskUser>("/me"),
   selectUser: (choice?: AuthRole) => request<TaskUser>("/auth/user-session", {
     method: "POST", body: JSON.stringify({ credentialChoice: choice }),
@@ -100,7 +125,43 @@ export const taskApi = {
     "/tasks/" + id + "/recipients?afterId=" + afterId,
   ),
   instance: (id: string) => request<TaskInstance>("/task-instances/" + id),
-  write: <T>(method: string, path: string, body: string | undefined, key: string) => request<T>(
+  drive: (query = "", cursor?: string) => request<DrivePage>(
+    "/me/drive?" + new URLSearchParams({ query, ...(cursor ? { cursor } : {}) }),
+  ),
+  operation: (id: string) => request<FileOperation>("/file-operations/" + id),
+  contentUrl: (id: string, source: "drive" | "task") => {
+    const path = source === "drive" ? "/api/me/drive/files/" : "/api/task-files/";
+    const fence = expectedGeneration ? "?" + new URLSearchParams({ generation: expectedGeneration }) : "";
+    return path + encodeURIComponent(id) + "/content" + fence;
+  },
+  write: <T>(method: string, path: string, body: string | FormData | undefined, key: string) => request<T>(
     path, { method, body, headers: { "Idempotency-Key": key } },
   ),
 };
+
+const fileErrors: Record<string, string> = {
+  AUTHORIZATION_CHANGED: "文件访问权限已变化，请刷新任务",
+  RESOURCE_NOT_FOUND: "任务、分配或文件已变化，请刷新",
+  REVISION_CONFLICT: "任务或文件已更新，请刷新",
+  SOURCE_CHANGED: "源文件已修改或删除，请重新选择",
+  TASK_NOT_EDITABLE: "当前任务已无法修改附件",
+  TASK_EXPIRED: "该任务已超过截止时间",
+  TASK_FILE_LIMIT: "任务附件数量或容量已达上限",
+  SESSION_REQUIRED: "会话已失效，请重新登录",
+  UPLOAD_INTERRUPTED: "上传中断，请重新选择文件",
+};
+
+export async function waitForFileOperation(initial: FileOperation) {
+  let operation = initial;
+  for (let attempt = 0; operation.status === "pending" && attempt < 25; attempt++) {
+    await new Promise(resolve => window.setTimeout(resolve, 1000));
+    operation = await taskApi.operation(operation.operationId);
+  }
+  if (operation.status === "failed") {
+    const code = operation.errorCode ?? "FILE_OPERATION_FAILED";
+    throw new TaskApiError(409, code, fileErrors[code] ?? "文件操作失败，请重试");
+  }
+  if (operation.status === "pending") {
+    throw new TaskApiError(202, "FILE_OPERATION_PENDING", "文件仍在后台处理。请稍后刷新，或重试当前操作查看结果。");
+  }
+}

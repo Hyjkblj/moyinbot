@@ -9,6 +9,7 @@ from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import initialize_database
 from app.services.audit_job_worker import start_audit_worker_pool, stop_audit_worker_pool
+from app.services.drive_operations import run_drive_recovery
 from app.services.export_job_worker import run_export_worker
 from app.services.notification_events import run_notification_scheduler
 
@@ -20,6 +21,8 @@ async def lifespan(_: FastAPI):
     from app.services.user_deletion_worker import run_cleanup
     cleanup_stop = asyncio.Event()
     cleanup_task = asyncio.create_task(run_cleanup(cleanup_stop))
+    drive_stop = asyncio.Event()
+    drive_task = asyncio.create_task(run_drive_recovery(drive_stop))
     export_stop = asyncio.Event()
     export_task = asyncio.create_task(run_export_worker(export_stop))
     notification_stop = asyncio.Event()
@@ -41,10 +44,12 @@ async def lifespan(_: FastAPI):
         extension_stop.set()
         notification_stop.set()
         cleanup_stop.set()
+        drive_stop.set()
         export_stop.set()
         await notification_task
         await export_task
         await cleanup_task
+        await drive_task
         await workspace_task
         await group_flow_task
         await extension_task

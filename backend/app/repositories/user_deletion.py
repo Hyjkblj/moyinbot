@@ -11,7 +11,7 @@ from app.services.security import utc_now_iso
 # Order is child-first, including the RESTRICT references between assets/versions.
 ORDER = ['audit_manual_feedback_context', 'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
-         'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
+         'task_file_snapshots', 'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
          'flow_versions',
          'flow_assets', 'flow_roster_entries', 'flows',
@@ -54,6 +54,16 @@ def scope(db, kind, account_id):
     unified_schema = unified_generation and any(
         row['name'] == 'publisher_user_id' for row in db.execute('PRAGMA table_info(flows)')
     )
+    file_operations = db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='user_file_operations'"
+    ).fetchone()
+    if file_operations:
+        if kind == 'teacher':
+            select('user_file_operations', 'teacher_id=? AND teacher_created_at=?', (account_id, account['created_at']))
+        if unified_generation:
+            select('teacher_drive_files', 'owner_user_id=? AND owner_user_generation=?',
+                   (unified_user, unified_generation))
+            select('user_file_operations', 'actor_id=? AND actor_generation=?', (unified_user, unified_generation))
     if unified_schema:
         select('flows', "authoring_mode='simple' AND publisher_user_id=? AND publisher_user_generation=?",
                (unified_user, unified_generation))
@@ -66,6 +76,10 @@ def scope(db, kind, account_id):
     children('flow_preview_sessions', 'flow_instance_id', 'flow_instances')
     children('node_instances', 'flow_instance_id', 'flow_instances')
     children('node_submissions', 'node_instance_id', 'node_instances')
+    if file_operations:
+        for table in ['task_file_snapshots', 'user_file_operations']:
+            children(table, 'flow_id', 'flows')
+            children(table, 'node_instance_id', 'node_instances')
     for table in ['audit_manual_reviews', 'audit_manual_feedback_files', 'audit_manual_feedback', 'node_deadline_overrides']:
         children(table, 'flow_instance_id', 'flow_instances')
     for table in ['audit_manual_feedback_drafts', 'node_drafts', 'student_uploaded_files', 'node_template_download_events', 'audit_jobs']:
@@ -155,7 +169,8 @@ def scope(db, kind, account_id):
 
 def summarize(account, data, kind):
     digest = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    keys = sorted({r['storage_key'] for rows in data.values() for r in rows.values() if r.get('storage_key')})
+    keys = sorted({r['storage_key'] for table, rows in data.items() if table != 'user_file_operations'
+                   for r in rows.values() if r.get('storage_key')})
     keys = sorted(set(keys) | {document['storageKey'] for row in data.get('flows', {}).values()
                               for document in json.loads(row.get('source_documents_json') or '[]')})
     instances = data.get('flow_instances', {}).values()
@@ -218,6 +233,16 @@ def delete_frozen_sql(subject, spec):
             raise HTTPException(409, detail='关联数据已变化，账号已冻结，请重新预览后确认删除')
         if kind == 'teacher':
             db.execute('UPDATE audit_script_runtime_states SET updated_by=NULL WHERE updated_by=?', (account_id,))
+        # In-flight writers may still be in OSS. Let the file worker clean their
+        # exact keys after the lease ends, and prevent final SQL registration.
+        for row_id in data.get('user_file_operations', {}):
+            db.execute(
+                "DELETE FROM user_file_operations WHERE rowid=? AND status IN ('ready','failed')", (row_id,),
+            )
+            db.execute(
+                """UPDATE user_file_operations SET status='discarding',purge_on_finish=1,
+                   actor_json='{}',command_json='{}' WHERE rowid=?""", (row_id,),
+            )
         for table in ORDER:
             rows = data.get(table, {})
             if rows:
