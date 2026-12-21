@@ -757,6 +757,8 @@ def initialize_database() -> None:
     migrate_drive()
     from app.core.task_visibility_migration import migrate_task_visibility
     migrate_task_visibility()
+    from app.core.unified_memory_migration import migrate_unified_memory
+    migrate_unified_memory()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:

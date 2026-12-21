@@ -167,6 +167,7 @@ def availability():
     return {
         "enabled": _enabled(), "driveEnabled": _enabled() and settings.unified_drive,
         "visibilityEnabled": _enabled() and settings.unified_task_visibility,
+        "memoryEnabled": _enabled() and settings.unified_memory_events,
     }
 
 

@@ -18,6 +18,7 @@ from app.core.organization_authorization import organization_authorization
 from app.domain.task_access import TaskError, require_revision
 from app.domain.workflow_runtime import parse_datetime
 from app.repositories import organizations, personal_drive, task_files, users
+from app.repositories.unified_memory_timeline import record_file_registration
 from app.repositories.workflows import canonical_json
 from app.services.object_storage import ObjectStorageError, get_object_storage, object_key
 from app.services.security import utc_now, utc_now_iso
@@ -348,14 +349,17 @@ def _finish(op, actor, payload, metadata):
                 provenance = canonical_json({
                     "taskFileId": payload["request"]["fileId"], "operationId": op["id"], "savedBy": actor["userId"],
                 })
+            now = utc_now_iso()
             db.execute(
                 """INSERT INTO teacher_drive_files
                    (id,owner_teacher_id,owner_user_id,owner_user_generation,owner_account_created_at,
                     original_name,content_type,size_bytes,storage_key,created_at,sha256,etag,source_json)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (op["file_id"], teacher_id, *owner, created_at, file["name"], file["contentType"],
-                 op["size_bytes"], op["storage_key"], utc_now_iso(), file["sha256"], metadata.etag, provenance),
+                 op["size_bytes"], op["storage_key"], now, file["sha256"], metadata.etag, provenance),
             )
+            if all(owner):
+                record_file_registration(db, op["id"], op["file_id"], owner, now)
         _close(db, current)
 
 

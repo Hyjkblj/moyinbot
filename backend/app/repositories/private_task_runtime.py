@@ -187,13 +187,16 @@ def _submit(connection, user, row, node, payload, operation, now):
         "assignment": {"id": row["assignment_id"], "assignment_revision": row["assignment_revision"]},
         "instanceId": row["instance_id"], "nodeInstanceId": row["node_id"],
         "submissionId": submission_id, "attemptNo": attempt, "sourceRevision": attempt,
+        "acceptanceKind": "self_submitted",
     }
     task = {"id": row["flow_id"], "draft_revision": row["draft_revision"], "acl_revision": row["acl_revision"]}
     record_task_event(connection, user, _subject(user), task, "task.submitted", **references)
     record_task_event(connection, user, _subject(user), task, "task.completed", **references)
-    if may_show_publisher_result(node):
-        publisher = (row["publisher_user_id"], row["publisher_user_generation"])
-        record_task_event(connection, user, publisher, task, "task.submission_received", **references)
+    publisher = (row["publisher_user_id"], row["publisher_user_generation"])
+    publisher_refs = references if may_show_publisher_result(node) else {
+        key: references[key] for key in ("operation", "version_id", "now", "assignment")
+    }
+    record_task_event(connection, user, publisher, task, "task.submission_received", **publisher_refs)
     return {
         "taskId": row["flow_id"], "instanceId": row["instance_id"],
         "submissionId": submission_id, "status": "completed", "acceptanceKind": "self_submitted",

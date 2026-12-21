@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from app.core.extension_migration import maintenance
+from app.services.unified_memory_delivery import dispatch_unified_memory
 from app.repositories.bot_outbox import ingest_business_events
 from app.repositories.sequence_sources import reconcile_task_sources, ingest_task_audits, reconcile_private_state
 from app.repositories.memory_flow_sessions import drain_flow_session_outbox
@@ -79,7 +80,7 @@ async def run_extension_worker(stop: asyncio.Event):
     excel_memory_task = asyncio.create_task(run_excel_memory_worker(stop), name="excel-memory-worker")
     try:
         while not stop.is_set():
-            for operation in (ingest_business_events, maintenance, ingest_task_audits,
+            for operation in (dispatch_unified_memory, ingest_business_events, maintenance, ingest_task_audits,
                               reconcile_task_sources, reconcile_private_state,
                               drain_flow_session_outbox, reconcile_source_memories, maintain_archive,
                               _discover_history_backfill):

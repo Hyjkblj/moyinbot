@@ -224,6 +224,7 @@ SQLite 迁移集中在 `core/database.py`。实际业务表重建沿用原完整
 | `student_accounts/teacher_accounts` | `user_id`、`user_generation`，各表 partial unique(user_id,user_generation) | 登录凭据继续使用原主键 |
 | `flows` | publisher 用户对、`visibility`、`visibility_org_ids_json`、`include_descendants`、`acl_revision`、`recipient_revision`、`draft_revision`、`closure_reason` | `owner_id` 仅兼容真实旧教师来源 |
 | `unified_task_catalog` | 固定单行，`revision` 在简单任务新增、修改或删除时由触发器递增，列表游标引用该修订 | 无 |
+| `unified_memory_event_delivery` | `audit_id` 主键并级联引用 `audit_logs.id`，按归属用户和代次索引。空 `session_ref` 待同步，`retry_at`、`attempts` 记录重试。owner 落盘后登记 `session_ref` | 从已提交的 schemaVersion 2 审计事件回填 |
 | `flow_versions` | published_by 用户对 | `published_by` 保留历史值，写入兼容来源 |
 | `flow_roster_entries` | receiver 用户对、binding_state、assignment_revision、`received_at`、`source_json` | student_no/name 可空，旧 unique 改为条件唯一 |
 | `flow_instances` | receiver 用户对、`assignment_id REFERENCES flow_roster_entries(id)` | student_account_id 改为 nullable，唯一键切为版本+规范用户 |
@@ -342,6 +343,9 @@ owner 中判断 `subjects/student:` 的写入失效逻辑改为经过主体解�
 | `DELETE /api/me/drive/files/{id}` | expectedRevision | 202 deleting，重复请求返回当前状态 |
 | `POST /api/me/drive/import-task-file` | taskFileId、expectedSourceRevision | 202 复制操作 |
 | `GET /api/me/memory/...` | 既有图谱、来源、snapshot/cursor 参数 | 本人兼容投影 |
+| `GET /api/me/memory/timeline` | 当前统一会话，limit、cursor | 本人活动、SessionRef、覆盖状态、可用来源和下一页 |
+| `GET /api/me/memory/events/{eventId}/source` | 当前统一会话，事件 ID | 重新鉴权后的任务说明、允许的正式提交或个人文件元数据 |
+| `GET /api/me/memory/legacy-sessions[/{instanceId}]` | 已绑定旧学生账号的统一会话 | 现行名单内的历史流程 Session、已验证的记忆和证据引用 |
 | `GET /api/organizations` | 当前用户可选择范围 | 组织 ID、名称、类型及 revision |
 | `GET /api/organizations/{id}/members` | 合法成员列表与分页 | 最小成员资料及 organizationRevision |
 | `PUT /api/organizations/{id}` | 管理能力、name、type、parentId、status、expectedRevision，新建用客户端 UUID 和修订 0 | 组织及新修订 |
@@ -486,13 +490,15 @@ v1 物理记忆和 Session 继续定位到已绑定的 legacySubject，同一用
 
 事件 ID 从业务操作、事件类型、归属用户代次和分配/提交修订确定生成。单次操作给双方产生各自事件，重试复用原业务事件 ID。
 
-核心事件写入现有 `memory_flow_event_outbox` 的泛化 schema，与事实同 SQL 事务提交。owner 处理后返回持久 receipt，再更新 delivered。节点采用事件继续兼容 schemaVersion=1 的历史载荷。
+schemaVersion 2 复用 B1 的 `audit_logs` 事件信封和同事务触发器创建 `unified_memory_event_delivery`。`unified_memory_timeline_v1` 扫描既有 schemaVersion 2 事件回填投递索引，保留原 eventId。owner 在 `subjects/{legacySubject}/unifiedMemory/` 按 eventId 持久登记事件与 Session 后，SQL 才确认投递。旧节点采用事件继续使用自己的 schemaVersion 1 存储和处理链，两个入口只消费各自的信封。
 
 ### 9.3 Session 定位
 
 发布者管理 Session 用 `(userGeneration,taskId,publisher)`，接收者办理 Session 用 `(userGeneration,taskId,assignmentId,receiver)`。首次收到时即获得稳定 SessionRef，enter 后只增加 instance 引用。迁移中的旧 instance Session 通过唯一别名接入该 SessionRef。
 
 同一实例重提和版本迁移继续使用原 Session。复制为新任务产生新 Session。一个业务用户在任务中同时承担两种关系时，通过各自 relation 区分语境。
+
+文件登记使用归属用户代次和文件 ID 定位个人云盘 Session。首版时间线读取单独的本人活动事件和当前来源，正式文本、正文和文件名称不复制到活动账本。历史流程账本和记忆证据仍通过原学生主体及原校验读取。
 
 ### 9.4 来源、抽取和真实采用
 
@@ -606,6 +612,14 @@ M4 在维护窗口停止旧 API/worker 写入后执行。先保存配套 SQL、o
 完成条件为同一个用户的两种关系可连贯追溯，eventId 幂等、owner 延迟重放、来源撤权和跨用户隔离正确。
 
 B0–B4 构成首个完整业务版本。开发可以逐批合入兼容代码，用户入口按闭环统一开放。
+
+#### B4 本地验收回执
+
+本地基线为 `0f39f35`，本批迁移为 `unified_memory_timeline_v1`，事件与 Session 信封版本为 2。验收使用测试账号、临时 SQLite 和独立 JSON owner，既有审计事件回填与重跑使用原 eventId。当前 `UNIFIED_MEMORY_EVENTS` 默认关闭。
+
+- 53 项定向回归覆盖本人时间线、个人云盘、三档可见性、私有任务、历史 Session、记忆证据和数据库管理。M03、M04 验证了双方事件隔离、结果权限过滤、owner 不可用和落盘后 SQL 回执中断的重放。M06 验证了本人正式提交保留 `self_submitted` 等级，并排除在旧流程的已审核证据入口之外。
+- 使用暂存源码生产构建和 Chrome 验证了 M02。学生在页面发布私有任务，结果设为仅提交人可见。教师从收到列表打开并完成文本提交，后台自动同步。接收者可在同一 Session 查看办理轨迹和本人回复，发布者只能查看办理通知，其他账号的来源请求返回 404。撤销分配后，原来源立即返回 404，刷新时间线撤下来源入口，后台继续同步撤权事件。业务只产生一份正式提交，SQL 确认七条活动回执。
+- M01 本地验证了旧流程 Session、活动记录读取和名单撤权，生产存量的 Memory 与证据引用仍需抽样。M05 本地验证了时间线来源撤权，摘要、图谱、Tool 与预填需完成 B5 验收。登录后自动进入统一工作台、真实 OSS 与服务器上传限制验收仍待完成。
 
 ### B5，高级记忆与兼容收尾
 

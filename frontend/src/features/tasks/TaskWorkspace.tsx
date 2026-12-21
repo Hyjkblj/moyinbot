@@ -3,11 +3,12 @@ import type { FormEvent, ReactNode } from "react";
 import type { AuthRole } from "../auth/authApi";
 import { DriveNavIcon } from "../home/DriveNavIcon";
 import { DrivePanel, DrivePicker, SubmissionUpload, TaskFileList } from "./DriveFiles";
+import { MemoryTimeline } from "./MemoryTimeline";
 import { OrganizationChoices, OrganizationPanel } from "./Organizations";
 import { TaskApiError, taskApi } from "./taskApi";
 import { errorMessage, useTaskAction } from "./useTaskAction";
 import type {
-  DirectoryUser, RecipientPreview, TaskBox, TaskDetail, TaskDraft, TaskFile, TaskInstance, TaskPayload,
+  DirectoryUser, RecipientPreview, TaskAvailability, TaskBox, TaskDetail, TaskDraft, TaskFile, TaskInstance, TaskPayload,
   TaskRecipient, TaskSummary, TaskUser, TaskVisibility,
 } from "./taskApi";
 import "./taskWorkspace.css";
@@ -48,12 +49,17 @@ function ErrorNotice({ message }: { message: string }) {
 
 export default function TaskWorkspace() {
   const [entry] = useState(() => userChoice(new URLSearchParams(window.location.search).get("from")));
-  const [section, setSection] = useState<"tasks" | "drive" | "organizations">(() =>
-    window.location.pathname.replace(/\/$/, "") === "/drive" ||
-    new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks");
-  const initial = useRef<Promise<{ user: TaskUser; drive: boolean; visibility: boolean }> | null>(null);
-  const [driveEnabled, setDriveEnabled] = useState(false);
-  const [visibilityEnabled, setVisibilityEnabled] = useState(false);
+  const [section, setSection] = useState<"tasks" | "drive" | "organizations" | "memory">(() => {
+    const path = window.location.pathname.replace(/\/$/, "");
+    if (path === "/memory") return "memory";
+    return path === "/drive" || new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks";
+  });
+  const [initialTask] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get("taskId");
+    return id && /^[a-f0-9-]{36}$/i.test(id) ? id : null;
+  });
+  const initial = useRef<Promise<{ user: TaskUser; availability: TaskAvailability }> | null>(null);
+  const [availability, setAvailability] = useState<TaskAvailability | null>(null);
   const [user, setUser] = useState<TaskUser | null>(null);
   const [problem, setProblem] = useState<TaskApiError | Error | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,15 +67,13 @@ export default function TaskWorkspace() {
   useEffect(() => {
     let active = true;
     initial.current ??= taskApi.availability().then(async availability => ({
-      user: await openWorkspace(entry, availability), drive: Boolean(availability.driveEnabled),
-      visibility: Boolean(availability.visibilityEnabled),
+      user: await openWorkspace(entry, availability), availability,
     }));
     void initial.current.then(value => {
       if (active) {
         taskApi.pinUser(value.user);
         setUser(value.user);
-        setDriveEnabled(value.drive);
-        setVisibilityEnabled(value.visibility);
+        setAvailability(value.availability);
       }
     }).catch(error => {
       if (active) setProblem(error);
@@ -89,8 +93,11 @@ export default function TaskWorkspace() {
       const selected = await taskApi.selectUser(choice);
       taskApi.pinUser(selected);
       setUser(selected);
-      setDriveEnabled(Boolean(availability.driveEnabled));
-      setVisibilityEnabled(Boolean(availability.visibilityEnabled));
+      setAvailability(availability);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("from");
+      url.searchParams.delete("taskId");
+      window.history.replaceState(null, "", url.pathname + url.search);
     } catch (error) {
       setProblem(error instanceof Error ? error : new Error(errorMessage(error)));
     } finally {
@@ -100,7 +107,10 @@ export default function TaskWorkspace() {
 
   const back = entry === "teacher" ? "/academic-flow" : entry === "student" ? "/student" : "/login";
   const candidates = problem instanceof TaskApiError ? problem.candidates : [];
+  const driveEnabled = Boolean(availability?.driveEnabled);
+  const visibilityEnabled = Boolean(availability?.visibilityEnabled);
   const showDrive = section === "drive" && driveEnabled;
+  const showMemory = section === "memory";
   const canManageOrganizations = visibilityEnabled && user?.capabilities?.includes("organization.manage");
   const showOrganizations = section === "organizations" && canManageOrganizations;
 
@@ -108,7 +118,8 @@ export default function TaskWorkspace() {
     setSection(next);
     const query = new URLSearchParams(window.location.search);
     query.delete("view");
-    const path = next === "drive" ? "/drive" : "/tasks";
+    query.delete("taskId");
+    const path = next === "drive" ? "/drive" : next === "memory" ? "/memory" : "/tasks";
     window.history.replaceState(null, "", path + (query.size ? "?" + query : ""));
   }
 
@@ -121,17 +132,21 @@ export default function TaskWorkspace() {
     </header>
     {user && !user.restrictedActions.length ? <div className="task-workspace-layout">
       <nav className="task-workspace-nav" aria-label="工作台导航">
-        <button type="button" aria-pressed={!showDrive && !showOrganizations} onClick={() => navigate("tasks")}>收发任务</button>
+        <button type="button" aria-pressed={!showDrive && !showOrganizations && !showMemory} onClick={() => navigate("tasks")}>收发任务</button>
         {driveEnabled && <button type="button" aria-pressed={showDrive} onClick={() => navigate("drive")}>个人云盘</button>}
+        {(availability?.memoryEnabled || showMemory) &&
+          <button type="button" aria-pressed={showMemory} onClick={() => navigate("memory")}>我的记忆</button>}
         {canManageOrganizations && <button type="button" aria-pressed={Boolean(showOrganizations)}
           onClick={() => navigate("organizations")}>组织管理</button>}
       </nav>
       <div className="task-workspace-content">
-        <div hidden={showDrive || showOrganizations}>
-          <TaskBoard key={user.userGeneration} driveEnabled={driveEnabled} visibilityEnabled={visibilityEnabled} />
+        <div hidden={showDrive || showOrganizations || showMemory}>
+          <TaskBoard key={user.userGeneration} initialTask={new URLSearchParams(window.location.search).has("taskId") ? initialTask : null}
+            driveEnabled={driveEnabled} visibilityEnabled={visibilityEnabled} />
         </div>
         {showDrive && <DrivePanel key={user.userGeneration} />}
         {showOrganizations && <OrganizationPanel key={user.userGeneration} />}
+        {showMemory && <MemoryTimeline key={user.userGeneration} />}
       </div>
     </div>
       : <main className="task-auth">
@@ -154,14 +169,16 @@ export default function TaskWorkspace() {
   </div>;
 }
 
-function TaskBoard({ driveEnabled, visibilityEnabled }: { driveEnabled: boolean; visibilityEnabled: boolean }) {
+function TaskBoard({ driveEnabled, visibilityEnabled, initialTask }: {
+  driveEnabled: boolean; visibilityEnabled: boolean; initialTask: string | null;
+}) {
   const [box, setBox] = useState<TaskBox>("received");
   const [queryDraft, setQueryDraft] = useState("");
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<TaskSummary[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState(initialTask);
   const [creating, setCreating] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);

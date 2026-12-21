@@ -72,13 +72,17 @@ def current_user_graph(
     cursor: str | None = Query(default=None, max_length=4096),
     limit: int = Query(default=100, ge=1, le=200),
 ):
-    from app.api.routes.student_memory_graph import _read
-
     try:
         subject = resolve_user_subject(user["userId"], user["userGeneration"])
         kind, account_id, _ = subject["subjectKey"].split(":", 2)
         if kind != "student":
             raise identity_error(501, "MEMORY_GRAPH_NOT_AVAILABLE", "当前账号的任务记忆图谱尚未接入")
+        try:
+            from app.api.routes.student_memory_graph import _read
+        except ModuleNotFoundError as exc:
+            if exc.name != "app.api.routes.student_memory_graph":
+                raise
+            raise identity_error(501, "MEMORY_GRAPH_NOT_AVAILABLE", "此版本可在我的记忆查看历史流程记录") from exc
         result = _read(
             {"id": int(account_id)}, "overview", response,
             snapshot_id=snapshot_id, cursor=cursor, limit=limit,

@@ -3,6 +3,9 @@ import type { AuthRole } from "../auth/authApi";
 export type TaskUser = {
   userId: string; userGeneration: string; displayName: string; restrictedActions: string[]; capabilities?: string[];
 };
+export type TaskAvailability = {
+  enabled: boolean; driveEnabled?: boolean; visibilityEnabled?: boolean; memoryEnabled?: boolean;
+};
 export type TaskBox = "received" | "published" | "visible";
 type TaskStatus = "draft" | "published" | "archived";
 export type TaskVisibility = "private" | "organization" | "authenticated";
@@ -94,6 +97,28 @@ export type TaskInstance = {
   allowedActions: string[];
 };
 
+export type MemoryEvent = {
+  eventId: string; eventType: string; occurredAt: string; sessionRef: string;
+  relation: "publisher" | "receiver" | "drive"; sourceAvailable: boolean; title?: string;
+};
+export type MemoryPage = {
+  items: MemoryEvent[]; nextCursor: string | null; status: "ready" | "syncing" | "paused";
+  coverage: "complete" | "partial"; legacyAvailable: boolean;
+};
+export type MemorySource = { title: string } & (
+  { kind: "task" | "submission"; taskId: string; description: string; submission?: TaskPayload; attachments?: TaskFile[] }
+  | { kind: "drive"; file: DriveFile }
+);
+export type LegacyMemoryPage = {
+  items: { instanceId: string; sessionRef: string; title: string; lastActiveAt: string; hasHistory: boolean }[];
+  nextBefore: string | null;
+};
+export type LegacyMemorySource = {
+  sessionRef: string; title: string; flowId: string; coverage: "complete" | "partial";
+  events: { eventRef: string; eventType: string; occurredAt: string }[];
+  memories: { memoryRef: string; content: unknown; evidenceRefs: string[]; sourceSessionRefs: string[] }[];
+};
+
 export class TaskApiError extends Error {
   constructor(
     public status: number,
@@ -129,7 +154,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const taskApi = {
   pinUser: (user: TaskUser | null) => { expectedGeneration = user?.userGeneration; },
-  availability: () => request<{ enabled: boolean; driveEnabled?: boolean; visibilityEnabled?: boolean }>("/tasks/availability"),
+  availability: () => request<TaskAvailability>("/tasks/availability"),
   currentUser: () => request<TaskUser>("/me"),
   selectUser: (choice?: AuthRole) => request<TaskUser>("/auth/user-session", {
     method: "POST", body: JSON.stringify({ credentialChoice: choice }),
@@ -152,6 +177,19 @@ export const taskApi = {
     "/tasks/" + id + "/recipients?afterId=" + afterId,
   ),
   instance: (id: string) => request<TaskInstance>("/task-instances/" + id),
+  memory: (sessionRef?: string, cursor?: string, signal?: AbortSignal) => request<MemoryPage>(
+    "/me/memory/timeline?" + new URLSearchParams({ ...(sessionRef ? { sessionRef } : {}), ...(cursor ? { cursor } : {}) }),
+    { signal },
+  ),
+  memorySource: (id: string, signal?: AbortSignal) => request<MemorySource>(
+    "/me/memory/events/" + encodeURIComponent(id) + "/source", { signal },
+  ),
+  legacyMemory: (before?: string, signal?: AbortSignal) => request<LegacyMemoryPage>(
+    "/me/memory/legacy-sessions?" + new URLSearchParams(before ? { before } : {}), { signal },
+  ),
+  legacyMemorySource: (instanceId: string, signal?: AbortSignal) => request<LegacyMemorySource>(
+    "/me/memory/legacy-sessions/" + encodeURIComponent(instanceId), { signal },
+  ),
   drive: (query = "", cursor?: string) => request<DrivePage>(
     "/me/drive?" + new URLSearchParams({ query, ...(cursor ? { cursor } : {}) }),
   ),

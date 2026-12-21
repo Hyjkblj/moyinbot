@@ -9,8 +9,8 @@ const TaskWorkspace = React.lazy(() => import("./features/tasks/TaskWorkspace"))
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {["/tasks", "/drive"].includes(window.location.pathname.replace(/\/$/, "")) ? (
-      <React.Suspense fallback={<main className="auth-loading-page">正在打开任务…</main>}>
+    {["/tasks", "/drive", "/memory"].includes(window.location.pathname.replace(/\/$/, "")) ? (
+      <React.Suspense fallback={<main className="auth-loading-page">正在打开工作台…</main>}>
         <TaskWorkspace />
       </React.Suspense>
     ) : <App />}

@@ -84,13 +84,13 @@ def mutation(connection, user: dict, key: str, action: str, command: dict, execu
 
 def record_task_event(
     connection, actor: dict, subject: tuple[str, str], task, event_type: str, *,
-    operation: str, version_id: str, now: str, assignment=None, **references,
+    operation: str, version_id: str, now: str, assignment=None, relation=None, **references,
 ) -> None:
     event_id = _digest([operation, event_type, *subject, assignment["id"] if assignment is not None else None])
     event = {
         "schemaVersion": 2, "eventId": event_id, "eventType": event_type,
         "actorUserId": actor["userId"], "subjectUserId": subject[0], "subjectGeneration": subject[1],
-        "taskRelation": "publisher" if event_type in {"task.published", "task.submission_received"} else "receiver",
+        "taskRelation": relation or ("publisher" if event_type in {"task.published", "task.submission_received"} else "receiver"),
         "taskId": task["id"], "taskVersionId": version_id, "occurredAt": now,
         "operationId": operation, "sourceRevision": task["draft_revision"],
         "permissionRevision": task["acl_revision"], **references,
@@ -497,6 +497,10 @@ def withdraw_task(user, task_id, key, command):
                 """UPDATE flows SET status='archived',closure_reason='withdrawn',acl_revision=acl_revision+1,
                    updated_at=? WHERE id=? RETURNING *""", (now, task_id),
             ).fetchone()
+            record_task_event(
+                connection, user, _pair(user), updated, "task.access_revoked",
+                operation=operation, version_id=version["id"], now=now, relation="publisher",
+            )
             for row in connection.execute(
                 "SELECT * FROM flow_roster_entries WHERE flow_id=? AND status='active'", (task_id,),
             ):

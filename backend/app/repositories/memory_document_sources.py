@@ -30,6 +30,7 @@ def approved_event(event, *, connection=None, completed_only=False, retained_oa=
                JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id
                WHERE s.id=? AND n.id=? AND n.node_key=? AND i.id=? AND f.id=?
                  AND s.attempt_no=? AND s.attempt_no=n.attempt_no AND s.attempt_no>n.attempt_reset_no
+                 AND s.acceptance_kind != 'self_submitted'
                  AND s.status='approved' AND n.status='approved'
                  AND i.status IN ('completed','in_progress') AND (?=0 OR i.status='completed')
                  AND ((? AND i.status='completed' AND i.completed_at IS NOT NULL AND v.status IN ('published','disabled'))

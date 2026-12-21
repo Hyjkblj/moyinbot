@@ -26,6 +26,7 @@ from app.api.routes import (
     templates,
     unified_drive,
     unified_identity,
+    unified_memory,
     user_admin,
     workflow_admin,
     workflow_blueprints,
@@ -35,6 +36,7 @@ from app.api.routes import (
 
 api_router = APIRouter()
 api_router.include_router(unified_identity.router, tags=["unified-identity"])
+api_router.include_router(unified_memory.router, tags=["unified-memory"])
 api_router.include_router(private_tasks.router, tags=["private-tasks"])
 api_router.include_router(organizations.router, tags=["organizations"])
 api_router.include_router(unified_drive.router, tags=["unified-drive"])
