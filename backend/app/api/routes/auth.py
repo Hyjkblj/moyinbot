@@ -63,6 +63,30 @@ def session_cookie_secure() -> bool:
     return settings.app_env == "production"
 
 
+def set_unified_user_cookie(response: Response, token: str, max_age: int) -> None:
+    from app.services.user_identity import USER_SESSION_COOKIE
+
+    response.set_cookie(
+        USER_SESSION_COOKIE, token, max_age=max_age, httponly=True,
+        secure=session_cookie_secure(), samesite="lax",
+    )
+
+
+def _bridge_login(response: Response, account_type: str, legacy_token: str) -> None:
+    if not (settings.unified_identity_read and settings.unified_identity_write):
+        return
+    from app.services.user_identity import USER_SESSION_COOKIE, exchange_session
+
+    try:
+        token, max_age = exchange_session({account_type: legacy_token}, account_type)
+    except HTTPException as exc:
+        if exc.status_code not in {401, 503}:
+            raise
+        response.delete_cookie(USER_SESSION_COOKIE, httponly=True, secure=session_cookie_secure())
+        return
+    set_unified_user_cookie(response, token, max_age)
+
+
 def set_session_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         SESSION_COOKIE,
@@ -72,6 +96,7 @@ def set_session_cookie(response: Response, token: str) -> None:
         samesite="lax",
         secure=session_cookie_secure(),
     )
+    _bridge_login(response, "student", token)
 
 
 def set_teacher_session_cookie(response: Response, token: str) -> None:
@@ -83,6 +108,7 @@ def set_teacher_session_cookie(response: Response, token: str) -> None:
         samesite="lax",
         secure=session_cookie_secure(),
     )
+    _bridge_login(response, "teacher", token)
 
 
 @router.post("/student/register", status_code=status.HTTP_201_CREATED)

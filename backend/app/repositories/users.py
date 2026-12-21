@@ -59,6 +59,23 @@ def resolve_mapping(user_id: str, generation: str, subject: str) -> dict:
     return record
 
 
+@command(read_only=True)
+def resolve_user_subject(user_id: str, generation: str) -> dict:
+    """Resolve a user already authorized by the caller into its existing memory namespace."""
+    record = current_state().get("users/" + user_id)
+    if not record or record["userGeneration"] != generation:
+        raise StateConflict("用户记忆主体失效")
+    subject = record["subjectKey"]
+    kind, number, _ = subject.split(":", 2)
+    with closing(get_connection()) as connection:
+        if subject_key(kind, int(number), connection) != subject:
+            raise StateConflict("用户记忆主体代次已变更")
+        row = account_row(connection, kind, int(number))
+        if (row["user_id"], row["user_generation"]) != (user_id, generation):
+            raise StateConflict("用户记忆主体锚点不一致")
+    return resolve_mapping(user_id, generation, subject)
+
+
 @command
 def save_session(token_hash: str, record: dict) -> None:
     resolve_mapping(record["userId"], record["userGeneration"], record["subjectKey"])

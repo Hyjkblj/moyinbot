@@ -1,13 +1,17 @@
 from typing import Literal
 
-from fastapi import APIRouter, Cookie, Depends, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from app.api.routes.auth import session_cookie_secure
+from app.api.routes.auth import set_unified_user_cookie, session_cookie_secure
+from app.core.extension_state import StateConflict, StateUnavailable
+from app.repositories.users import resolve_user_subject
 from app.services.user_identity import (
     USER_SESSION_COOKIE,
     exchange_session,
     get_authenticated_user,
+    get_current_user,
+    identity_error,
     revoke_session,
 )
 
@@ -33,10 +37,7 @@ def select_user(
     user = get_authenticated_user(token)
     if moyin_user_session:
         revoke_session(moyin_user_session, revoke_credential=False)
-    response.set_cookie(
-        USER_SESSION_COOKIE, token, max_age=max_age, httponly=True,
-        secure=session_cookie_secure(), samesite="lax",
-    )
+    set_unified_user_cookie(response, token, max_age)
     response.headers["Cache-Control"] = "no-store"
     return user
 
@@ -54,3 +55,33 @@ def sign_out(moyin_user_session: str | None = Cookie(default=None)) -> Response:
 def current_user(response: Response, user: dict = Depends(get_authenticated_user)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return user
+
+
+@router.get("/me/memory/graph")
+def current_user_graph(
+    response: Response,
+    user: dict = Depends(get_current_user),
+    snapshot_id: str | None = Query(default=None, alias="snapshotId"),
+    cursor: str | None = Query(default=None, max_length=4096),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    from app.api.routes.student_memory_graph import _read
+
+    try:
+        subject = resolve_user_subject(user["userId"], user["userGeneration"])
+        kind, account_id, _ = subject["subjectKey"].split(":", 2)
+        if kind != "student":
+            raise identity_error(501, "MEMORY_GRAPH_NOT_AVAILABLE", "当前账号的任务记忆图谱尚未接入")
+        result = _read(
+            {"id": int(account_id)}, "overview", response,
+            snapshot_id=snapshot_id, cursor=cursor, limit=limit,
+        )
+        resolve_user_subject(user["userId"], user["userGeneration"])
+        return result
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    except (StateConflict, ValueError) as exc:
+        raise identity_error(409, "AUTHORIZATION_CHANGED", "账号授权已变化，请刷新") from exc
+    except StateUnavailable as exc:
+        raise identity_error(503, "SOURCE_UNAVAILABLE", "记忆来源暂不可用") from exc
