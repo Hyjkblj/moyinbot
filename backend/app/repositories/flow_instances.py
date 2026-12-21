@@ -19,7 +19,6 @@ from app.domain.node_configuration import ANSWER_KEY
 from app.domain.form_fields import normalize_form_answers
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_runtime import (
-    incoming_nodes,
     node_by_key,
     parse_datetime,
     pending_node_status,
@@ -52,6 +51,7 @@ from app.repositories.flow_files import (
 from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.flow_templates import get_version_template_original_name
 from app.repositories.flow_runtime_state import (
+    initialize_node_instances,
     advance_downstream,
     complete_flow_if_ready,
     effective_deadline,
@@ -201,25 +201,7 @@ def _get_or_create_version_instance(
         """,
         (instance_id, version_id, student_id, now, now),
     )
-    incoming = incoming_nodes(config)
-    for node in config["nodes"]:
-        node_key = node["id"]
-        deadline = effective_deadline(connection, instance_id, version_id, node_key)
-        status = pending_node_status(not incoming[node_key], node.get("startAt"), deadline, kind=node.get("kind"))
-        connection.execute(
-            """
-            INSERT INTO node_instances
-                (id, flow_instance_id, node_key, status, opened_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                str(uuid.uuid4()),
-                instance_id,
-                node_key,
-                status,
-                now if status == "available" else None,
-            ),
-        )
+    initialize_node_instances(connection, instance_id, version_id, config, now)
     return instance_id
 
 

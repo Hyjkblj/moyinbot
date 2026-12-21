@@ -1,9 +1,10 @@
 import json
 from typing import Any
+from uuid import uuid4
 
 from app.domain.flow_deadlines import resolve_deadlines
+from app.domain.workflow_runtime import incoming_nodes, node_by_key, pending_node_status
 from app.repositories.branch_state import resolve_routes
-from app.domain.workflow_runtime import node_by_key, pending_node_status
 from app.services.security import utc_now_iso
 from app.repositories.branch_state import sync_branch_states
 from app.repositories.published_node_parameters import apply_node_parameters
@@ -42,6 +43,21 @@ def version_deadlines(connection, version_id: str) -> dict[str, str | None]:
         if node.get("kind") in {"branch", "or_gate"}:
             deadlines[node["id"]] = None
     return deadlines
+
+
+def initialize_node_instances(connection, instance_id: str, version_id: str, config: dict, now: str) -> None:
+    incoming = incoming_nodes(config)
+    for node in config["nodes"]:
+        node_key = node["id"]
+        deadline = effective_deadline(connection, instance_id, version_id, node_key)
+        status = pending_node_status(
+            not incoming[node_key], node.get("startAt"), deadline, kind=node.get("kind"),
+        )
+        connection.execute(
+            """INSERT INTO node_instances (id, flow_instance_id, node_key, status, opened_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (str(uuid4()), instance_id, node_key, status, now if status == "available" else None),
+        )
 
 
 def advance_downstream(

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { DriveNavIcon } from "../home/DriveNavIcon";
+import { TaskWorkspaceLink } from "../tasks/TaskWorkspaceLink";
 import type { DriveNavIconKind } from "../home/DriveNavIcon";
 import { WorkflowIcon } from "../home/WorkflowIcon";
 import { WorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
@@ -95,6 +96,7 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
             </button>
           ))}
         </div>
+        <TaskWorkspaceLink account="student" />
         <StudentAccountMenu identity={identity} onLogout={onLogout} onPasswordChanged={onPasswordChanged} />
       </WorkspaceSidebar>
       <div className="student-account-workspace">

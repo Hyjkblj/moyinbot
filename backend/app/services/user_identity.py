@@ -121,6 +121,33 @@ def exchange_session(credentials: dict[str, str | None], choice: str | None) -> 
     return token, max(0, int((expires - utc_now()).total_seconds()))
 
 
+def _bound_credential(connection, record: dict):
+    account_type = record["accountType"]
+    row = _credential(connection, account_type, record["credentialSessionRef"])
+    if (
+        row is None or row["id"] != record["accountId"]
+        or row["user_id"] != record["userId"] or row["user_generation"] != record["userGeneration"]
+        or record["expiresAt"] <= utc_now_iso()
+        or subject_key(account_type, row["id"], connection) != record["subjectKey"]
+    ):
+        raise _session_required()
+    return row
+
+
+def _require_unrestricted(context: dict) -> None:
+    if context["restrictedActions"]:
+        raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
+
+
+def recheck_user_session(connection, record: dict) -> None:
+    """Verify the selected credential in the same SQL snapshot as a business action."""
+    try:
+        row = _bound_credential(connection, record)
+    except ValueError as exc:
+        raise _session_required() from exc
+    _require_unrestricted(_context(record, record["accountType"], row))
+
+
 def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:
     if not settings.unified_identity_read:
         raise _unavailable()
@@ -128,19 +155,12 @@ def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:
         raise _session_required()
     try:
         record = users.read_session(_digest(token))
-        if not record or record["expiresAt"] <= utc_now_iso():
+        if not record:
             raise _session_required()
         with closing(get_connection()) as connection:
-            account_type = record["accountType"]
-            row = _credential(connection, account_type, record["credentialSessionRef"])
-            if (
-                row is None or row["id"] != record["accountId"]
-                or row["user_id"] != record["userId"] or row["user_generation"] != record["userGeneration"]
-                or subject_key(account_type, row["id"], connection) != record["subjectKey"]
-            ):
-                raise _session_required()
+            row = _bound_credential(connection, record)
         users.resolve_mapping(record["userId"], record["userGeneration"], record["subjectKey"])
-        return record, _context(record, account_type, row)
+        return record, _context(record, record["accountType"], row)
     except StateUnavailable as exc:
         raise _unavailable() from exc
     except (StateConflict, ValueError) as exc:
@@ -153,9 +173,14 @@ def get_authenticated_user(moyin_user_session: str | None = Cookie(default=None)
 
 def get_current_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
     user = get_authenticated_user(moyin_user_session)
-    if user["restrictedActions"]:
-        raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
+    _require_unrestricted(user)
     return user
+
+
+def get_current_user_session(token: str | None) -> dict:
+    record, context = _read_authenticated_session(token)
+    _require_unrestricted(context)
+    return record
 
 
 def revoke_session(token: str, *, revoke_credential: bool) -> None:

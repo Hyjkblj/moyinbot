@@ -13,6 +13,7 @@ from app.api.routes import (
     flow_roster,
     health,
     manual_reviews,
+    private_tasks,
     model_connections,
     sms_auth,
     student_flows,
@@ -32,6 +33,7 @@ from app.api.routes import (
 
 api_router = APIRouter()
 api_router.include_router(unified_identity.router, tags=["unified-identity"])
+api_router.include_router(private_tasks.router, tags=["private-tasks"])
 api_router.include_router(flow_imports.router, prefix="/flow-imports", tags=["flow-imports"])
 api_router.include_router(export_jobs.router, prefix="/workflow-admin", tags=["export-jobs"])
 api_router.include_router(user_admin.router, prefix="/admin", tags=["user-admin"])

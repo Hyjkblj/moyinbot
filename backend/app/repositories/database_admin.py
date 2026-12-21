@@ -48,6 +48,22 @@ TABLE_POLICIES: dict[str, TablePolicy] = {
     "teacher_sessions": TablePolicy(deletable=True),
 }
 
+# Unified task records use the same tables as legacy workflows. Keep the raw
+# editor on its legacy scope so task visibility and operation receipts stay intact.
+_LEGACY_INSTANCE_IDS = "SELECT id FROM flow_instances WHERE assignment_id IS NULL"
+_LEGACY_NODE_IDS = f"SELECT id FROM node_instances WHERE flow_instance_id IN ({_LEGACY_INSTANCE_IDS})"
+_LEGACY_TASK_ROWS = {
+    "flows": "authoring_mode = 'legacy'",
+    "flow_roster_entries": "binding_state = 'legacy'",
+    "flow_versions": "flow_id IN (SELECT id FROM flows WHERE authoring_mode = 'legacy')",
+    "flow_instances": "assignment_id IS NULL",
+    "node_instances": f"flow_instance_id IN ({_LEGACY_INSTANCE_IDS})",
+    "node_deadline_overrides": f"flow_instance_id IN ({_LEGACY_INSTANCE_IDS})",
+    "node_drafts": f"node_instance_id IN ({_LEGACY_NODE_IDS})",
+    "node_submissions": f"node_instance_id IN ({_LEGACY_NODE_IDS})",
+    "audit_logs": "entity_type NOT IN ('unified_task_event', 'user_operation')",
+}
+
 SENSITIVE_COLUMNS = frozenset({
     "encrypted_api_key",
     "encrypted_billing_credentials",
@@ -67,8 +83,9 @@ def list_admin_tables() -> list[dict[str, object]]:
         result = []
         for name in _table_names(connection):
             policy = TABLE_POLICIES.get(name, TablePolicy())
+            scope = _legacy_task_row_scope(connection, name)
             row_count = connection.execute(
-                f"SELECT COUNT(*) AS count FROM {_quoted_identifier(name)}"
+                f"SELECT COUNT(*) AS count FROM {_quoted_identifier(name)} WHERE {scope}"
             ).fetchone()["count"]
             result.append(
                 {
@@ -111,13 +128,14 @@ def list_admin_rows(table: str, limit: int, offset: int) -> dict[str, object]:
         order_clause = (
             ", ".join(_quoted_identifier(column) for column in primary_keys) or "rowid"
         )
+        scope = _legacy_task_row_scope(connection, table)
         rows = connection.execute(
             f"SELECT * FROM {_quoted_identifier(table)} "
-            f"ORDER BY {order_clause} LIMIT ? OFFSET ?",
+            f"WHERE {scope} ORDER BY {order_clause} LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
         total = connection.execute(
-            f"SELECT COUNT(*) AS count FROM {_quoted_identifier(table)}"
+            f"SELECT COUNT(*) AS count FROM {_quoted_identifier(table)} WHERE {scope}"
         ).fetchone()["count"]
     return {
         "rows": [_redact_row(dict(row)) for row in rows],
@@ -157,6 +175,7 @@ def update_admin_row(
     with get_connection() as connection:
         _policy(connection, table)
         connection.execute("BEGIN IMMEDIATE")
+        where_clause += " AND " + _legacy_task_row_scope(connection, table)
         before = connection.execute(
             f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
         ).fetchone()
@@ -232,6 +251,7 @@ def delete_admin_row(
             if not policy.deletable:
                 raise DatabaseAdminError("该数据表仅供查看，不能删除记录")
             connection.execute("BEGIN IMMEDIATE")
+            where_clause += " AND " + _legacy_task_row_scope(connection, table)
             before = connection.execute(
                 f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
             ).fetchone()
@@ -355,6 +375,13 @@ def _policy(connection: sqlite3.Connection, table: str) -> TablePolicy:
     if table not in _table_names(connection):
         raise KeyError(table)
     return TABLE_POLICIES.get(table, TablePolicy())
+
+
+def _legacy_task_row_scope(connection: sqlite3.Connection, table: str) -> str:
+    scope = _LEGACY_TASK_ROWS.get(table)
+    if scope is not None and any(row["name"] == "authoring_mode" for row in connection.execute("PRAGMA table_info(flows)")):
+        return scope
+    return "1"
 
 
 def _quoted_identifier(value: str) -> str:

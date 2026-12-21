@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
 import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
+import { TaskWorkspaceLink } from "../tasks/TaskWorkspaceLink";
 import type { AuthIdentity } from "../auth/authApi";
 import { DriveNavIcon } from "./DriveNavIcon";
 import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
@@ -308,6 +309,7 @@ export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemp
       <TeacherNavButton activeKey={active} itemKey="flows" onClick={onAcademicFlow} icon="flow">教务流程</TeacherNavButton>
       <TeacherNavButton activeKey={active} itemKey="templates" disabled={disabled} onClick={onWorkflowTemplates} icon="template">流程模板</TeacherNavButton>
       <TeacherNavButton activeKey={active} itemKey="cloud" disabled={disabled} onClick={onOssCloud} icon="cloud">OSS 云盘</TeacherNavButton>
+      <TaskWorkspaceLink account="teacher" />
     </nav>
     <TeacherAccountMenu identity={identity} onProfile={() => { if (isMobile) closeMobile(false); onProfile(); }} />
   </WorkspaceSidebar>;

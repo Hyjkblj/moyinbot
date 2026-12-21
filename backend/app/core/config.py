@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     memory_history_backfill_enabled: bool = False
     unified_identity_read: bool = False
     unified_identity_write: bool = False
+    unified_task_private: bool = False
     audit_node_modules_path: str = str(
         Path(__file__).resolve().parents[2] / "runtime" / "javascript" / "node_modules"
     )

@@ -49,6 +49,17 @@ def scope(db, kind, account_id):
         select('teacher_invitations', 'created_by = ? OR used_by_teacher_id = ? OR employee_no = ?', (account_id, account_id, account['employee_no']))
     else:
         select('flow_roster_entries', 'student_no = ?', (account['student_no'],))
+    unified_user = account['user_id'] if 'user_id' in account.keys() else None
+    unified_generation = account['user_generation'] if unified_user else None
+    unified_schema = unified_generation and any(
+        row['name'] == 'publisher_user_id' for row in db.execute('PRAGMA table_info(flows)')
+    )
+    if unified_schema:
+        select('flows', "authoring_mode='simple' AND publisher_user_id=? AND publisher_user_generation=?",
+               (unified_user, unified_generation))
+        select('flow_roster_entries', "binding_state='bound' AND receiver_user_id=? AND receiver_user_generation=?",
+               (unified_user, unified_generation))
+        children('flow_instances', 'assignment_id', 'flow_roster_entries')
     children('flow_versions', 'flow_id', 'flows')
     children('flow_instances', 'flow_version_id', 'flow_versions')
     children('flow_instances', 'student_account_id', 'student_accounts')
@@ -109,6 +120,16 @@ def scope(db, kind, account_id):
                     select('audit_logs', 'entity_type = ? AND entity_id = ?', (table, str(value)))
     if kind == 'teacher':
         select('audit_logs', 'actor_id = ?', (str(account_id),))
+    if unified_schema:
+        select('audit_logs', "entity_type IN ('unified_task_event','user_operation') AND actor_id=?", (unified_user,))
+        select('audit_logs', """entity_type='unified_task_event' AND
+               json_extract(CASE WHEN json_valid(after_data) THEN after_data END,'$.subjectUserId')=?""", (unified_user,))
+        task_ids = [row['id'] for row in data.get('flows', {}).values() if row.get('authoring_mode') == 'simple']
+        for offset in range(0, len(task_ids), 400):
+            batch = task_ids[offset:offset + 400]
+            select('audit_logs', f"""entity_type IN ('unified_task_event','user_operation') AND
+                   json_extract(CASE WHEN json_valid(after_data) THEN after_data END,'$.taskId')
+                   IN ({','.join('?' for _ in batch)})""", batch)
     # Historic rows may no longer exist, so also match identities inside snapshots.
     number_keys = ('student_no', 'studentNo') if kind == 'student' else ('employee_no', 'employeeNo')
     number = account[number_keys[0]]
@@ -137,9 +158,13 @@ def summarize(account, data, kind):
     keys = sorted({r['storage_key'] for rows in data.values() for r in rows.values() if r.get('storage_key')})
     keys = sorted(set(keys) | {document['storageKey'] for row in data.get('flows', {}).values()
                               for document in json.loads(row.get('source_documents_json') or '[]')})
+    instances = data.get('flow_instances', {}).values()
     return {'account': account['student_no' if kind == 'student' else 'employee_no'], 'name': account['name'],
             'digest': digest, 'counts': {k: len(v) for k, v in data.items() if v}, 'files': len(keys),
-            'affectedStudents': len({r['student_account_id'] for r in data.get('flow_instances', {}).values()}), 'keys': keys}
+            'affectedStudents': len({r['student_account_id'] for r in instances if r['student_account_id'] is not None}),
+            'affectedTaskUsers': len({r.get('receiver_user_id') for r in data.get('flow_roster_entries', {}).values()
+                                      if r.get('receiver_user_id')}),
+            'keys': keys}
 
 
 def _combined_digest(sql_digest, json_digest):

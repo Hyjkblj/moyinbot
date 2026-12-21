@@ -751,6 +751,8 @@ def initialize_database() -> None:
         remove_manual_node_rejections(connection)
     from app.core.memory_consistency_migration import ensure_confirmations
     ensure_confirmations()
+    from app.core.private_task_migration import migrate_private_tasks
+    migrate_private_tasks()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:
