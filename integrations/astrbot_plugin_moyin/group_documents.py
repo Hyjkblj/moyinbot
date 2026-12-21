@@ -234,6 +234,63 @@ class GroupDocuments:
             event._moyin_document_result = result
             return result
 
+    async def current_original_files(self, event: Any) -> list[dict[str, Any]]:
+        """Read original bytes from files attached to the current event.
+
+        This path is used by explicit group-flow creation before the normal
+        attachment receipt handler runs. It accepts only files already placed
+        under AstrBot's adapter-owned temporary directory and never follows a
+        remote URL or arbitrary local path.
+
+        Args:
+            event: The current public WeCom message event.
+
+        Returns:
+            A list of safe file names and original bytes.
+
+        Raises:
+            ValueError: If an attached file is invalid or exceeds the limit.
+        """
+        components = [item for item in event.get_messages() if isinstance(item, File)]
+        if not components:
+            return []
+        if len(components) > 3:
+            raise ValueError("单次最多使用 3 份文档")
+        root = (Path(get_astrbot_temp_path()) / "wecom-ai-files").resolve()
+        files: list[dict[str, Any]] = []
+        total = 0
+        async with self.lock:
+            for item in components:
+                name = str(item.name or "")
+                supplied = Path(str(item.file_ or ""))
+                try:
+                    path = supplied.resolve(strict=True)
+                except (OSError, RuntimeError) as exc:
+                    raise ValueError("当前附件暂存已失效，请重新发送") from exc
+                if (
+                    not supplied.is_absolute()
+                    or supplied.is_symlink()
+                    or root not in path.parents
+                    or not path.is_file()
+                    or not name
+                    or Path(name.replace("\\", "/")).name != name
+                    or any(ord(char) < 32 for char in name)
+                    or Path(name).suffix.lower() not in SUPPORTED_GROUP_EXTENSIONS
+                ):
+                    raise ValueError(f"仅支持有效文件名的 {SUPPORTED_GROUP_FORMATS_TEXT}")
+                remaining = MAX_BYTES - total
+
+                def read_bounded() -> bytes:
+                    with path.open("rb") as stream:
+                        return stream.read(remaining + 1)
+
+                data = await asyncio.to_thread(read_bounded)
+                if not data or len(data) > remaining:
+                    raise ValueError("附件总大小超过 50 MB")
+                total += len(data)
+                files.append({"fileName": name, "data": data})
+        return files
+
     def context(self, event: Any, config: Any = None) -> str:
         """Return only this group's bounded, unexpired public attachment text.
 

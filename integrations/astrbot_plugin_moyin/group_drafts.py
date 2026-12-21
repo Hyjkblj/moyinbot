@@ -10,11 +10,11 @@ from typing import Any
 
 from .actions import display_text, format_time
 from .client import MoyinApiError, SenderContext
-from .wecom_group_files import group_mappings
+from .wecom_group_files import group_mappings, requested_filenames
 
 CREATE = re.compile(r"(?:创建|新建|建立|生成|建一个|建个).{0,12}流程")
 STATUS = re.compile(r"^(?:查询建流程|查询流程草稿)(?:\s+([^\r\n]{1,160}))?\s*$", re.I)
-CLASS = re.compile(r"(?:学生(?:为|是|：|:)?|面向|对象(?:为|是|：|:)?|给)\s*[“「《\"']?"
+CLASS = re.compile(r"(?:学生(?:为|是|：|:)?|面向|对象(?:为|是|：|:)?|给|对(?:于)?|针对)\s*[“「《\"']?"
                    r"([^\s，。！？、；：:》」”\"']{1,64}?班)(?=全体|所有|学生|同学|[\s，。！？、；：:》」”\"']|$)")
 TASK_STATUS_LABELS = {
     "receiving": "正在接收文件", "queued": "排队中", "processing": "处理中",
@@ -84,6 +84,8 @@ async def handle_group_draft(instance: Any, event: Any, text: str):
     if not documents.matches(event, instance.config) or not getattr(event, "is_at_or_wake_command", False):
         return
     event.stop_event()
+    # Group flow replies should not re-quote the user's full request and attachment.
+    event._moyin_suppress_reply_quote = True
     sender = SenderContext(str(event.get_sender_id()), instance.client.channel_id)
     adapter, group = str(event.get_platform_id()), str(event.get_group_id())
     task_id = None
@@ -139,18 +141,35 @@ async def handle_group_draft(instance: Any, event: Any, text: str):
             raise ValueError("请明确一个班级，例如：学生为24软件3班全体；本次尚未创建流程")
         class_name = names.pop()
         message_id = source_message_id(event)
-        chat_id = group_mappings(instance.config).get(group)
-        reader = getattr(instance, "group_file_reader", None)
-        if chat_id is None or reader is None:
-            raise ValueError("本群尚未配置文件读取，未创建流程，请管理员核对群映射和 CLI")
         permission = await instance.client.check_group_draft(sender, adapter, group, class_name)
         if not isinstance(permission, dict) or permission.get("allowed") is not True:
             raise ValueError("群创建授权未核实，未读取文件或创建流程")
-        # No cached excerpts or media-only records: creation needs complete bytes.
-        files = await asyncio.wait_for(reader.recent_files(chat_id, text), timeout=60)
+
+        # Prefer full bytes from the current message. They are available before
+        # the receipt handler parses/caches attachment excerpts.
+        files = await documents.current_original_files(event)
+        if files:
+            requested = {name.casefold() for name in requested_filenames(text)}
+            if requested:
+                available = {item["fileName"].casefold() for item in files}
+                if not requested.issubset(available):
+                    raise ValueError("当前消息附件与指定文件不一致，请核对完整文件名")
+                files = [item for item in files if item["fileName"].casefold() in requested]
+            elif len(files) > 1:
+                raise ValueError("当前消息包含多份文件，请写明要使用的完整文件名")
+        else:
+            chat_id = group_mappings(instance.config).get(group)
+            reader = getattr(instance, "group_file_reader", None)
+            if chat_id is None or reader is None:
+                raise ValueError("本群尚未配置文件读取，未创建流程，请管理员核对群映射和 CLI")
+            # History lookups are fallback only when this message has no file.
+            files = await asyncio.wait_for(reader.recent_files(chat_id, text), timeout=60)
         if len(files) != 1 or not files[0].get("data"):
             raise ValueError("创建流程需要唯一的一份原文件；请写明完整 DOCX/PDF 文件名后重新发起")
         file = files[0]
+        yield event.plain_result(
+            f"已读取「{display_text(file['fileName'], 160)}」，正在生成流程草稿，请稍候。"
+        )
         result = await instance.client.create_group_draft(
             sender, adapter=adapter, group=group, message_id=message_id,
             filename=file["fileName"], class_name=class_name, instruction=text, data=file["data"],

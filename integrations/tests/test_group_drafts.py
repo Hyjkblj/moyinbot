@@ -58,7 +58,8 @@ def test_explicit_request_checks_authority_before_upload_and_hides_internal_ids(
     plugin.group_file_reader.recent_files.side_effect = read
     result = replies(plugin, value)
     assert value.is_stopped()
-    assert len(result) == 1
+    assert len(result) == 2
+    assert "正在生成流程草稿" in result[0]
     assert "已创建「年鉴表（24软件3班）」草稿" in result[-1] and "2 人" in result[-1]
     assert "尚未发布" in result[-1]
     assert FLOW_ID not in result[-1] and TASK_ID not in result[-1]
@@ -207,3 +208,75 @@ def test_filter_does_not_expand_platform_wake_or_quoted_authority(group_creator,
         assert not ConfiguredGroupDraftFilter().filter(value, {})
     finally:
         configure(None)
+
+
+def test_progress_receipt_precedes_creation_request(group_creator):
+    plugin = group_creator
+
+    async def scenario():
+        stream = plugin.moyin_group_draft(event())
+        first = await anext(stream)
+        assert "正在生成流程草稿" in first.get_plain_text()
+        plugin.client.check_group_draft.assert_awaited_once()
+        plugin.client.create_group_draft.assert_not_awaited()
+        final = await anext(stream)
+        assert "尚未发布" in final.get_plain_text()
+        plugin.client.create_group_draft.assert_awaited_once()
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_current_attachment_works_without_history_mapping(documents):  # noqa: F811
+    from test_group_documents import attachment
+
+    plugin, root = documents
+    # Reuse the task API fixture, but deliberately remove historical file access.
+    plugin.client.check_group_draft = AsyncMock(return_value={"allowed": True})
+    plugin.client.create_group_draft = AsyncMock(return_value={
+        "id": TASK_ID, "status": "draft_ready", "flowId": FLOW_ID,
+        "studentCount": 2, "fileName": "年鉴表.docx", "className": "24软件3班",
+    })
+    plugin.config["group_document_cli_groups"] = []
+    plugin.group_file_reader = SimpleNamespace(recent_files=AsyncMock())
+    file = attachment(root, name="年鉴表.docx")
+    value = event(files=[file])
+    result = replies(plugin, value)
+    assert "正在生成流程草稿" in result[0] and "已创建" in result[-1]
+    assert value._moyin_suppress_reply_quote
+    assert plugin.client.create_group_draft.await_args.kwargs["data"] == root.joinpath("年鉴表.docx").read_bytes()
+    plugin.group_file_reader.recent_files.assert_not_awaited()
+
+
+@pytest.mark.parametrize("problem", ["denied", "mismatch", "ambiguous", "expired"])
+def test_current_attachment_failure_never_falls_back_or_creates(group_creator, tmp_path, problem):
+    from test_group_documents import attachment
+
+    plugin = group_creator
+    root = tmp_path / "wecom-ai-files"
+    file = attachment(root, name="年鉴表.docx")
+    value = event(files=[file])
+    if problem == "denied":
+        plugin.client.check_group_draft.return_value = {"allowed": False}
+    elif problem == "mismatch":
+        value = event(text="根据“其他.docx”创建流程，学生为24软件3班", files=[file])
+    elif problem == "ambiguous":
+        value = event(text="创建流程，面向24软件3班", files=[
+            file, attachment(root, name="另一份.docx"),
+        ])
+    else:
+        root.joinpath("年鉴表.docx").unlink()
+    result = replies(plugin, value)
+    assert len(result) == 1 and "未确认完成" in result[-1]
+    plugin.client.create_group_draft.assert_not_awaited()
+    plugin.group_file_reader.recent_files.assert_not_awaited()
+
+
+def test_creation_failure_after_receipt_does_not_claim_success(group_creator):
+    from integrations.astrbot_plugin_moyin.client import MoyinApiError
+
+    plugin = group_creator
+    plugin.client.create_group_draft.side_effect = MoyinApiError("服务暂不可用", status_code=503)
+    result = replies(plugin, event())
+    assert "正在生成流程草稿" in result[0]
+    assert "未确认完成" in result[-1] and "已创建" not in result[-1]
