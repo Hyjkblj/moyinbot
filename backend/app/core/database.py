@@ -655,6 +655,18 @@ def _apply_answer_sheet_context_migration(connection: sqlite3.Connection) -> Non
     connection.execute("RELEASE answer_sheet_context")
 
 
+def _apply_unified_identity_anchors(connection: sqlite3.Connection) -> None:
+    for table in ("student_accounts", "teacher_accounts"):
+        columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+        for column in ("user_id", "user_generation"):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        connection.execute(
+            f"""CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_unified_user
+                ON {table}(user_id, user_generation) WHERE user_id IS NOT NULL"""
+        )
+
+
 def initialize_database() -> None:
     with get_connection() as connection:
         _apply_node_submissions_rename(connection)
@@ -688,6 +700,7 @@ def initialize_database() -> None:
         _apply_workflow_groups_migration(connection)
         _apply_scan_file_metadata_migration(connection)
         _apply_flow_preview_migration(connection)
+        _apply_unified_identity_anchors(connection)
         _apply_audit_hot_reload_migration(connection)
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(node_instances)")}
         if "attempt_reset_no" not in columns:

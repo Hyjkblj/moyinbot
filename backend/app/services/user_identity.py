@@ -1,0 +1,176 @@
+"""Authenticate unified users through their selected, revocable legacy session."""
+
+import hashlib
+import secrets
+from contextlib import closing
+from datetime import datetime, timedelta
+
+from fastapi import Cookie, HTTPException
+
+from app.core.config import settings
+from app.core.database import get_connection
+from app.core.extension_state import StateConflict, StateUnavailable, subject_key
+from app.repositories import users
+from app.services.security import SESSION_DAYS, utc_now, utc_now_iso
+
+USER_SESSION_COOKIE = "moyin_user_session"
+
+
+def identity_error(status: int, code: str, message: str, **extra) -> HTTPException:
+    return HTTPException(
+        status, detail={"code": code, "message": message, "retryable": status == 503, **extra},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _credential(connection, account_type: str, token_hash: str):
+    if account_type not in users.ACCOUNT_TYPES:
+        return None
+    normal_account = "AND a.account_kind = 'normal'" if account_type == "student" else ""
+    return connection.execute(
+        f"""SELECT a.*, s.expires_at AS session_expires_at
+            FROM {account_type}_sessions s JOIN {account_type}_accounts a
+              ON a.id = s.{account_type}_account_id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND a.status = 'active'
+            {normal_account}""",
+        (token_hash, utc_now_iso()),
+    ).fetchone()
+
+
+def _unavailable() -> HTTPException:
+    return identity_error(503, "IDENTITY_UNAVAILABLE", "统一身份暂不可用")
+
+
+def _session_required() -> HTTPException:
+    return identity_error(401, "SESSION_REQUIRED", "请重新登录")
+
+
+def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> dict:
+    mapping = users.ensure_mapping(account_type, account_id, subject)
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if subject_key(account_type, account_id, connection, allow_inactive=True) != subject:
+            raise StateConflict("账号代次已变更")
+        row = users.account_row(connection, account_type, account_id)
+        target = (mapping["userId"], mapping["userGeneration"])
+        anchors = (row["user_id"], row["user_generation"])
+        if anchors == (None, None):
+            connection.execute(
+                f"UPDATE {account_type}_accounts SET user_id=?, user_generation=? WHERE id=?",
+                (*target, account_id),
+            )
+        elif anchors != target:
+            raise StateConflict("用户锚点不一致")
+    return mapping
+
+
+def _context(record: dict, account_type: str, row) -> dict:
+    restricted = []
+    if row["must_change_password"]:
+        restricted.append("change_password_required")
+    if account_type == "student" and not row["phone"]:
+        restricted.append("phone_binding_required")
+    return {
+        "userId": record["userId"],
+        "userGeneration": record["userGeneration"],
+        "displayName": row["name"],
+        "accountStatus": row["status"],
+        "capabilities": ["account.manage"] if account_type == "teacher" and row["role"] == "super_admin" else [],
+        "restrictedActions": restricted,
+    }
+
+
+def exchange_session(credentials: dict[str, str | None], choice: str | None) -> tuple[str, int]:
+    if not (settings.unified_identity_read and settings.unified_identity_write):
+        raise _unavailable()
+    with closing(get_connection()) as connection:
+        candidates = {}
+        for account_type, raw_token in credentials.items():
+            if raw_token:
+                token_hash = _digest(raw_token)
+                row = _credential(connection, account_type, token_hash)
+                if row:
+                    candidates[account_type] = (row, token_hash)
+        if not candidates or (choice and choice not in candidates):
+            raise _session_required()
+        if choice is None and len(candidates) > 1:
+            raise identity_error(
+                409, "ACCOUNT_SELECTION_REQUIRED", "请选择当前账号",
+                candidates=[{"choice": kind, "displayName": row["name"]} for kind, (row, _) in candidates.items()],
+            )
+        account_type = choice or next(iter(candidates))
+        row, token_hash = candidates[account_type]
+        try:
+            subject = subject_key(account_type, row["id"], connection)
+        except ValueError as exc:
+            raise _session_required() from exc
+    token = secrets.token_urlsafe(32)
+    expires = min(datetime.fromisoformat(row["session_expires_at"]), utc_now() + timedelta(days=SESSION_DAYS))
+    try:
+        mapping = ensure_account_mapping(account_type, row["id"], subject)
+        users.save_session(_digest(token), {
+            **mapping, "accountType": account_type, "accountId": row["id"],
+            "credentialSessionRef": token_hash, "expiresAt": expires.isoformat(),
+        })
+    except (StateConflict, StateUnavailable, ValueError) as exc:
+        raise _unavailable() from exc
+    return token, max(0, int((expires - utc_now()).total_seconds()))
+
+
+def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:
+    if not settings.unified_identity_read:
+        raise _unavailable()
+    if not token:
+        raise _session_required()
+    try:
+        record = users.read_session(_digest(token))
+        if not record or record["expiresAt"] <= utc_now_iso():
+            raise _session_required()
+        with closing(get_connection()) as connection:
+            account_type = record["accountType"]
+            row = _credential(connection, account_type, record["credentialSessionRef"])
+            if (
+                row is None or row["id"] != record["accountId"]
+                or row["user_id"] != record["userId"] or row["user_generation"] != record["userGeneration"]
+                or subject_key(account_type, row["id"], connection) != record["subjectKey"]
+            ):
+                raise _session_required()
+        users.resolve_mapping(record["userId"], record["userGeneration"], record["subjectKey"])
+        return record, _context(record, account_type, row)
+    except StateUnavailable as exc:
+        raise _unavailable() from exc
+    except (StateConflict, ValueError) as exc:
+        raise _session_required() from exc
+
+
+def get_authenticated_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
+    return _read_authenticated_session(moyin_user_session)[1]
+
+
+def get_current_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
+    user = get_authenticated_user(moyin_user_session)
+    if user["restrictedActions"]:
+        raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
+    return user
+
+
+def revoke_session(token: str, *, revoke_credential: bool) -> None:
+    token_hash = _digest(token)
+    try:
+        record = users.read_session(token_hash)
+        if record and revoke_credential:
+            account_type = record["accountType"]
+            if account_type not in users.ACCOUNT_TYPES:
+                raise StateConflict("账号来源无效")
+            with closing(get_connection()) as connection, connection:
+                connection.execute(
+                    f"DELETE FROM {account_type}_sessions WHERE token_hash=? AND {account_type}_account_id=?",
+                    (record["credentialSessionRef"], record["accountId"]),
+                )
+        users.remove_session(token_hash)
+    except (StateConflict, StateUnavailable) as exc:
+        raise _unavailable() from exc

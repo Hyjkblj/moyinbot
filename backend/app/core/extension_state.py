@@ -34,6 +34,7 @@ from typing import Any
 
 MAX_BYTES = 64 * 1024 * 1024
 MODULES = frozenset({
+    "app.repositories.users",
     "app.core.extension_state", "app.core.extension_migration",
     "app.services.bot_integration", "app.services.bot_class_codes",
     "app.repositories.bot_outbox", "app.repositories.student_companion",

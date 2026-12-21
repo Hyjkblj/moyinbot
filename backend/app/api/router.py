@@ -22,6 +22,7 @@ from app.api.routes import (
     submissions,
     teacher_invitations,
     templates,
+    unified_identity,
     user_admin,
     workflow_admin,
     workflow_blueprints,
@@ -30,6 +31,7 @@ from app.api.routes import (
 )
 
 api_router = APIRouter()
+api_router.include_router(unified_identity.router, tags=["unified-identity"])
 api_router.include_router(flow_imports.router, prefix="/flow-imports", tags=["flow-imports"])
 api_router.include_router(export_jobs.router, prefix="/workflow-admin", tags=["export-jobs"])
 api_router.include_router(user_admin.router, prefix="/admin", tags=["user-admin"])

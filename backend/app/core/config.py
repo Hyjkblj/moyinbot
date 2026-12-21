@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     audit_node_executable: str = "node"
     memory_consistency_v3_enabled: bool = False
     memory_history_backfill_enabled: bool = False
+    unified_identity_read: bool = False
+    unified_identity_write: bool = False
     audit_node_modules_path: str = str(
         Path(__file__).resolve().parents[2] / "runtime" / "javascript" / "node_modules"
     )
