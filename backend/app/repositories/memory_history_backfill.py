@@ -108,6 +108,13 @@ def enqueue_backfill_extraction(student_account_id, run_id, limit=10, worker_id=
                     actor="system", occurred_at=item["completedAt"],
                     source={"entityType": "flow_instance"}, payload={"status": "completed"},
                 )
+            # Historical ledgers may predate the completion bridge. Recreate
+            # the authoritative completion marker so normal extraction
+            # validation accepts the session and the job is replayable.
+            sessions._record_flow_completion(
+                _path, sessions._meta(session_id, subject, flow), flow,
+                {"status": "completed", "completed_at": item["completedAt"]},
+            )
             source_version = digest(["backfill", item["flowInstanceId"], item["completedAt"]])
             source_scope = jobs._queue_scope(subject, [session_id], {session_id: 1})
             fingerprint = jobs._job_fingerprint(

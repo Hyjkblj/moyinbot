@@ -47,7 +47,9 @@ class Settings(BaseSettings):
     audit_script_max_bytes: int = 1_048_576
     audit_node_executable: str = "node"
     memory_consistency_v3_enabled: bool = False
-    memory_history_backfill_enabled: bool = False
+    # Completed historical flows must enter the same durable extraction queue
+    # as new completions. The worker remains bounded and idempotent.
+    memory_history_backfill_enabled: bool = True
     unified_identity_read: bool = False
     unified_identity_write: bool = False
     unified_task_private: bool = False
