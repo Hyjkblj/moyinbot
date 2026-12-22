@@ -1,5 +1,6 @@
 """Keep historical teacher foreign keys and allow unified workflow publishers."""
 
+import re
 from contextlib import closing
 
 from app.core.database import get_connection
@@ -71,16 +72,14 @@ def migrate_assignment_compatibility() -> None:
                 AND receiver_user_id IS NULL AND receiver_user_generation IS NULL) OR
                 (student_account_id IS NULL AND assignment_id IS NOT NULL
                 AND receiver_user_id IS NOT NULL AND receiver_user_generation IS NOT NULL)"""
-            new_rule = f"({old_rule}) OR (student_account_id IS NOT NULL AND assignment_id IS NOT NULL AND receiver_user_id IS NOT NULL AND receiver_user_generation IS NOT NULL)"
-            if old_rule.replace("\n", " ") not in table_sql.replace("\n", " "):
+            compatible_rule = """(student_account_id IS NOT NULL AND assignment_id IS NOT NULL
+                AND receiver_user_id IS NOT NULL AND receiver_user_generation IS NOT NULL)"""
+            pattern = r"\s+".join(re.escape(part) for part in old_rule.split())
+            table_sql, replaced = re.subn(
+                pattern, lambda match: f"{match.group()} OR {compatible_rule}", table_sql,
+            )
+            if replaced != 1:
                 raise RuntimeError("统一接收人迁移无法识别流程实例约束")
-            old_compact = " ".join(old_rule.split())
-            new_compact = " ".join(new_rule.split())
-            table_sql = " ".join(table_sql.split()).replace(old_compact, new_compact)
-            if table_sql == " ".join(db.execute(
-                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='flow_instances'"
-            ).fetchone()["sql"].split()):
-                raise RuntimeError("统一接收人迁移未能更新流程实例约束")
             triggers = [row["sql"] for row in db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='flow_instances' AND sql IS NOT NULL"
             )]
@@ -92,8 +91,6 @@ def migrate_assignment_compatibility() -> None:
                 for row in db.execute("PRAGMA table_info(flow_instances)")
             )
             temp = table_sql.replace('CREATE TABLE "flow_instances"', 'CREATE TABLE "flow_instances_unified"')
-            db.execute("DROP TRIGGER IF EXISTS memory_graph_flow_instance_update")
-            db.execute("DROP TRIGGER IF EXISTS memory_graph_flow_instance_delete")
             db.execute(temp)
             db.execute(f'INSERT INTO flow_instances_unified ({columns}) SELECT {columns} FROM flow_instances')
             db.execute("DROP TABLE flow_instances")

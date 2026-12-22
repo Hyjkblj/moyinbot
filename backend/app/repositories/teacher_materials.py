@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.repositories.flow_runtime_state import version_config
 from app.domain.workflow import confirmation_requires_scans
@@ -116,7 +117,7 @@ def list_teacher_material_library(
             file_rows = connection.execute(
                 f"""
                 SELECT v.id AS version_id, n.node_key,
-                       r.id AS roster_entry_id, r.student_no, r.name,
+                       r.id AS roster_entry_id, a.student_no, r.name,
                        u.id AS file_id, u.original_name, u.content_type,
                        u.size_bytes, u.created_at, u.display_order,
                        s.submitted_at, s.status AS submission_status
@@ -129,8 +130,7 @@ def list_teacher_material_library(
                 JOIN student_accounts a ON a.id = i.student_account_id
                 JOIN flow_roster_entries r
                   ON r.flow_id = f.id
-                 AND r.student_no = a.student_no
-                 AND r.name = a.name
+                 AND {student_roster_match_sql()}
                  AND r.status = 'active'
                 WHERE v.id IN ({placeholders})
                   AND v.status = 'published'
@@ -139,7 +139,7 @@ def list_teacher_material_library(
                   AND a.account_kind = 'normal'
                   AND s.attempt_no = n.attempt_no
                   AND s.status IN (?, ?, ?, ?)
-                ORDER BY v.id, n.node_key, r.student_no,
+                ORDER BY v.id, n.node_key, a.student_no,
                          u.display_order, u.created_at, u.id
                 """,
                 (*version_ids, str(teacher_id), *CURRENT_MATERIAL_STATUSES),
@@ -226,7 +226,7 @@ def get_teacher_material_library_file(
 ) -> TeacherMaterialLibraryDownload:
     with get_connection() as connection:
         row = connection.execute(
-            """
+            f"""
             SELECT u.id AS file_id, u.original_name, u.storage_key,
                    n.node_key, v.config_snapshot
             FROM student_uploaded_files u
@@ -238,8 +238,7 @@ def get_teacher_material_library_file(
             JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_roster_entries r
               ON r.flow_id = f.id
-             AND r.student_no = a.student_no
-             AND r.name = a.name
+             AND {student_roster_match_sql()}
              AND r.status = 'active'
             WHERE u.id = ?
               AND f.owner_id = ?

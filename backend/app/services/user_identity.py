@@ -60,7 +60,7 @@ def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> 
         if account_type == "student":
             from app.repositories.flow_roster import bind_legacy_student_roster
 
-            bind_legacy_student_roster(connection, row)
+            bind_legacy_student_roster(connection, users.account_row(connection, account_type, account_id))
     return mapping
 
 

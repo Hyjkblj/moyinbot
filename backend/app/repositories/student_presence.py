@@ -1,3 +1,4 @@
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 
 
@@ -11,9 +12,9 @@ def get_presence_roster(version_id: str, teacher_id: int) -> list[dict]:
         if version is None:
             raise KeyError(version_id)
         rows = connection.execute(
-            """SELECT r.id AS roster_id, a.id AS student_id
+            f"""SELECT r.id AS roster_id, a.id AS student_id
                FROM flow_roster_entries r LEFT JOIN student_accounts a
-               ON a.student_no = r.student_no AND a.name = r.name
+               ON {student_roster_match_sql()}
                   AND a.account_kind = 'normal' AND a.status = 'active'
                WHERE r.flow_id = ? AND r.status = 'active'""",
             (version['flow_id'],),

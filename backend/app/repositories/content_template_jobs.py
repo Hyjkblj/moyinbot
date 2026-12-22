@@ -5,6 +5,7 @@ import uuid
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.core.extension_state import command, current_state
 from app.domain.content_templates import template_sources
@@ -85,9 +86,9 @@ def discover_jobs(limit=50):
     with closing(get_connection()) as connection:
         # Stable SQL keyset covers large rosters over multiple worker passes.
         rows = connection.execute(
-            """SELECT DISTINCT a.id AS account_id,v.id AS version_id,
+            f"""SELECT DISTINCT a.id AS account_id,v.id AS version_id,
                       printf('%020d',a.id)||':'||v.id AS cursor_key
-               FROM student_accounts a JOIN flow_roster_entries r ON r.student_no=a.student_no AND r.name=a.name AND r.status='active'
+               FROM student_accounts a JOIN flow_roster_entries r ON {student_roster_match_sql()} AND r.status='active'
                JOIN flows f ON f.id=r.flow_id AND f.status='published' AND f.kind='normal'
                JOIN flow_versions v ON v.flow_id=f.id AND v.status IN ('published','disabled')
                LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.student_account_id=a.id

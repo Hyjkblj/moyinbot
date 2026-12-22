@@ -5,6 +5,7 @@ import secrets
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, command, current_state, subject_key
 from app.domain.excel_memory import POLICY, automatic_excel
@@ -146,10 +147,10 @@ def discover_jobs(limit=32):
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
         rows = connection.execute(
-            """SELECT DISTINCT a.id AS account_id,v.id AS version_id,v.flow_id,f.owner_id
+            f"""SELECT DISTINCT a.id AS account_id,v.id AS version_id,v.flow_id,f.owner_id
                FROM flow_versions v JOIN flows f ON f.id=v.flow_id
                JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
-               JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+               JOIN student_accounts a ON {student_roster_match_sql()}
                WHERE v.status='published' AND f.status='published' AND f.kind='normal'
                  AND a.account_kind='normal' AND a.status='active'
                  AND v.config_snapshot LIKE ?
@@ -299,7 +300,8 @@ def _view(target, job):
     receipt = tx.get(_receipt_key(target, artifact, "copy")) if artifact else None
     return {"status": job["status"], "originalDownloaded": original is not None, "copy": (
         {**{key: artifact[key] for key in ("fileId", "fileName", "sizeBytes")},
-         "downloaded": receipt is not None, "confirmed": bool(receipt and receipt.get("confirmedAt"))}
+         "downloaded": receipt is not None, "confirmed": bool(receipt and receipt.get("confirmedAt")),
+         "memoryHeaders": artifact.get("memoryHeaders", [])}
         if artifact else None
     )}
 

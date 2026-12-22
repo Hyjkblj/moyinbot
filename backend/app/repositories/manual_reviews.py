@@ -1,6 +1,7 @@
 """Teacher-owned manual review queues and approvals."""
 import logging
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.workflow_runtime import node_by_key
 from app.repositories.file_reviews import has_manual_review, review_stage
@@ -49,11 +50,12 @@ def list_manual_reviews(version_id, node_key, teacher_id):
             ).fetchall()
         else:
             students = connection.execute(
-                """SELECT r.id AS roster_id, r.name, r.student_no, i.id AS instance_id
+                f"""SELECT r.id AS roster_id, r.name, COALESCE(r.student_no, a.student_no, '') AS student_no,
+                          i.id AS instance_id
                    FROM flow_roster_entries r
-                   LEFT JOIN student_accounts a ON a.student_no = r.student_no AND a.name = r.name AND a.account_kind = 'normal'
+                   LEFT JOIN student_accounts a ON {student_roster_match_sql()} AND a.account_kind = 'normal'
                    LEFT JOIN flow_instances i ON i.student_account_id = a.id AND i.flow_version_id = ?
-                   WHERE r.flow_id = ? AND r.status = 'active' ORDER BY r.student_no""",
+                   WHERE r.flow_id = ? AND r.status = 'active' ORDER BY student_no""",
                 (version_id, version['flow_id']),
             ).fetchall()
         result = []

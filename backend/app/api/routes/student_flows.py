@@ -109,6 +109,8 @@ def workspace_flows(
         user = get_current_user_session(moyin_user_session)
         if oa_session and hashlib.sha256(oa_session.encode()).hexdigest() != user["credentialSessionRef"]:
             raise HTTPException(401, "请重新登录")
+        if user["accountType"] == "student":
+            return list_student_flows(user["accountId"])
         return bound_flow_runtime.assignments(user)
     student = get_current_student(oa_session)
     return list_student_flows(legacy_student_account_id(student))

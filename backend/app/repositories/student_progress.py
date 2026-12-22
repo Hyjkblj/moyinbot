@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.workflow_runtime import parse_datetime
@@ -15,9 +16,9 @@ from app.repositories.flow_runtime_state import version_config
 MODEL_VERSION = "rules-v2"
 # Match the student's flow list: active roster, normal account and the latest
 # published version. A LEFT JOIN retains students who have never entered.
-_VISIBLE = """
+_VISIBLE = f"""
     FROM student_accounts a
-    JOIN flow_roster_entries r ON r.student_no = a.student_no AND r.name = a.name
+    JOIN flow_roster_entries r ON {student_roster_match_sql()}
                               AND r.status = 'active'
     JOIN flows f ON f.id = r.flow_id AND f.status = 'published' AND f.kind = 'normal'
     JOIN flow_versions v ON v.flow_id = f.id AND v.status = 'published'

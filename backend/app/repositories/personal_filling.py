@@ -12,6 +12,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.core.extension_state import command, current_state, subject_identity, subject_key
 from app.domain.flow_deadlines import resolve_deadlines
@@ -191,7 +192,7 @@ def notification_rules(connection, flow_id: str, version_id: str) -> dict:
 def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
     """Small identity query shared by the JSON context and read-only snapshot."""
     row = connection.execute(
-        """SELECT f.id AS flow_id, f.owner_id, v.id AS version_id,
+        f"""SELECT f.id AS flow_id, f.owner_id, v.id AS version_id,
                   i.id AS instance_id, i.status AS instance_status,
                   n.id AS node_instance_id, n.node_key, n.status AS node_status,
                   n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone
@@ -205,7 +206,7 @@ def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
              AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
                                WHERE vv.flow_id=f.id AND vv.status='published')
              AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=f.id
-                        AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+                        AND {student_roster_match_sql()} AND r.status='active')
              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
         (account_id, node_instance_id),
     ).fetchone()
@@ -302,10 +303,10 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
         raise FillingTargetUnavailable("通知账号代次已变化")
     payload = context["payload"]
     row = connection.execute(
-        """SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
+        f"""SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
                   i.status AS instance_status, a.must_change_password, a.phone
            FROM student_accounts a
-           JOIN flow_roster_entries r ON r.student_no=a.student_no AND r.name=a.name AND r.status='active'
+           JOIN flow_roster_entries r ON {student_roster_match_sql()} AND r.status='active'
            JOIN flows f ON f.id=r.flow_id AND f.status='published' AND f.kind='normal'
            JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
            LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.student_account_id=a.id
@@ -399,9 +400,9 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
 def source_record(connection, account_id: int, source: dict) -> tuple[dict | None, dict]:
     """One current attempt per explicitly mapped source; never count attempts."""
     row = connection.execute(
-        """SELECT v.flow_id, f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+        f"""SELECT v.flow_id, f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
            JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
-           JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+           JOIN student_accounts a ON {student_roster_match_sql()}
            WHERE v.id=? AND a.id=? AND a.status='active' AND a.account_kind='normal'
              AND v.status='published' AND f.status='published' AND f.kind='normal'""",
         (source["flowVersionId"], account_id),

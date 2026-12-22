@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from typing import Any
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.repositories.flow_assets import get_node_template
 from app.repositories.flow_runtime_state import version_config
@@ -151,7 +152,8 @@ def get_node_submission_export(
 
         rows = connection.execute(
             f"""
-            SELECT r.id AS roster_entry_id, r.student_no, r.name, i.id AS flow_instance_id,
+            SELECT r.id AS roster_entry_id, COALESCE(r.student_no, a.student_no, '') AS student_no,
+                   r.name, i.id AS flow_instance_id,
                    s.id AS submission_id, s.status AS submission_status,
                    s.submitted_at, s.payload_snapshot,
                    n.attempt_no,
@@ -160,7 +162,7 @@ def get_node_submission_export(
                    e.downloaded_at AS template_downloaded_at
             FROM flow_roster_entries r
             LEFT JOIN student_accounts a
-              ON a.student_no = r.student_no AND a.name = r.name
+              ON {student_roster_match_sql()}
              AND a.account_kind = 'normal'
             LEFT JOIN flow_instances i
               ON i.flow_version_id = ? AND i.student_account_id = a.id
@@ -175,7 +177,7 @@ def get_node_submission_export(
              AND e.template_asset_id = ?
              AND e.student_account_id = a.id
             WHERE r.flow_id = ? AND r.status = 'active'{roster_filter}
-            ORDER BY r.student_no
+            ORDER BY student_no
             """,
             (
                 version_id,

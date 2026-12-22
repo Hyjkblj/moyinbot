@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.workflow_runtime import pending_node_status
@@ -17,11 +18,11 @@ from app.services.bot_integration import BotBindingError
 def _visible_flows(connection: Any, account_id: int):
     """Use the OA roster and latest publication, including unentered flows."""
     return connection.execute(
-        """SELECT f.id AS flow_id, f.name AS flow_name, v.id AS flow_version_id,
+        f"""SELECT f.id AS flow_id, f.name AS flow_name, v.id AS flow_version_id,
                   v.published_at, i.id AS instance_id, i.status AS instance_status,
                   i.last_active_at
            FROM student_accounts a
-           JOIN flow_roster_entries r ON r.student_no = a.student_no AND r.name = a.name
+           JOIN flow_roster_entries r ON {student_roster_match_sql()}
                                      AND r.status = 'active'
            JOIN flows f ON f.id = r.flow_id AND f.status = 'published' AND f.kind = 'normal'
            JOIN flow_versions v ON v.flow_id = f.id AND v.status = 'published'

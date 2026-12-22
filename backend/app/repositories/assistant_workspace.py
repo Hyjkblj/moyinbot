@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.repositories.assistant_context import AssistantAccessError, _owned_flow, readonly
 from app.repositories.student_progress import _VISIBLE
 
@@ -23,7 +24,7 @@ def _relation(audience: str, account_id: int):
             v.id AS versionId,COALESCE(i.status,'not_entered') AS status,v.published_at AS publishedAt
             """ + _VISIBLE + """ AND a.id=? AND (i.id IS NULL OR i.status IN ('in_progress','completed')))
             """, (account_id,))
-    return ("""WITH versions AS (
+    return (f"""WITH versions AS (
         SELECT f.id AS flowId,f.name AS flowName,v.id AS versionId,v.published_at AS publishedAt
         FROM flows f JOIN flow_versions v ON v.flow_id=f.id
         JOIN teacher_accounts t ON t.id=f.owner_id AND t.status='active'
@@ -33,7 +34,7 @@ def _relation(audience: str, account_id: int):
         ), roster AS (
         SELECT v.versionId,COUNT(DISTINCT a.id) AS participantCount FROM versions v
         JOIN flow_roster_entries r ON r.flow_id=v.flowId AND r.status='active'
-        JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+        JOIN student_accounts a ON {student_roster_match_sql()}
             AND a.status='active' AND a.account_kind='normal' GROUP BY v.versionId
         ), instances AS (
         SELECT v.versionId,
@@ -43,7 +44,7 @@ def _relation(audience: str, account_id: int):
         JOIN student_accounts a ON a.id=i.student_account_id AND a.status='active' AND a.account_kind='normal'
         WHERE i.status IN ('in_progress','completed')
         AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=v.flowId AND r.status='active'
-                   AND r.student_no=a.student_no AND r.name=a.name)
+                   AND {student_roster_match_sql()})
         AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
         GROUP BY v.versionId
         ), scoped AS (

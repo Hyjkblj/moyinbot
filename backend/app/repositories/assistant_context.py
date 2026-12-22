@@ -9,6 +9,7 @@ from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.file_review_steps import step_kind
 from app.domain.form_fields import normalize_form_fields
@@ -147,15 +148,15 @@ def teacher_summary(version_id: str, teacher_id: int, node_key: str | None = Non
         if len(nodes) > 200:
             result["unavailableReason"] = "当前流程超过摘要规模上限，请进入原进度页面查看"
             return result
-        roster = db.execute("""SELECT DISTINCT a.id FROM flow_roster_entries r
-            JOIN student_accounts a ON a.student_no=r.student_no AND a.name=r.name
+        roster = db.execute(f"""SELECT DISTINCT a.id FROM flow_roster_entries r
+            JOIN student_accounts a ON {student_roster_match_sql()}
             WHERE r.flow_id=? AND r.status='active' AND a.status='active'
             AND a.account_kind='normal' LIMIT 5001""", (version["flow_id"],)).fetchall()
-        instances = db.execute("""SELECT i.* FROM flow_instances i
+        instances = db.execute(f"""SELECT i.* FROM flow_instances i
             JOIN student_accounts a ON a.id=i.student_account_id
             WHERE i.flow_version_id=? AND a.status='active' AND a.account_kind='normal'
             AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=?
-                       AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+                       AND {student_roster_match_sql()} AND r.status='active')
             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
             LIMIT 5001""", (version_id, version["flow_id"])).fetchall()
         if len(roster) > 5000 or len(instances) > 5000:
@@ -180,7 +181,7 @@ def teacher_summary(version_id: str, teacher_id: int, node_key: str | None = Non
             WHERE i.flow_version_id=? AND i.status='in_progress'
             AND a.status='active' AND a.account_kind='normal'
             AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=?
-                AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+                AND {student_roster_match_sql()} AND r.status='active')
             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
             LIMIT 50001""", (*branch_keys, version_id, version["flow_id"])).fetchall()
         if len(rows) > 50000:
@@ -250,7 +251,7 @@ def teacher_flow_list(teacher_id: int, offset: int = 0, limit: int = 20) -> dict
         version_marks = ",".join("?" for _ in version_ids)
         roster = db.execute(f"""SELECT r.flow_id,COUNT(DISTINCT a.id) AS participant_count
             FROM flow_roster_entries r JOIN student_accounts a
-                ON a.student_no=r.student_no AND a.name=r.name
+                ON {student_roster_match_sql()}
             WHERE r.flow_id IN ({flow_marks}) AND r.status='active'
                 AND a.status='active' AND a.account_kind='normal' GROUP BY r.flow_id""",
             flow_ids).fetchall()
@@ -262,7 +263,7 @@ def teacher_flow_list(teacher_id: int, offset: int = 0, limit: int = 20) -> dict
             WHERE i.flow_version_id IN ({version_marks}) AND i.status IN ('in_progress','completed')
                 AND a.status='active' AND a.account_kind='normal'
                 AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=v.flow_id
-                    AND r.student_no=a.student_no AND r.name=a.name AND r.status='active')
+                    AND {student_roster_match_sql()} AND r.status='active')
                 AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
             GROUP BY i.flow_version_id""", version_ids).fetchall()
         if time.monotonic() > deadline:

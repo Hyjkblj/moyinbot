@@ -13,6 +13,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.repositories.bot_outbox import enqueue_event
 from app.repositories.flow_runtime_state import effective_deadline
@@ -85,11 +86,11 @@ def enqueue_published_events(
     never invents an account identity from a roster name.
     """
     rows = connection.execute(
-        """
+        f"""
         SELECT DISTINCT a.id AS account_id
         FROM flow_roster_entries r
         JOIN student_accounts a
-          ON a.student_no = r.student_no AND a.name = r.name
+          ON {student_roster_match_sql()}
          AND a.account_kind = 'normal' AND a.status = 'active'
         WHERE r.flow_id = ? AND r.status = 'active'
         """,

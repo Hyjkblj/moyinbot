@@ -18,6 +18,18 @@ class RosterAccessError(PermissionError):
     pass
 
 
+def student_roster_match_sql(roster: str = "r", account: str = "a") -> str:
+    """Match a roster row to its original student or stable unified identity.
+
+    Aliases are fixed SQL identifiers supplied by repository code.
+    """
+    return f"""(({roster}.binding_state='legacy'
+        AND {roster}.student_no={account}.student_no AND {roster}.name={account}.name)
+        OR ({roster}.binding_state='bound'
+        AND {roster}.receiver_user_id={account}.user_id
+        AND {roster}.receiver_user_generation={account}.user_generation))"""
+
+
 def assert_student_roster_access(
     connection: sqlite3.Connection, flow_id: str, student_id: int
 ) -> None:
@@ -38,13 +50,10 @@ def assert_student_roster_access(
     if preview is not None:
         return
     row = connection.execute(
-        """
+        f"""
         SELECT 1
         FROM student_accounts a
-        JOIN flow_roster_entries r
-          ON (r.binding_state='legacy' AND r.student_no=a.student_no AND r.name=a.name)
-          OR (r.binding_state='bound' AND r.receiver_user_id=a.user_id
-              AND r.receiver_user_generation=a.user_generation)
+        JOIN flow_roster_entries r ON {student_roster_match_sql()}
         JOIN flows f ON f.id=r.flow_id AND f.authoring_mode='legacy'
         WHERE a.id = ? AND r.flow_id = ? AND r.status = 'active'
         LIMIT 1
@@ -57,7 +66,8 @@ def assert_student_roster_access(
 
 def bind_legacy_student_roster(connection: sqlite3.Connection, account) -> None:
     """Move verified rows into the stable receiver key and retain roster entry IDs."""
-    if account["account_kind"] != "normal" or not account["user_id"] or not account["user_generation"]:
+    if (account["account_kind"] != "normal" or account["status"] != "active"
+            or not account["user_id"] or not account["user_generation"]):
         return
     assignments = connection.execute(
         """SELECT r.id,r.receiver_user_id,r.receiver_user_generation
@@ -66,8 +76,6 @@ def bind_legacy_student_roster(connection: sqlite3.Connection, account) -> None:
              AND r.student_no=? AND r.name=?""",
         (account["student_no"], account["name"]),
     ).fetchall()
-    if not assignments:
-        return
     now = utc_now_iso()
     for row in assignments:
         if row["receiver_user_id"] and (
@@ -85,13 +93,13 @@ def bind_legacy_student_roster(connection: sqlite3.Connection, account) -> None:
         """UPDATE flow_instances
            SET assignment_id=(
                  SELECT r.id FROM flow_roster_entries r JOIN flow_versions v ON v.flow_id=r.flow_id
-                  WHERE v.id=flow_instances.flow_version_id AND r.status='active'
+                  WHERE v.id=flow_instances.flow_version_id
                     AND r.binding_state='bound' AND r.receiver_user_id=?
                     AND r.receiver_user_generation=? LIMIT 1),
                receiver_user_id=?, receiver_user_generation=?
-           WHERE student_account_id=? AND EXISTS (
+           WHERE student_account_id=? AND assignment_id IS NULL AND EXISTS (
                  SELECT 1 FROM flow_roster_entries r JOIN flow_versions v ON v.flow_id=r.flow_id
-                  WHERE v.id=flow_instances.flow_version_id AND r.status='active'
+                  WHERE v.id=flow_instances.flow_version_id
                     AND r.binding_state='bound' AND r.receiver_user_id=?
                     AND r.receiver_user_generation=?)""",
         (account["user_id"], account["user_generation"], account["user_id"], account["user_generation"],
@@ -113,10 +121,13 @@ def _ensure_owned_flow(
 
 def _roster_payload(connection: sqlite3.Connection, flow_id: str) -> dict[str, object]:
     rows = connection.execute(
-        """
-        SELECT r.id, r.student_no, r.name, r.status, r.created_at, r.updated_at,
+        f"""
+        SELECT r.id, COALESCE(r.student_no, a.student_no) AS student_no,
+               r.name, r.status, r.created_at, r.updated_at,
                r.binding_state, t.employee_no
         FROM flow_roster_entries r
+        LEFT JOIN student_accounts a ON r.binding_state='bound'
+             AND a.account_kind='normal' AND {student_roster_match_sql()}
         LEFT JOIN teacher_accounts t ON t.user_id = r.receiver_user_id
              AND t.user_generation = r.receiver_user_generation
         WHERE r.flow_id = ?
@@ -348,15 +359,23 @@ def import_roster_transaction(
         entries = [dict(row) for row in rows]
     normalized = _normalize_entries(entries)
     for entry in normalized:
+        account = connection.execute(
+            """SELECT * FROM student_accounts WHERE student_no=? AND name=? AND account_kind='normal'
+               AND status='active' AND user_id IS NOT NULL AND user_generation IS NOT NULL""",
+            (entry["studentNo"], entry["name"]),
+        ).fetchone()
         existing = connection.execute(
             """
             SELECT * FROM flow_roster_entries
-            WHERE flow_id = ? AND student_no = ?
+            WHERE flow_id = ? AND (student_no = ? OR
+                (binding_state='bound' AND receiver_user_id=? AND receiver_user_generation=?))
+            ORDER BY binding_state='bound' DESC
             """,
-            (flow_id, entry["studentNo"]),
+            (flow_id, entry["studentNo"], account["user_id"] if account else None,
+             account["user_generation"] if account else None),
         ).fetchone()
         if existing is None:
-            connection.execute(
+            roster_id = connection.execute(
                 """
                 INSERT INTO flow_roster_entries
                     (flow_id, student_no, name, status, created_at, updated_at, updated_by)
@@ -370,9 +389,11 @@ def import_roster_transaction(
                     now,
                     str(teacher_id),
                 ),
-            )
+            ).lastrowid
             summary["added"] += 1
-            after = connection.execute("SELECT * FROM flow_roster_entries WHERE flow_id=? AND student_no=?", (flow_id, entry["studentNo"])).fetchone()
+            if account is not None:
+                bind_legacy_student_roster(connection, account)
+            after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (roster_id,)).fetchone()
             changes.append({"before": None, "after": dict(after)})
             continue
         if existing["status"] == "revoked":
@@ -382,11 +403,14 @@ def import_roster_transaction(
         connection.execute(
             """
             UPDATE flow_roster_entries
-            SET name = ?, status = 'active', updated_at = ?, updated_by = ?
+            SET name = ?, status = 'active', updated_at = ?, updated_by = ?,
+                assignment_revision=assignment_revision + (status='revoked' AND binding_state='bound')
             WHERE id = ?
             """,
             (entry["name"], now, str(teacher_id), existing["id"]),
         )
+        if account is not None and existing["binding_state"] == "legacy":
+            bind_legacy_student_roster(connection, account)
         after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (existing["id"],)).fetchone()
         changes.append({"before": dict(existing), "after": dict(after)})
     connection.execute(

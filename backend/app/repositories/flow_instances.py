@@ -48,7 +48,7 @@ from app.repositories.flow_files import (
     get_pending_scans_for_submit,
     get_uploaded_file_for_node,
 )
-from app.repositories.flow_roster import assert_student_roster_access
+from app.repositories.flow_roster import assert_student_roster_access, student_roster_match_sql
 from app.repositories.flow_templates import get_version_template_original_name
 from app.repositories.flow_runtime_state import (
     initialize_node_instances,
@@ -196,10 +196,16 @@ def _get_or_create_version_instance(
     connection.execute(
         """
         INSERT INTO flow_instances
-            (id, flow_version_id, student_account_id, started_at, last_active_at)
-        VALUES (?, ?, ?, ?, ?)
+            (id, flow_version_id, student_account_id, started_at, last_active_at,
+             assignment_id, receiver_user_id, receiver_user_generation)
+        SELECT ?, ?, a.id, ?, ?, r.id, r.receiver_user_id, r.receiver_user_generation
+        FROM student_accounts a
+        LEFT JOIN flow_roster_entries r ON r.flow_id=? AND r.status='active'
+             AND r.binding_state='bound' AND a.account_kind='normal'
+             AND r.receiver_user_id=a.user_id AND r.receiver_user_generation=a.user_generation
+        WHERE a.id=?
         """,
-        (instance_id, version_id, student_id, now, now),
+        (instance_id, version_id, now, now, flow_id, student_id),
     )
     initialize_node_instances(connection, instance_id, version_id, config, now)
     return instance_id
@@ -547,7 +553,7 @@ def get_instance(instance_id: str, student_id: int | None = None, *, receiver: d
 def list_student_instances(student_id: int) -> list[dict[str, object]]:
     with get_connection() as connection:
         rows = connection.execute(
-            """
+            f"""
             SELECT i.id, i.status, i.last_active_at, f.name
             FROM flow_instances i
             JOIN student_accounts a ON a.id = i.student_account_id
@@ -555,8 +561,7 @@ def list_student_instances(student_id: int) -> list[dict[str, object]]:
             JOIN flows f ON f.id = v.flow_id
             JOIN flow_roster_entries r
               ON r.flow_id = f.id
-             AND r.student_no = a.student_no
-             AND r.name = a.name
+             AND {student_roster_match_sql()}
              AND r.status = 'active'
             WHERE i.student_account_id = ?
             ORDER BY i.last_active_at DESC
@@ -577,7 +582,7 @@ def list_student_instances(student_id: int) -> list[dict[str, object]]:
 def list_student_flows(student_id: int) -> list[dict[str, object]]:
     with get_connection() as connection:
         rows = connection.execute(
-            """
+            f"""
             SELECT f.id AS flow_id, f.name,
                    i.id AS instance_id, i.status AS instance_status,
                    EXISTS (
@@ -596,8 +601,7 @@ def list_student_flows(student_id: int) -> list[dict[str, object]]:
                    ) AS first_published_at
             FROM student_accounts a
             JOIN flow_roster_entries r
-              ON r.student_no = a.student_no
-             AND r.name = a.name
+              ON {student_roster_match_sql()}
              AND r.status = 'active'
             JOIN flows f ON f.id = r.flow_id AND f.status = 'published'
             JOIN flow_versions v
@@ -1399,22 +1403,24 @@ def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, ob
         if version is None:
             raise KeyError(version_id)
         rows = connection.execute(
-            """
-            SELECT r.id AS roster_id, COALESCE(r.student_no, t.employee_no, '') AS student_no, r.name, i.id,
+            f"""
+            SELECT r.id AS roster_id, COALESCE(r.student_no, a.student_no, t.employee_no, '') AS student_no,
+                   r.name, i.id,
                    COALESCE(i.status, 'not_entered') AS status, i.last_active_at,
                    SUM(CASE WHEN n.status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
                    SUM(CASE WHEN n.status != 'skipped' THEN 1 ELSE 0 END) AS total_count,
                    SUM(CASE WHEN n.status = 'expired' THEN 1 ELSE 0 END) AS expired_count
             FROM flow_roster_entries r
             LEFT JOIN student_accounts a
-              ON a.student_no = r.student_no AND a.name = r.name AND a.account_kind = 'normal'
+              ON {student_roster_match_sql()} AND a.account_kind = 'normal'
             LEFT JOIN teacher_accounts t
               ON t.user_id = r.receiver_user_id AND t.user_generation = r.receiver_user_generation
              AND t.status = 'active'
             LEFT JOIN flow_instances i
               ON i.flow_version_id = ?
              AND ((r.binding_state = 'legacy' AND i.student_account_id = a.id)
-                  OR (r.binding_state = 'bound' AND t.id IS NOT NULL AND i.assignment_id = r.id
+                  OR (r.binding_state = 'bound' AND (a.id IS NOT NULL OR t.id IS NOT NULL)
+                      AND i.assignment_id = r.id
                       AND i.receiver_user_id = r.receiver_user_id
                       AND i.receiver_user_generation = r.receiver_user_generation))
             LEFT JOIN node_instances n ON n.flow_instance_id = i.id
@@ -1432,7 +1438,7 @@ def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, ob
             if not private_submission(node)
         }
         node_rows = connection.execute(
-            """
+            f"""
             SELECT n.flow_instance_id,
                    n.id AS node_instance_id,
                    n.node_key,
@@ -1446,7 +1452,7 @@ def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, ob
              AND t.status = 'active'
             JOIN flow_roster_entries roster
               ON roster.flow_id = ? AND roster.status = 'active'
-             AND ((roster.binding_state = 'legacy' AND roster.student_no = a.student_no AND roster.name = a.name)
+             AND ({student_roster_match_sql("roster", "a")}
                   OR (roster.binding_state = 'bound' AND t.id IS NOT NULL AND roster.id = i.assignment_id
                       AND roster.receiver_user_id = i.receiver_user_id
                       AND roster.receiver_user_generation = i.receiver_user_generation))
