@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,7 +117,9 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
     teacher_account_id INTEGER NOT NULL REFERENCES teacher_accounts(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE,
     expires_at TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    auth_method TEXT NOT NULL DEFAULT 'legacy_unknown'
+        CHECK (auth_method IN ('legacy_unknown', 'password', 'bot_sso'))
 );
 
 CREATE TABLE IF NOT EXISTS teacher_invitations (
@@ -391,6 +394,25 @@ CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
 CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue
     ON memory_fill_apply_jobs(status, lease_until, created_at);
 
+CREATE TABLE IF NOT EXISTS memory_flow_event_outbox (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK(event_type IN (
+        'memory.prefill_applied', 'memory.prefill_replaced', 'memory.reference_accepted'
+    )),
+    occurred_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'delivered')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    created_at TEXT NOT NULL,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memory_flow_event_outbox_delivery
+    ON memory_flow_event_outbox(status, created_at, id);
+
 CREATE TABLE IF NOT EXISTS node_submissions (
     id TEXT PRIMARY KEY,
     node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
@@ -403,6 +425,237 @@ CREATE TABLE IF NOT EXISTS node_submissions (
     UNIQUE(node_instance_id, attempt_no),
     UNIQUE(node_instance_id, idempotency_key)
 );
+
+CREATE TABLE IF NOT EXISTS student_memory_graph_revisions (
+    student_account_id INTEGER PRIMARY KEY REFERENCES student_accounts(id) ON DELETE CASCADE,
+    graph_revision INTEGER NOT NULL DEFAULT 0 CHECK(graph_revision >= 0),
+    privacy_fence_revision INTEGER NOT NULL DEFAULT 0 CHECK(privacy_fence_revision >= 0)
+);
+CREATE TABLE IF NOT EXISTS student_memory_graph_dirty (
+    student_account_id INTEGER PRIMARY KEY REFERENCES student_accounts(id) ON DELETE CASCADE,
+    graph_revision INTEGER NOT NULL DEFAULT 0 CHECK(graph_revision >= 0),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_student_account_update
+AFTER UPDATE OF status,account_kind,created_at,name,student_no ON student_accounts
+WHEN OLD.status IS NOT NEW.status OR OLD.account_kind IS NOT NEW.account_kind
+  OR OLD.created_at IS NOT NEW.created_at OR OLD.name IS NOT NEW.name
+  OR OLD.student_no IS NOT NEW.student_no
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id) VALUES(NEW.id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_revision_insert_dirty
+AFTER INSERT ON student_memory_graph_revisions
+BEGIN
+    INSERT INTO student_memory_graph_dirty(student_account_id,graph_revision,updated_at)
+    VALUES(NEW.student_account_id,NEW.graph_revision,CURRENT_TIMESTAMP)
+    ON CONFLICT(student_account_id) DO UPDATE SET
+        graph_revision=excluded.graph_revision, updated_at=excluded.updated_at;
+    UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1
+    WHERE student_account_id=NEW.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_revision_update_dirty
+AFTER UPDATE OF graph_revision,privacy_fence_revision ON student_memory_graph_revisions
+WHEN OLD.graph_revision!=NEW.graph_revision OR OLD.privacy_fence_revision!=NEW.privacy_fence_revision
+BEGIN
+    INSERT INTO student_memory_graph_dirty(student_account_id,graph_revision,updated_at)
+    VALUES(NEW.student_account_id,NEW.graph_revision,CURRENT_TIMESTAMP)
+    ON CONFLICT(student_account_id) DO UPDATE SET
+        graph_revision=excluded.graph_revision, updated_at=excluded.updated_at;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_submission_insert
+AFTER INSERT ON node_submissions
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT i.student_account_id FROM node_instances n
+    JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=NEW.node_instance_id;
+    UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1
+    WHERE student_account_id=(SELECT i.student_account_id FROM node_instances n
+        JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=NEW.node_instance_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_submission_update
+AFTER UPDATE ON node_submissions
+WHEN OLD.attempt_no IS NOT NEW.attempt_no OR OLD.status IS NOT NEW.status
+  OR OLD.payload_snapshot IS NOT NEW.payload_snapshot OR OLD.memory_fill_json IS NOT NEW.memory_fill_json
+  OR OLD.submitted_at IS NOT NEW.submitted_at
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT i.student_account_id FROM node_instances n
+    JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=NEW.node_instance_id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            OLD.attempt_no!=NEW.attempt_no OR
+            (OLD.status='approved' AND (NEW.status!='approved' OR NEW.payload_snapshot!=OLD.payload_snapshot
+                OR NEW.memory_fill_json!=OLD.memory_fill_json)) THEN 1 ELSE 0 END
+    WHERE student_account_id=(SELECT i.student_account_id FROM node_instances n
+        JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=NEW.node_instance_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_submission_delete
+AFTER DELETE ON node_submissions
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT i.student_account_id FROM node_instances n
+    JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=OLD.node_instance_id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=(SELECT i.student_account_id FROM node_instances n
+        JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=OLD.node_instance_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_node_eligibility_update
+AFTER UPDATE OF status,attempt_no,attempt_reset_no ON node_instances
+WHEN OLD.status!=NEW.status OR OLD.attempt_no!=NEW.attempt_no OR OLD.attempt_reset_no!=NEW.attempt_reset_no
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT student_account_id FROM flow_instances WHERE id=NEW.flow_instance_id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            OLD.status='approved' AND NEW.status!='approved' OR
+            OLD.attempt_no!=NEW.attempt_no OR OLD.attempt_reset_no!=NEW.attempt_reset_no
+            THEN 1 ELSE 0 END
+    WHERE student_account_id=(SELECT student_account_id FROM flow_instances WHERE id=NEW.flow_instance_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_flow_instance_update
+AFTER UPDATE OF status,completed_at ON flow_instances
+WHEN OLD.status!=NEW.status OR OLD.completed_at IS NOT NEW.completed_at
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id) VALUES(NEW.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            OLD.status IN ('completed','in_progress') AND NEW.status NOT IN ('completed','in_progress')
+            THEN 1 ELSE 0 END
+    WHERE student_account_id=NEW.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_flow_version_update
+AFTER UPDATE OF status,config_hash ON flow_versions
+WHEN OLD.status!=NEW.status OR OLD.config_hash!=NEW.config_hash
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT DISTINCT i.student_account_id FROM flow_instances i WHERE i.flow_version_id=NEW.id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id IN (SELECT DISTINCT i.student_account_id FROM flow_instances i
+        WHERE i.flow_version_id=NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_flow_update
+AFTER UPDATE OF status,kind ON flows
+WHEN OLD.status!=NEW.status OR OLD.kind!=NEW.kind
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT DISTINCT i.student_account_id FROM flow_instances i
+    JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=NEW.id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id IN (SELECT DISTINCT i.student_account_id FROM flow_instances i
+        JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_roster_insert
+AFTER INSERT ON flow_roster_entries
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT DISTINCT i.student_account_id FROM flow_instances i
+    JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=NEW.flow_id;
+    UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1
+    WHERE student_account_id IN (SELECT DISTINCT i.student_account_id FROM flow_instances i
+        JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=NEW.flow_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_roster_update
+AFTER UPDATE OF status,student_no,name,flow_id ON flow_roster_entries
+WHEN OLD.status!=NEW.status OR OLD.student_no!=NEW.student_no
+  OR OLD.name!=NEW.name OR OLD.flow_id!=NEW.flow_id
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT DISTINCT i.student_account_id FROM flow_instances i
+    JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id IN (OLD.flow_id,NEW.flow_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id IN (SELECT DISTINCT i.student_account_id FROM flow_instances i
+        JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id IN (OLD.flow_id,NEW.flow_id));
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_roster_delete
+AFTER DELETE ON flow_roster_entries
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT DISTINCT i.student_account_id FROM flow_instances i
+    JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=OLD.flow_id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id IN (SELECT DISTINCT i.student_account_id FROM flow_instances i
+        JOIN flow_versions v ON v.id=i.flow_version_id WHERE v.flow_id=OLD.flow_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_insert
+AFTER INSERT ON memory_flow_event_outbox
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    VALUES(NEW.student_account_id);
+    UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            NEW.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+    WHERE student_account_id=NEW.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_flow_instance_delete
+BEFORE DELETE ON flow_instances
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id) VALUES(OLD.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=OLD.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_node_delete
+BEFORE DELETE ON node_instances
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    SELECT student_account_id FROM flow_instances WHERE id=OLD.flow_instance_id;
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=(SELECT student_account_id FROM flow_instances WHERE id=OLD.flow_instance_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_update
+AFTER UPDATE OF status,payload_json ON memory_flow_event_outbox
+WHEN OLD.status!=NEW.status OR OLD.payload_json!=NEW.payload_json
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    VALUES(NEW.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            NEW.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+    WHERE student_account_id=NEW.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_delete
+AFTER DELETE ON memory_flow_event_outbox
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    VALUES(OLD.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1,
+        privacy_fence_revision=privacy_fence_revision+CASE WHEN
+            OLD.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+    WHERE student_account_id=OLD.student_account_id;
+END;
 
 CREATE TABLE IF NOT EXISTS student_uploaded_files (
     id TEXT PRIMARY KEY,
@@ -429,6 +682,26 @@ CREATE TABLE IF NOT EXISTS node_template_download_events (
     PRIMARY KEY(node_instance_id, template_asset_id),
     FOREIGN KEY(template_asset_id, asset_kind) REFERENCES flow_assets(id, asset_kind) ON DELETE RESTRICT
 );
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_uploaded_file_update
+AFTER UPDATE ON student_uploaded_files
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    VALUES(NEW.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=NEW.student_account_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_graph_uploaded_file_delete
+AFTER DELETE ON student_uploaded_files
+BEGIN
+    INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+    VALUES(OLD.student_account_id);
+    UPDATE student_memory_graph_revisions
+    SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+    WHERE student_account_id=OLD.student_account_id;
+END;
 
 CREATE INDEX IF NOT EXISTS idx_template_download_events_student
     ON node_template_download_events(student_account_id, node_instance_id);
@@ -691,6 +964,7 @@ def initialize_database() -> None:
         from app.services.sms_recovery import initialize_sms_schema
         initialize_sms_schema(connection)
         _apply_super_admin_role_migration(connection)
+        apply_teacher_session_auth_method(connection)
         _apply_teacher_invitation_migration(connection)
         _apply_student_password_change_migration(connection)
         teacher_columns = {row['name'] for row in connection.execute('PRAGMA table_info(teacher_accounts)')}
@@ -751,6 +1025,31 @@ def initialize_database() -> None:
         remove_manual_node_rejections(connection)
     from app.core.memory_consistency_migration import ensure_confirmations
     ensure_confirmations()
+    # Table-rebuilding migrations can remove triggers. Reinstall the current
+    # definitions only after all source schemas and migrations are available.
+    with get_connection() as connection:
+        for trigger in re.findall(r"CREATE TRIGGER IF NOT EXISTS (memory_graph_\w+)\b.*?END;", SCHEMA, re.DOTALL):
+            connection.execute(f'DROP TRIGGER IF EXISTS "{trigger}"')
+        graph_triggers = re.findall(r"CREATE TRIGGER IF NOT EXISTS memory_graph_\w+\b.*?END;", SCHEMA, re.DOTALL)
+        connection.executescript("\n".join(graph_triggers))
+        # Effective attachment eligibility also depends on approved manual file
+        # revisions, whose tables are installed by the audit migrations.
+        for table in ("audit_manual_reviews", "audit_manual_feedback", "audit_manual_feedback_files"):
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                row = "OLD" if action == "DELETE" else "NEW"
+                connection.executescript(f"""
+                    CREATE TRIGGER IF NOT EXISTS memory_graph_{table}_{action.lower()}
+                    AFTER {action} ON {table}
+                    BEGIN
+                        INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+                        SELECT i.student_account_id FROM node_instances n
+                        JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id={row}.node_instance_id;
+                        UPDATE student_memory_graph_revisions
+                        SET graph_revision=graph_revision+1, privacy_fence_revision=privacy_fence_revision+1
+                        WHERE student_account_id=(SELECT i.student_account_id FROM node_instances n
+                            JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id={row}.node_instance_id);
+                    END;
+                """)
     from app.core.private_task_migration import migrate_private_tasks
     migrate_private_tasks()
     from app.core.drive_migration import migrate_drive
@@ -759,6 +1058,18 @@ def initialize_database() -> None:
     migrate_task_visibility()
     from app.core.unified_memory_migration import migrate_unified_memory
     migrate_unified_memory()
+    from app.core.flow_actor_migration import migrate_flow_actors, migrate_flow_group_owners
+    migrate_flow_actors()
+    migrate_flow_group_owners()
+    from app.core.academic_flow_identity_migration import (
+        migrate_academic_flow_publishers, migrate_bound_student_assignments,
+        repair_bound_assignment_legacy_accounts,
+    )
+    migrate_academic_flow_publishers()
+    from app.core.flow_actor_migration import migrate_assignment_compatibility
+    migrate_assignment_compatibility()
+    migrate_bound_student_assignments()
+    repair_bound_assignment_legacy_accounts()
 
 
 def _apply_student_progress_risk_migration(connection: sqlite3.Connection) -> None:
@@ -916,6 +1227,15 @@ def _apply_registration_allowlist_migration(connection: sqlite3.Connection) -> N
     connection.execute("INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
                        ("20260919_class_registration_allowlist", datetime.now(UTC).isoformat()))
     connection.commit()
+
+
+def apply_teacher_session_auth_method(connection: sqlite3.Connection) -> None:
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_sessions)")}
+    if "auth_method" not in columns:
+        connection.execute("""
+            ALTER TABLE teacher_sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'legacy_unknown'
+            CHECK (auth_method IN ('legacy_unknown', 'password', 'bot_sso'))
+        """)
 
 
 def _initialize_super_admin() -> None:

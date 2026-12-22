@@ -235,22 +235,37 @@ def enter_flow(flow_id: str, student_id: int) -> dict[str, object]:
     return get_instance(instance_id, student_id)
 
 
-def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, object]:
+def get_instance(instance_id: str, student_id: int | None = None, *, receiver: dict | None = None) -> dict[str, object]:
     with get_connection() as connection:
         connection.execute("BEGIN")
         params: list[object] = [instance_id]
         student_filter = ""
-        if student_id is not None:
+        if receiver is not None:
+            from app.services.user_identity import recheck_user_session
+
+            recheck_user_session(connection, receiver)
+            student_filter = """ AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                AND r.status='active' AND v.status='published' AND f.status='published'
+                AND f.authoring_mode='legacy'"""
+            params.extend((receiver["userId"], receiver["userGeneration"]))
+        elif student_id is not None:
             student_filter = " AND i.student_account_id = ?"
             params.append(student_id)
+        else:
+            student_filter = " AND i.student_account_id IS NOT NULL"
         instance = connection.execute(
             f"""
-            SELECT i.*, a.student_no, a.name, a.account_kind, v.config_snapshot, v.flow_id,
+            SELECT i.*, COALESCE(a.student_no, t.employee_no, '') AS student_no,
+                   COALESCE(a.name, r.name) AS name, a.account_kind, v.config_snapshot, v.flow_id,
                    f.name AS flow_name, f.description, f.kind AS flow_kind
             FROM flow_instances i
-            JOIN student_accounts a ON a.id = i.student_account_id
+            LEFT JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             JOIN flows f ON f.id = v.flow_id
+            LEFT JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+                AND r.binding_state='bound' AND r.receiver_user_id=i.receiver_user_id
+                AND r.receiver_user_generation=i.receiver_user_generation
+            LEFT JOIN teacher_accounts t ON t.user_id=i.receiver_user_id AND t.user_generation=i.receiver_user_generation
             WHERE i.id = ?{student_filter}
             """,
             params,
@@ -260,6 +275,10 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
         if student_id is not None:
             assert_student_roster_access(connection, instance["flow_id"], student_id)
         config = version_config(connection, instance["flow_version_id"])
+        if receiver is not None:
+            from app.repositories.bound_flow_runtime import require_supported
+
+            require_supported(config)
         sync_branch_states(connection, instance_id, config)
         instance_status = connection.execute("SELECT status FROM flow_instances WHERE id = ?", (instance_id,)).fetchone()["status"]
         preview = is_preview_instance(connection, instance_id)
@@ -269,7 +288,9 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                    d.revision AS draft_revision, s.payload_snapshot AS submission_payload,
                    s.id AS submission_id, s.memory_fill_json AS submission_memory_fill_json,
                    (SELECT p.status FROM memory_prefill_jobs p
-                    WHERE p.node_instance_id=n.id AND p.student_account_id=i.student_account_id
+                    WHERE p.node_instance_id=n.id AND p.student_account_id=COALESCE(i.student_account_id,
+                      (SELECT a.id FROM student_accounts a WHERE a.user_id=i.receiver_user_id
+                        AND a.user_generation=i.receiver_user_generation))
                       AND p.attempt_no=n.attempt_no) AS memory_prefill_status,
                    j.status AS audit_job_status, j.attempt_count AS audit_attempt_count,
                    j.result_json AS audit_result_json,
@@ -424,6 +445,13 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
                         if student_id is not None and config_node.get("kind") == "form" and not preview
                         and instance["flow_kind"] == instance["account_kind"] == "normal" else []
                     ),
+                    "submissionMemoryFill": (
+                        _draft_memory_fill_view(row["submission_memory_fill_json"],
+                                                _json_object(row["submission_payload"]))
+                        if student_id is not None and config_node.get("kind") == "form" and not preview
+                        and instance["flow_kind"] == instance["account_kind"] == "normal"
+                        and row["submission_id"] and not requires_resubmission else []
+                    ),
                     "draftMemoryFileSources": (
                         _draft_memory_file_sources_view(
                             memory_fill_source, draft_payload, file_sha256=memory_fill_file_hash,
@@ -498,7 +526,7 @@ def get_instance(instance_id: str, student_id: int | None = None) -> dict[str, o
             ],
         }
         student_description = instance["description"]
-        if student_id is not None:
+        if student_id is not None or receiver is not None:
             from app.domain.content_templates import PLACEHOLDER, enabled, redact_config
             if enabled(config, "description"):
                 student_description = PLACEHOLDER
@@ -552,6 +580,14 @@ def list_student_flows(student_id: int) -> list[dict[str, object]]:
             """
             SELECT f.id AS flow_id, f.name,
                    i.id AS instance_id, i.status AS instance_status,
+                   EXISTS (
+                       SELECT 1 FROM node_instances n
+                       LEFT JOIN node_submissions s
+                         ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
+                       WHERE n.flow_instance_id = i.id
+                         AND (n.status = 'rejected'
+                              OR (n.status = 'draft' AND s.status = 'rejected'))
+                   ) AS has_rejected_node,
                    i.last_active_at,
                    (
                        SELECT MIN(history.published_at)
@@ -585,7 +621,11 @@ def list_student_flows(student_id: int) -> list[dict[str, object]]:
             "instanceId": row["instance_id"],
             "publishedAt": row["first_published_at"],
             "name": row["name"],
-            "status": row["instance_status"] or "not_started",
+            "status": (
+                "completed" if row["instance_status"] == "completed"
+                else "rejected" if row["has_rejected_node"]
+                else row["instance_status"] or "not_started"
+            ),
             "lastActiveAt": row["last_active_at"],
         }
         for row in rows
@@ -675,6 +715,38 @@ def save_node_draft(
             """,
             (node_instance_id, canonical_json(draft_payload), canonical_json(memory_fill), draft_revision, now),
         )
+        previous_fill = _json_object(old_draft["memory_fill_json"]) if old_draft else {}
+        replaced_fields = [(field_id, item) for field_id, item in previous_fill.items()
+                           if isinstance(item, dict) and item.get("memoryRef")
+                           and field_id not in memory_fill]
+        if replaced_fields:
+            from app.repositories.memory_flow_event_outbox import enqueue_event
+            refs = sorted({item["memoryRef"] for _, item in replaced_fields})
+            source_sessions = sorted({ref for _, item in replaced_fields
+                                      for ref in item.get("sourceRefs", []) if isinstance(ref, str)})
+            enqueue_event(connection, account_id=student_id,
+                flow_instance_id=row["flow_instance_id"], node_instance_id=node_instance_id,
+                event_type="memory.prefill_replaced",
+                operation_id=f"draft:{node_instance_id}:{draft_revision}", occurred_at=now,
+                payload={
+                    "operationId": f"draft:{node_instance_id}:{draft_revision}",
+                    "useKind": "prefill", "countsAsAcceptedUse": False,
+                    "memoryRefs": refs,
+                    "memoryRevisions": {item["memoryRef"]: item.get("memoryRevision", 1)
+                                        for _, item in replaced_fields},
+                    "sourceSessionRefs": source_sessions,
+                    "relationRefs": sorted({ref for _, item in replaced_fields
+                                             for ref in item.get("relationRefs", []) if isinstance(ref, str)}),
+                    "fields": [{"fieldId": field_id, "valueHash": item["valueHash"],
+                                "memoryRef": item["memoryRef"],
+                                "memoryRevision": item.get("memoryRevision", 1),
+                                **({"sourceSessionRef": item["sourceRefs"][0]}
+                                   if isinstance(item.get("sourceRefs"), list)
+                                   and len(item["sourceRefs"]) == 1 else {})}
+                               for field_id, item in replaced_fields if item.get("valueHash")],
+                    "target": {"kind": "draft", "flowInstanceId": row["flow_instance_id"],
+                               "nodeInstanceId": node_instance_id, "draftRevision": draft_revision},
+                })
         if node.get("kind") == "answer_sheet":
             context = capture_context(node, draft_payload["answers"],
                                       answer_sheet_condition_form_values(connection, row["flow_instance_id"], config))
@@ -958,6 +1030,58 @@ def _submit_node_transaction(
                     now,
                 ),
             )
+            if memory_fill:
+                from app.repositories.memory_flow_event_outbox import enqueue_event
+                accepted = []
+                for field_id, item in memory_fill.items():
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("memoryRef"), str) and isinstance(item.get("valueHash"), str):
+                        accepted.append((field_id, item))
+                    if field_id == "file" and isinstance(item.get("items"), list):
+                        accepted.extend(
+                            (lineage.get("fieldId"), lineage)
+                            for lineage in item["items"]
+                            if isinstance(lineage, dict)
+                            and isinstance(lineage.get("fieldId"), str)
+                            and isinstance(lineage.get("memoryRef"), str)
+                            and isinstance(lineage.get("valueHash"), str)
+                        )
+                if accepted:
+                    file_metadata = memory_fill.get("file")
+                    accepted_fields = []
+                    for field_id, item in accepted:
+                        field = {"fieldId": field_id, "valueHash": item["valueHash"],
+                                 "memoryRef": item["memoryRef"],
+                                 "memoryRevision": item.get("memoryRevision", 1)}
+                        source_refs = item.get("sourceRefs", [])
+                        if isinstance(source_refs, list) and len(source_refs) == 1:
+                            field["sourceSessionRef"] = source_refs[0]
+                        accepted_fields.append(field)
+                    enqueue_event(connection, account_id=student_id,
+                        flow_instance_id=row["flow_instance_id"], node_instance_id=node_instance_id,
+                        event_type="memory.reference_accepted", operation_id=idempotency_key,
+                        occurred_at=now,
+                        payload={
+                            "operationId": idempotency_key, "useKind": "accepted",
+                            "countsAsAcceptedUse": True,
+                            "memoryRefs": sorted({item["memoryRef"] for _, item in accepted}),
+                            "memoryRevisions": {item["memoryRef"]: item.get("memoryRevision", 1)
+                                                for _, item in accepted},
+                            "sourceSessionRefs": sorted({ref for _, item in accepted
+                                                          for ref in item.get("sourceRefs", [])
+                                                          if isinstance(ref, str)}),
+                            "relationRefs": sorted({ref for _, item in accepted
+                                                     for ref in item.get("relationRefs", [])
+                                                     if isinstance(ref, str)}),
+                            "fields": accepted_fields,
+                            "target": {"kind": "submission", "flowInstanceId": row["flow_instance_id"],
+                                       "nodeInstanceId": node_instance_id, "submissionId": submission_id,
+                                       "attemptNo": attempt_no,
+                                       **({"fileSha256": file_metadata["fileSha256"]}
+                                          if isinstance(file_metadata, dict)
+                                          and isinstance(file_metadata.get("fileSha256"), str) else {})},
+                        })
             if node.get("kind") == "answer_sheet":
                 context = capture_context(node, submission_payload["answers"],
                                           answer_sheet_condition_form_values(connection, row["flow_instance_id"], config))
@@ -1141,6 +1265,11 @@ def set_student_deadline(
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _set_student_deadline(connection, instance_id, node_key, deadline_at, reason, teacher_id, now)
+        bound = connection.execute(
+            "SELECT assignment_id FROM flow_instances WHERE id=?", (instance_id,),
+        ).fetchone()["assignment_id"] is not None
+    if bound:
+        return {"id": instance_id}
     return get_instance(instance_id)
 
 
@@ -1160,6 +1289,11 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
         LEFT JOIN node_deadline_overrides o
           ON o.flow_instance_id = i.id AND o.node_key = n.node_key
         WHERE i.id = ? AND f.owner_id = ? AND v.status = 'published'
+          AND (i.assignment_id IS NULL OR EXISTS (
+              SELECT 1 FROM flow_roster_entries r WHERE r.id=i.assignment_id AND r.flow_id=f.id
+                AND r.binding_state='bound' AND r.status='active'
+                AND r.receiver_user_id=i.receiver_user_id AND r.receiver_user_generation=i.receiver_user_generation
+          ))
         """,
         (node_key, instance_id, str(teacher_id)),
     ).fetchone()
@@ -1252,7 +1386,7 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
     )
 
 
-def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
+def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, object]:
     with get_connection() as connection:
         version = connection.execute(
             """
@@ -1266,7 +1400,7 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
             raise KeyError(version_id)
         rows = connection.execute(
             """
-            SELECT r.id AS roster_id, r.student_no, r.name, i.id,
+            SELECT r.id AS roster_id, COALESCE(r.student_no, t.employee_no, '') AS student_no, r.name, i.id,
                    COALESCE(i.status, 'not_entered') AS status, i.last_active_at,
                    SUM(CASE WHEN n.status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
                    SUM(CASE WHEN n.status != 'skipped' THEN 1 ELSE 0 END) AS total_count,
@@ -1274,8 +1408,15 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
             FROM flow_roster_entries r
             LEFT JOIN student_accounts a
               ON a.student_no = r.student_no AND a.name = r.name AND a.account_kind = 'normal'
+            LEFT JOIN teacher_accounts t
+              ON t.user_id = r.receiver_user_id AND t.user_generation = r.receiver_user_generation
+             AND t.status = 'active'
             LEFT JOIN flow_instances i
-              ON i.student_account_id = a.id AND i.flow_version_id = ?
+              ON i.flow_version_id = ?
+             AND ((r.binding_state = 'legacy' AND i.student_account_id = a.id)
+                  OR (r.binding_state = 'bound' AND t.id IS NOT NULL AND i.assignment_id = r.id
+                      AND i.receiver_user_id = r.receiver_user_id
+                      AND i.receiver_user_generation = r.receiver_user_generation))
             LEFT JOIN node_instances n ON n.flow_instance_id = i.id
             WHERE r.flow_id = ? AND r.status = 'active'
             GROUP BY r.id, i.id
@@ -1299,10 +1440,16 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
                    o.deadline_at AS override_deadline
             FROM node_instances n
             JOIN flow_instances i ON i.id = n.flow_instance_id
-            JOIN student_accounts a ON a.id = i.student_account_id AND a.account_kind = 'normal'
+            LEFT JOIN student_accounts a ON a.id = i.student_account_id AND a.account_kind = 'normal'
+            LEFT JOIN teacher_accounts t
+              ON t.user_id = i.receiver_user_id AND t.user_generation = i.receiver_user_generation
+             AND t.status = 'active'
             JOIN flow_roster_entries roster
-              ON roster.student_no = a.student_no AND roster.name = a.name
-             AND roster.flow_id = ? AND roster.status = 'active'
+              ON roster.flow_id = ? AND roster.status = 'active'
+             AND ((roster.binding_state = 'legacy' AND roster.student_no = a.student_no AND roster.name = a.name)
+                  OR (roster.binding_state = 'bound' AND t.id IS NOT NULL AND roster.id = i.assignment_id
+                      AND roster.receiver_user_id = i.receiver_user_id
+                      AND roster.receiver_user_generation = i.receiver_user_generation))
             LEFT JOIN node_deadline_overrides o
               ON o.flow_instance_id = i.id AND o.node_key = n.node_key
             WHERE i.flow_version_id = ?
@@ -1348,27 +1495,34 @@ def get_version_progress(version_id: str, teacher_id: int) -> dict[str, object]:
 
 
 def get_teacher_submission_detail(
-    node_instance_id: str, teacher_id: int
+    node_instance_id: str, teacher_id: int | str
 ) -> dict[str, object]:
     with get_connection() as connection:
         connection.execute("BEGIN")
         row = connection.execute(
             """
             SELECT n.id, n.flow_instance_id, n.node_key, n.status, n.attempt_no, i.student_account_id,
-                   a.student_no, a.name AS student_name, v.config_snapshot, i.flow_version_id,
+                   COALESCE(a.student_no, t.employee_no, '') AS student_no,
+                   COALESCE(a.name, r.name) AS student_name, v.config_snapshot, i.flow_version_id,
                    s.id AS submission_id, s.status AS submission_status,
                    s.payload_snapshot AS submission_payload,
                    j.result_json, j.status AS audit_job_status,
                    j.effective_params_json
             FROM node_instances n
             JOIN flow_instances i ON i.id = n.flow_instance_id
-            JOIN student_accounts a ON a.id = i.student_account_id
+            LEFT JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             JOIN flows f ON f.id = v.flow_id
+            LEFT JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+                AND r.binding_state='bound' AND r.status='active'
+                AND r.receiver_user_id=i.receiver_user_id AND r.receiver_user_generation=i.receiver_user_generation
+            LEFT JOIN teacher_accounts t ON t.user_id=r.receiver_user_id
+                AND t.user_generation=r.receiver_user_generation AND t.status='active'
             LEFT JOIN node_submissions s
               ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
             LEFT JOIN audit_jobs j ON j.submission_id = s.id AND j.step_index IS NULL
             WHERE n.id = ? AND f.owner_id = ? AND v.status = 'published'
+              AND (a.id IS NOT NULL OR (t.id IS NOT NULL AND f.authoring_mode='legacy'))
             """,
             (node_instance_id, str(teacher_id)),
         ).fetchone()

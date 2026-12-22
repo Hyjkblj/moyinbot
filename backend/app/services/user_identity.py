@@ -11,9 +11,15 @@ from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, StateUnavailable, subject_key
 from app.repositories import users
-from app.services.security import SESSION_DAYS, utc_now, utc_now_iso
-
-USER_SESSION_COOKIE = "moyin_user_session"
+from app.services.security import (
+    SESSION_DAYS,
+    USER_SESSION_COOKIE as USER_SESSION_COOKIE,
+    credential_session_row as _credential,
+    system_capabilities,
+    system_role,
+    utc_now,
+    utc_now_iso,
+)
 
 
 def identity_error(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -25,20 +31,6 @@ def identity_error(status: int, code: str, message: str, **extra) -> HTTPExcepti
 
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
-
-
-def _credential(connection, account_type: str, token_hash: str):
-    if account_type not in users.ACCOUNT_TYPES:
-        return None
-    normal_account = "AND a.account_kind = 'normal'" if account_type == "student" else ""
-    return connection.execute(
-        f"""SELECT a.*, s.expires_at AS session_expires_at
-            FROM {account_type}_sessions s JOIN {account_type}_accounts a
-              ON a.id = s.{account_type}_account_id
-            WHERE s.token_hash = ? AND s.expires_at > ? AND a.status = 'active'
-            {normal_account}""",
-        (token_hash, utc_now_iso()),
-    ).fetchone()
 
 
 def _unavailable() -> HTTPException:
@@ -65,6 +57,10 @@ def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> 
             )
         elif anchors != target:
             raise StateConflict("用户锚点不一致")
+        if account_type == "student":
+            from app.repositories.flow_roster import bind_legacy_student_roster
+
+            bind_legacy_student_roster(connection, row)
     return mapping
 
 
@@ -79,8 +75,8 @@ def _context(record: dict, account_type: str, row) -> dict:
         "userGeneration": record["userGeneration"],
         "displayName": row["name"],
         "accountStatus": row["status"],
-        "capabilities": ["account.manage", "organization.manage"]
-        if account_type == "teacher" and row["role"] == "super_admin" else [],
+        "systemRole": system_role(account_type, row),
+        "capabilities": system_capabilities(account_type, row),
         "restrictedActions": restricted,
     }
 
@@ -151,7 +147,7 @@ def recheck_user_session(connection, record: dict) -> dict:
     return context
 
 
-def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:
+def read_user_session(token: str | None) -> tuple[dict, dict]:
     if not settings.unified_identity_read:
         raise _unavailable()
     if not token:
@@ -171,7 +167,7 @@ def _read_authenticated_session(token: str | None) -> tuple[dict, dict]:
 
 
 def get_authenticated_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
-    return _read_authenticated_session(moyin_user_session)[1]
+    return read_user_session(moyin_user_session)[1]
 
 
 def get_current_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
@@ -181,7 +177,7 @@ def get_current_user(moyin_user_session: str | None = Cookie(default=None)) -> d
 
 
 def get_current_user_session(token: str | None) -> dict:
-    record, context = _read_authenticated_session(token)
+    record, context = read_user_session(token)
     _require_unrestricted(context)
     return record
 

@@ -4,6 +4,8 @@ import uuid
 from typing import Any
 
 from app.core.database import get_connection
+from app.core.extension_state import subject_key
+from app.services.user_identity import ensure_account_mapping
 from app.services.security import utc_now_iso
 from app.services.task_sequence_capture import capture_roster_changes
 
@@ -40,7 +42,10 @@ def assert_student_roster_access(
         SELECT 1
         FROM student_accounts a
         JOIN flow_roster_entries r
-          ON r.student_no = a.student_no AND r.name = a.name
+          ON (r.binding_state='legacy' AND r.student_no=a.student_no AND r.name=a.name)
+          OR (r.binding_state='bound' AND r.receiver_user_id=a.user_id
+              AND r.receiver_user_generation=a.user_generation)
+        JOIN flows f ON f.id=r.flow_id AND f.authoring_mode='legacy'
         WHERE a.id = ? AND r.flow_id = ? AND r.status = 'active'
         LIMIT 1
         """,
@@ -50,31 +55,80 @@ def assert_student_roster_access(
         raise RosterAccessError("你不在该流程的有效学生名单中")
 
 
+def bind_legacy_student_roster(connection: sqlite3.Connection, account) -> None:
+    """Move verified rows into the stable receiver key and retain roster entry IDs."""
+    if account["account_kind"] != "normal" or not account["user_id"] or not account["user_generation"]:
+        return
+    assignments = connection.execute(
+        """SELECT r.id,r.receiver_user_id,r.receiver_user_generation
+           FROM flow_roster_entries r JOIN flows f ON f.id=r.flow_id
+           WHERE f.kind='normal' AND f.authoring_mode='legacy' AND r.binding_state='legacy'
+             AND r.student_no=? AND r.name=?""",
+        (account["student_no"], account["name"]),
+    ).fetchall()
+    if not assignments:
+        return
+    now = utc_now_iso()
+    for row in assignments:
+        if row["receiver_user_id"] and (
+            row["receiver_user_id"], row["receiver_user_generation"]
+        ) != (account["user_id"], account["user_generation"]):
+            raise RosterValidationError("流程名单的账号归属有冲突，请先核对账号")
+        connection.execute(
+            """UPDATE flow_roster_entries
+               SET student_no=NULL, receiver_user_id=?, receiver_user_generation=?,
+                   binding_state='bound', assignment_revision=assignment_revision+1, updated_at=?
+               WHERE id=? AND binding_state='legacy'""",
+            (account["user_id"], account["user_generation"], now, row["id"]),
+        )
+    connection.execute(
+        """UPDATE flow_instances
+           SET assignment_id=(
+                 SELECT r.id FROM flow_roster_entries r JOIN flow_versions v ON v.flow_id=r.flow_id
+                  WHERE v.id=flow_instances.flow_version_id AND r.status='active'
+                    AND r.binding_state='bound' AND r.receiver_user_id=?
+                    AND r.receiver_user_generation=? LIMIT 1),
+               receiver_user_id=?, receiver_user_generation=?
+           WHERE student_account_id=? AND EXISTS (
+                 SELECT 1 FROM flow_roster_entries r JOIN flow_versions v ON v.flow_id=r.flow_id
+                  WHERE v.id=flow_instances.flow_version_id AND r.status='active'
+                    AND r.binding_state='bound' AND r.receiver_user_id=?
+                    AND r.receiver_user_generation=?)""",
+        (account["user_id"], account["user_generation"], account["user_id"], account["user_generation"],
+         account["id"], account["user_id"], account["user_generation"]),
+    )
+
+
 def _ensure_owned_flow(
-    connection: sqlite3.Connection, flow_id: str, teacher_id: int
-) -> None:
+    connection: sqlite3.Connection, flow_id: str, teacher_id: int | str
+) -> sqlite3.Row:
     row = connection.execute(
-        "SELECT 1 FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal'",
+        "SELECT * FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal'",
         (flow_id, str(teacher_id)),
     ).fetchone()
     if row is None:
         raise KeyError(flow_id)
+    return row
 
 
 def _roster_payload(connection: sqlite3.Connection, flow_id: str) -> dict[str, object]:
     rows = connection.execute(
         """
-        SELECT id, student_no, name, status, created_at, updated_at
-        FROM flow_roster_entries
-        WHERE flow_id = ?
-        ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, student_no
+        SELECT r.id, r.student_no, r.name, r.status, r.created_at, r.updated_at,
+               r.binding_state, t.employee_no
+        FROM flow_roster_entries r
+        LEFT JOIN teacher_accounts t ON t.user_id = r.receiver_user_id
+             AND t.user_generation = r.receiver_user_generation
+        WHERE r.flow_id = ?
+        ORDER BY CASE r.status WHEN 'active' THEN 0 ELSE 1 END, r.student_no, r.id
         """,
         (flow_id,),
     ).fetchall()
     entries = [
         {
             "id": row["id"],
-            "studentNo": row["student_no"],
+            "studentNo": row["student_no"] or row["employee_no"] or "",
+            **({"accountType": "teacher"} if row["binding_state"] == "bound" and row["employee_no"] else {}),
             "name": row["name"],
             "status": row["status"],
             "createdAt": row["created_at"],
@@ -93,6 +147,101 @@ def list_roster(flow_id: str, teacher_id: int) -> dict[str, object]:
     with get_connection() as connection:
         _ensure_owned_flow(connection, flow_id, teacher_id)
         return _roster_payload(connection, flow_id)
+
+
+def search_roster_teachers(flow_id: str, owner: int | str, query: str) -> list[dict]:
+    with get_connection() as db:
+        _ensure_owned_flow(db, flow_id, owner)
+        return [
+            {"id": row["id"], "name": row["name"], "accountHint": row["employee_no"][-4:]}
+            for row in db.execute(
+                """SELECT id,name,employee_no FROM teacher_accounts WHERE status='active'
+                   AND (name=? OR employee_no=?) ORDER BY id LIMIT 25""",
+                (query, query),
+            )
+        ]
+
+
+def add_roster_teachers(flow_id: str, owner: int | str, teacher_ids: list[int]) -> dict:
+    # Resolve persistent account generations before taking the business write lock.
+    with get_connection() as db:
+        _ensure_owned_flow(db, flow_id, owner)
+        subjects = {}
+        for account_id in dict.fromkeys(teacher_ids):
+            try:
+                subjects[account_id] = subject_key("teacher", account_id, db)
+            except ValueError as exc:
+                raise RosterValidationError("所选教师账号已失效，请重新选择") from exc
+    mappings = {
+        account_id: ensure_account_mapping("teacher", account_id, subject)
+        for account_id, subject in subjects.items()
+    }
+    with get_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        flow = _ensure_owned_flow(db, flow_id, owner)
+        if flow["status"] == "archived" or flow["authoring_mode"] != "legacy":
+            raise RosterValidationError("当前流程无法添加接收人")
+        now = utc_now_iso()
+        for account_id, mapping in mappings.items():
+            row = db.execute(
+                """SELECT name FROM teacher_accounts WHERE id=? AND status='active'
+                   AND user_id=? AND user_generation=?""",
+                (account_id, mapping["userId"], mapping["userGeneration"]),
+            ).fetchone()
+            if row is None:
+                raise RosterValidationError("所选教师账号已失效，请重新选择")
+            db.execute(
+                """INSERT INTO flow_roster_entries
+                       (flow_id, name, created_at, updated_at, updated_by, receiver_user_id,
+                        receiver_user_generation, binding_state, received_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'bound', ?)
+                   ON CONFLICT(flow_id, receiver_user_id, receiver_user_generation)
+                     WHERE binding_state='bound' DO UPDATE SET
+                       name=excluded.name, status='active', updated_at=excluded.updated_at,
+                       updated_by=excluded.updated_by, received_at=excluded.received_at,
+                       assignment_revision=flow_roster_entries.assignment_revision+1
+                     WHERE flow_roster_entries.status='revoked'""",
+                (flow_id, row["name"], now, now, str(owner), mapping["userId"], mapping["userGeneration"], now),
+            )
+        return _roster_payload(db, flow_id)
+
+
+def roster_visibility(flow_id: str, owner: int | str, visibility: str | None = None) -> str:
+    with get_connection() as db:
+        if visibility is not None:
+            db.execute("BEGIN IMMEDIATE")
+        flow = _ensure_owned_flow(db, flow_id, owner)
+        if flow["authoring_mode"] != "legacy" or flow["status"] == "archived":
+            raise KeyError(flow_id)
+        if visibility is None or visibility == flow["visibility"]:
+            return flow["visibility"]
+        db.execute(
+            """UPDATE flows SET visibility=?, visibility_org_ids_json='[]', include_descendants=0,
+                                acl_revision=acl_revision+1 WHERE id=?""",
+            (visibility, flow_id),
+        )
+        return visibility
+
+
+def list_discoverable_flows(owner: int | str, offset: int, limit: int) -> list[dict]:
+    with get_connection() as db:
+        return [dict(row) for row in db.execute(
+            """SELECT f.id, f.name, f.description, v.published_at AS publishedAt,
+                      CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS assigned
+               FROM flows f
+               JOIN flow_versions v ON v.id = (
+                   SELECT id FROM flow_versions WHERE flow_id=f.id AND status='published'
+                   ORDER BY version_no DESC LIMIT 1
+               )
+               LEFT JOIN teacher_accounts t ON CAST(t.id AS TEXT)=? AND t.status='active'
+               LEFT JOIN flow_roster_entries r ON r.flow_id=f.id AND r.binding_state='bound'
+                 AND r.status='active' AND r.receiver_user_id=t.user_id
+                 AND r.receiver_user_generation=t.user_generation
+               WHERE f.kind='normal' AND f.authoring_mode='legacy' AND f.status='published'
+                 AND f.owner_id<>? AND (f.visibility='authenticated' OR r.id IS NOT NULL)
+               ORDER BY v.published_at DESC, f.id LIMIT ? OFFSET ?""",
+            (str(owner), str(owner), limit, offset),
+        )]
 
 
 _CLASS_STUDENTS = """
