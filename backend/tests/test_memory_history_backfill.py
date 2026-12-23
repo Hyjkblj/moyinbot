@@ -46,7 +46,7 @@ def backfill_environment(tmp_path, monkeypatch):
     owner.start()
     try:
         yield SimpleNamespace(
-            start=lambda cutoff: backfill.start_backfill(1, cutoff),
+            start=lambda cutoff, dry_run=True: backfill.start_backfill(1, cutoff, dry_run=dry_run),
             discover=lambda run_id: backfill.discover_backfill_page(1, run_id),
             coverage=lambda: backfill.coverage(1),
             enqueue=lambda run_id: backfill.enqueue_backfill_extraction(1, run_id),
@@ -70,12 +70,29 @@ def test_backfill_coverage_is_incomplete_until_enumeration_finishes(backfill_env
     run = backfill_environment.start("2026-12-02T00:00:00Z")
     assert backfill_environment.coverage()["complete"] is False
     backfill_environment.discover(run["runId"])
+    assert backfill_environment.coverage()["complete"] is False
+    apply_run = backfill_environment.start("2026-12-02T00:00:00Z", dry_run=False)
+    backfill_environment.enqueue(apply_run["runId"])
     assert backfill_environment.coverage()["complete"] is True
 
-def test_enqueue_backfill_extraction_is_idempotent(backfill_environment):
+def test_preview_cannot_enqueue_and_apply_is_idempotent(backfill_environment):
     run = backfill_environment.start("2026-12-02T00:00:00Z")
+    with pytest.raises(ValueError, match="dry-run"):
+        backfill_environment.enqueue(run["runId"])
+    run = backfill_environment.start("2026-12-02T00:00:00Z", dry_run=False)
     first = backfill_environment.enqueue(run["runId"])
     second = backfill_environment.enqueue(run["runId"])
     assert first["queued"] == 1
     assert second["queued"] == 0
     assert first["items"] == ["completed-flow"]
+
+
+def test_periodic_discovery_keeps_preview_read_only(backfill_environment, monkeypatch):
+    monkeypatch.setattr(settings, "memory_history_backfill_enabled", True)
+    first = backfill.discover_backfill_subjects()
+    second = backfill.discover_backfill_subjects()
+    assert first["started"] == second["started"] == 1
+    coverage = backfill_environment.coverage()
+    assert len(coverage["runs"]) == 1
+    assert coverage["runs"][0]["status"] == "preview"
+    assert coverage["runs"][0]["processed"] == 0
