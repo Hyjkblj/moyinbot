@@ -291,4 +291,4 @@
 
 - 当发布者与接收者是同一统一用户时，不再重复写入 task.submission_received；task.submitted 和 task.completed 保持连续尾部事件，避免同一主体收到重复接收通知。
 - 统一登录与流程回归测试 12 项全部通过，相关模块 py_compile 通过。
-- 不同发布者与接收者之间仍保留 task.submission_received；旧流程 flow.completed 已完成抽取侧适配并保留原始来源，统一撤权后的记忆事件、附件证据和图谱投影补偿仍待验收。
+- 不同发布者与接收者之间仍保留 task.submission_received；旧流程 flow.completed 已完成抽取侧适配并保留原始来源。统一任务撤权后的时间线、记忆领取、来源读取和图谱读取均已有实时失效校验；历史来源补偿仍需 U5 双账号验收。
