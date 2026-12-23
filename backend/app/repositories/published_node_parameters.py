@@ -56,7 +56,10 @@ def published_node(connection, flow_id, node_key, teacher_id, kind):
 
 
 def parameter_view(connection, flow_id, node):
-    params = {field: node.get(field) or '' for field in FIELDS[node['kind']]}
+    params = {
+        field: (node.get(field) if field == 'fileIdentityRule' else node.get(field) or '')
+        for field in FIELDS[node['kind']]
+    }
     if 'referenceAssets' in params:
         params['referenceAssets'] = reference_assets(node)
     if 'fileLimitMb' in params:

@@ -1,4 +1,4 @@
-import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
+import { WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
 import { WorkflowIcon } from "./WorkflowIcon";
 import { useCallback, useEffect, useState } from "react";
 
@@ -8,7 +8,7 @@ import {
   type MaterialLibraryFile,
   type PersonalDriveFile,
 } from "../academic-flow/api";
-import type { AuthIdentity } from "../auth/authApi";
+import { deleteWorkspaceFile, getWorkspaceLibrary, workspaceDownloadUrl } from "./workspaceDrive";
 
 type MaterialLibraryPath =
   | { level: "root" }
@@ -53,19 +53,7 @@ function pathExists(library: MaterialLibrary, path: MaterialLibraryPath) {
   return node.students.some((item) => item.rosterEntryId === path.rosterEntryId);
 }
 
-export function OssMaterialLibraryView({
-  onCreateFlow,
-  onAcademicFlow,
-  onWorkflowTemplates,
-  onProfile,
-  teacherIdentity,
-}: {
-  onCreateFlow: () => void;
-  onAcademicFlow: () => void;
-  onWorkflowTemplates: () => void;
-  onProfile: () => void;
-  teacherIdentity: AuthIdentity;
-}) {
+export function OssMaterialLibraryView({ unifiedDrive = false }: { unifiedDrive?: boolean }) {
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [library, setLibrary] = useState<MaterialLibrary | null>(null);
   const [path, setPath] = useState<MaterialLibraryPath>({ level: "root" });
@@ -82,15 +70,19 @@ export function OssMaterialLibraryView({
     setLoading(true);
     setLoadError("");
     try {
-      const nextLibrary = await workflowApi.getMaterialLibrary();
+      const [materialLibrary, drive] = await Promise.all([
+        workflowApi.getMaterialLibrary(),
+        unifiedDrive ? getWorkspaceLibrary() : null,
+      ]);
+      const nextLibrary = drive ? { ...materialLibrary, personalFiles: drive.personalFiles } : materialLibrary;
       setLibrary(nextLibrary);
       setPath((current) => pathExists(nextLibrary, current) ? current : { level: "root" });
     } catch (reason) {
-      setLoadError(reason instanceof Error ? reason.message : "学生材料读取失败");
+      setLoadError(reason instanceof Error ? reason.message : "云盘读取失败");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [unifiedDrive]);
 
   useEffect(() => {
     void loadLibrary();
@@ -129,7 +121,8 @@ export function OssMaterialLibraryView({
     setDeletingFileId(file.fileId);
     setDownloadError(null);
     try {
-      await workflowApi.deletePersonalFile(file.fileId);
+      if (unifiedDrive) await deleteWorkspaceFile(file.fileId);
+      else await workflowApi.deletePersonalFile(file.fileId);
       setLibrary((current) => current ? { ...current, personalFiles: current.personalFiles.filter((item) => item.fileId !== file.fileId) } : current);
     } catch (reason) {
       setDownloadError({ fileId: file.fileId, message: reason instanceof Error ? reason.message : "删除失败，请重试" });
@@ -142,7 +135,8 @@ export function OssMaterialLibraryView({
     setDownloadingFileId(file.fileId);
     setDownloadError(null);
     try {
-      const result = await (personal ? workflowApi.downloadPersonalFile(file.fileId) : workflowApi.downloadMaterialLibraryFile(file.fileId));
+      const result = unifiedDrive ? { url: workspaceDownloadUrl(file.fileId), originalName: file.originalName }
+        : await (personal ? workflowApi.downloadPersonalFile(file.fileId) : workflowApi.downloadMaterialLibraryFile(file.fileId));
       const anchor = document.createElement("a");
       anchor.href = result.url;
       anchor.download = result.originalName;
@@ -178,11 +172,6 @@ export function OssMaterialLibraryView({
           : "该学生暂无有效提交文件";
 
   return (
-    <WorkspaceSidebarProvider scope="teacher" className="home-page">
-      <TeacherWorkspaceSidebar active="cloud" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={onWorkflowTemplates}
-        onOssCloud={() => {}} onUploaded={() => { setPath({ level: "root" }); void loadLibrary(); }} onCreateFlow={onCreateFlow}
-        identity={teacherIdentity} onProfile={onProfile} />
-
       <section className="drive-main">
         <header className="drive-topbar">
           <WorkspaceSidebarTrigger />
@@ -246,7 +235,7 @@ export function OssMaterialLibraryView({
             </div>
           ) : null}
           {loading && !library ? (
-            <div className="material-library-state">正在读取学生材料…</div>
+            <div className="material-library-state">正在读取云盘…</div>
           ) : library ? (
             <div className="material-library-table" role="table" aria-label="材料目录">
               <div className="material-library-row material-library-head" role="row">
@@ -394,6 +383,5 @@ export function OssMaterialLibraryView({
           ) : null}
         </section>
       </section>
-    </WorkspaceSidebarProvider>
   );
 }

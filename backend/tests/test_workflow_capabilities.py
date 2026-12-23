@@ -1,0 +1,119 @@
+import pytest
+
+from app.domain.workflow_capabilities import (
+    UnsupportedWorkflowCapability,
+    capability_diagnostics,
+    node_capability,
+    register_node_capability,
+    require_capabilities,
+    unsupported_capabilities,
+)
+from app.domain.task_access import TaskError
+from app.repositories.bound_flow_runtime import (
+    require_supported as require_unified_runtime_support,
+    unsupported_capability_diagnostics,
+)
+
+
+def test_registry_reports_node_type_and_missing_processor() -> None:
+    config = {"nodes": [{"id": "collect", "kind": "file"}, {"id": "ok", "kind": "confirmation"}]}
+
+    assert node_capability("file").processor == "file"
+    assert capability_diagnostics(config) == [{
+        "nodeId": "collect",
+        "nodeType": "file",
+        "processor": "file",
+        "reason": "missing_processor",
+    }]
+    assert unsupported_capabilities(config) == ["node:collect:file"]
+
+
+def test_unknown_node_type_is_actionable() -> None:
+    diagnostics = capability_diagnostics({"nodes": [{"id": "n9", "kind": "future_node"}]})
+
+    assert diagnostics == [{
+        "nodeId": "n9",
+        "nodeType": "future_node",
+        "processor": "",
+        "reason": "unregistered_node_type",
+    }]
+    with pytest.raises(UnsupportedWorkflowCapability) as raised:
+        require_capabilities({"nodes": [{"id": "n9", "kind": "future_node"}]})
+    assert raised.value.code == "UNSUPPORTED_CAPABILITY"
+    assert raised.value.status_code == 422
+    assert raised.value.diagnostics[0]["nodeType"] == "future_node"
+
+
+def test_runtime_can_register_a_processor_without_identity_fields() -> None:
+    register_node_capability("file", "file-unified", implemented=True)
+    try:
+        require_capabilities({"nodes": [{"id": "collect", "kind": "file"}]})
+        assert node_capability("file").processor == "file-unified"
+    finally:
+        register_node_capability("file", "file", implemented=False)
+
+
+def test_unified_runtime_uses_registry_and_reports_missing_features() -> None:
+    config = {
+        "description": "{{name}}",
+        "contentTemplates": {"description": {"format": "memory-markdown-v1"}},
+        "nodes": [{
+            "id": "collect",
+            "kind": "form",
+            "infoFields": [{"id": "name", "type": "text"}],
+            "contentTemplates": {"requirement": {"format": "memory-markdown-v1"}},
+            "requirement": "{{name}}",
+        }],
+    }
+
+    diagnostics = unsupported_capability_diagnostics(config)
+    assert diagnostics == [
+        {
+            "nodeId": "workflow",
+            "nodeType": "workflow",
+            "feature": "description",
+            "processor": "flow_description",
+            "reason": "missing_processor",
+        },
+        {
+            "nodeId": "collect",
+            "nodeType": "form",
+            "feature": "requirement",
+            "processor": "node_requirement",
+            "reason": "missing_processor",
+        },
+    ]
+
+    with pytest.raises(TaskError) as raised:
+        require_unified_runtime_support(config)
+    assert raised.value.code == "UNSUPPORTED_CAPABILITY"
+    assert raised.value.diagnostics == diagnostics
+
+
+def test_unified_runtime_accepts_registered_form_and_branch_handlers() -> None:
+    require_unified_runtime_support({
+        "nodes": [
+            {"id": "collect", "kind": "form", "infoFields": ["姓名"]},
+            {"id": "route", "kind": "branch", "branches": [{"id": "yes"}]},
+        ],
+    })
+
+
+@pytest.mark.parametrize(("node", "feature", "processor"), [
+    ({"id": "review", "kind": "form", "autoApprove": False}, "manual_review", "review_assignment"),
+    ({"id": "prefill", "kind": "form", "memoryFill": {"enabled": True}}, "memory_prefill", "memory_prefill"),
+])
+def test_unified_runtime_diagnoses_form_features_without_handlers(node, feature, processor) -> None:
+    diagnostics = unsupported_capability_diagnostics({"nodes": [node]})
+
+    assert diagnostics == [{
+        "nodeId": node["id"],
+        "nodeType": "form",
+        "feature": feature,
+        "processor": processor,
+        "reason": "missing_processor",
+    }]
+    with pytest.raises(TaskError) as raised:
+        require_unified_runtime_support({"nodes": [node]})
+    assert raised.value.code == "UNSUPPORTED_CAPABILITY"
+    assert raised.value.diagnostics == diagnostics

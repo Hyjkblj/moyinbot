@@ -8,7 +8,9 @@ const RESERVED = new Set(['proto', 'constructor', 'prototype', 'userid', 'studen
     'bindingid', 'bindinggeneration', 'owner', 'ownerid', 'subjectkey', 'memoryid', 'entityid', 'status', 'approved', 'confirmed',
     'path', 'url', 'storagekey', 'alloweduses', 'consentscope']);
 export const ACTIONS = {
+    get_entity_taxonomy: 'getEntityTaxonomy',
     get_session_events: 'getSessionEvents', search_sessions: 'searchSessions', search_memories: 'searchMemories',
+    search_entities: 'searchEntities',
     get_memory_details: 'getMemoryDetails', validate_memory_patch: 'validateMemoryPatch', commit_memory_patch: 'commitMemoryPatch',
 };
 export function object(value, allowed) {
@@ -100,7 +102,7 @@ function typedContent(value) {
     const entity = typed.category === 'entity';
     if (!entity && typed.category !== 'fact')
         throw new TypeError('Unsupported typed Memory category');
-    object(typed, entity ? ['category', 'entityType', 'name', 'aliases', 'identifiers', 'qualifiers']
+    object(typed, entity ? ['category', 'entityKind', 'entityType', 'name', 'aliases', 'identifiers', 'qualifiers']
         : ['category', 'subjectMemoryRef', 'subjectLocalRef', 'predicate', 'value', 'qualifiers', 'aliases']);
     if (typed.aliases !== undefined)
         array(typed.aliases, 32).forEach(value => text(value, 256));
@@ -108,6 +110,9 @@ function typedContent(value) {
         throw new TypeError('Too many typed Memory qualifiers');
     }
     if (entity) {
+        if (typed.entityKind !== undefined && (typeof typed.entityKind !== 'string'
+            || !/^[a-z][a-z0-9_]{0,63}$/u.test(typed.entityKind)))
+            throw new TypeError('Invalid Memory entity kind');
         if (typeof typed.entityType !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/u.test(typed.entityType))
             throw new TypeError('Invalid Memory entity type');
         text(typed.name, 512);
@@ -129,13 +134,30 @@ function typedContent(value) {
     }
     return typed;
 }
+function evidenceSpans(value) {
+    const spans = array(value, 16, 1).map(entry => {
+        const item = object(entry, ['sourceEvidenceRef', 'span', 'unit']);
+        if (item.unit !== 'unicode_codepoint')
+            throw new TypeError('Expected Unicode code point spans');
+        const span = array(item.span, 2, 2).map(offset => integer(offset, 0));
+        if (span[0] >= span[1])
+            throw new TypeError('Empty or reversed evidence span');
+        return { sourceEvidenceRef: ref(item.sourceEvidenceRef), span, unit: 'unicode_codepoint' };
+    });
+    if (new Set(spans.map(span => JSON.stringify(span))).size !== spans.length)
+        throw new TypeError('Duplicate evidence spans');
+    return spans;
+}
 /** Both the tools and direct Python bridge validate the exact same model payload. */
 export function parseMemoryInput(action, raw) {
     if (Buffer.byteLength(raw) > MEMORY_BYTES_PER_REQUEST * 3 / 4)
         throw new TypeError('Memory arguments exceed input limit');
     const value = JSON.parse(raw);
     let parsed;
-    if (action === 'get_session_events') {
+    if (action === 'get_entity_taxonomy') {
+        parsed = object(value, []);
+    }
+    else if (action === 'get_session_events') {
         const input = object(value, ['sessionRef', 'fromSeq', 'throughSeq', 'cursor']);
         parsed = { sessionRef: ref(input.sessionRef) };
         for (const key of ['fromSeq', 'throughSeq'])
@@ -149,7 +171,7 @@ export function parseMemoryInput(action, raw) {
         if (input.query !== undefined)
             parsed.query = text(input.query, 2000);
         if (input.sessionType !== undefined)
-            parsed.sessionType = enumeration(input.sessionType, ['moyin_flow_task', 'astrbot_chat', 'stubuddy_chat']);
+            parsed.sessionType = enumeration(input.sessionType, ['moyin_flow_task', 'astrbot_chat', 'stubuddy_chat', 'moyin_unified_task']);
         if (input.flowRef !== undefined)
             parsed.flowRef = ref(input.flowRef);
         for (const key of ['occurredFrom', 'occurredTo'])
@@ -177,6 +199,22 @@ export function parseMemoryInput(action, raw) {
         if (input.sourceSessionRef !== undefined)
             parsed.sourceSessionRef = ref(input.sourceSessionRef);
     }
+    else if (action === 'search_entities') {
+        const input = object(value, ['entityType', 'name', 'identifiers', 'qualifiers', 'cursor']);
+        parsed = { entityType: text(input.entityType, 64) };
+        if (input.name !== undefined)
+            parsed.name = text(input.name, 512);
+        for (const key of ['identifiers', 'qualifiers']) {
+            if (input[key] === undefined)
+                continue;
+            const entries = Object.entries(object(input[key]));
+            if (entries.length > 16)
+                throw new TypeError('Too many entity identity fields');
+            parsed[key] = Object.fromEntries(entries.map(([name, child]) => [name, text(child, 512)]));
+        }
+        if (!parsed.name && !Object.keys(parsed.identifiers ?? {}).length)
+            throw new TypeError('Entity search needs a name or identifier');
+    }
     else if (action === 'get_memory_details') {
         parsed = { memoryRefs: array(object(value, ['memoryRefs']).memoryRefs, 20, 1).map(ref) };
         if (new Set(parsed.memoryRefs).size !== parsed.memoryRefs.length)
@@ -192,11 +230,13 @@ export function parseMemoryInput(action, raw) {
         const input = object(value, ['baseRevisions', 'memories', 'relations', 'continuations']);
         const memories = array(input.memories, 20).map(value => {
             const item = object(value, ['localRef', 'memoryType', 'content', 'evidenceRefs', 'sourceSessionRefs',
-                'expectedMemoryRef', 'expectedRevision', 'validFrom', 'validUntil']);
+                'expectedMemoryRef', 'expectedRevision', 'validFrom', 'validUntil', 'evidenceSpans']);
             const candidate = {
                 localRef: ref(item.localRef), memoryType: enumeration(item.memoryType, TYPES), content: typedContent(item.content),
                 evidenceRefs: refs(item.evidenceRefs), sourceSessionRefs: refs(item.sourceSessionRefs),
             };
+            if (item.evidenceSpans !== undefined)
+                candidate.evidenceSpans = evidenceSpans(item.evidenceSpans);
             if ((item.expectedMemoryRef === undefined) !== (item.expectedRevision === undefined))
                 throw new TypeError('Update needs a reference and revision');
             if (item.expectedMemoryRef !== undefined) {
@@ -213,7 +253,8 @@ export function parseMemoryInput(action, raw) {
             return candidate;
         });
         const relations = array(input.relations, 20).map(value => {
-            const item = object(value, ['localRef', 'leftMemoryRef', 'rightMemoryRef', 'predicate', 'evidenceRefs']);
+            const item = object(value, ['localRef', 'leftMemoryRef', 'rightMemoryRef', 'predicate', 'evidenceRefs',
+                'evidenceSpans', 'identityQualifiers', 'rationale']);
             if (typeof item.predicate !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/u.test(item.predicate))
                 throw new TypeError('Invalid relation predicate');
             const relation = { localRef: ref(item.localRef), predicate: item.predicate, evidenceRefs: refs(item.evidenceRefs) };
@@ -225,6 +266,20 @@ export function parseMemoryInput(action, raw) {
                 throw new TypeError('Relation needs both endpoints');
             if (relation.leftMemoryRef === relation.rightMemoryRef)
                 throw new TypeError('Relation endpoints must differ');
+            if (item.evidenceSpans !== undefined)
+                relation.evidenceSpans = evidenceSpans(item.evidenceSpans);
+            if (item.identityQualifiers !== undefined) {
+                const qualifiers = object(item.identityQualifiers);
+                if (Object.keys(qualifiers).length > 16)
+                    throw new TypeError('Too many relation qualifiers');
+                for (const [key, value] of Object.entries(qualifiers)) {
+                    text(key, 128);
+                    text(value, 512);
+                }
+                relation.identityQualifiers = qualifiers;
+            }
+            if (item.rationale !== undefined)
+                relation.rationale = text(item.rationale, 1000);
             return relation;
         });
         const localRefs = [...memories, ...relations].map(item => item.localRef);
@@ -268,7 +323,7 @@ function freeze(value) {
 /** Copy before validating so later caller mutations cannot widen an in-flight job. */
 export function freezeMemoryTaskScope(value) {
     const scope = object(structuredClone(value), ['taskId', 'operationId', 'taskKind', 'purpose', 'subject', 'bindingRef',
-        'authorizedSessionRefs', 'sourceWatermarks', 'expectedRevisions', 'callBudget']);
+        'authorizedSessionRefs', 'sourceWatermarks', 'expectedRevisions', 'callBudget', 'taxonomyVersion', 'taxonomyHash']);
     ref(scope.taskId);
     ref(scope.operationId);
     if (scope.taskKind !== 'extract' || scope.purpose !== 'memory_extraction')
@@ -290,6 +345,12 @@ export function freezeMemoryTaskScope(value) {
         integer(seq, 0);
     if (scope.expectedRevisions !== undefined)
         revisions(scope.expectedRevisions);
+    if (scope.taxonomyVersion !== undefined || scope.taxonomyHash !== undefined) {
+        text(scope.taxonomyVersion, 128);
+        if (typeof scope.taxonomyHash !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(scope.taxonomyHash)) {
+            throw new TypeError('Expected a frozen entity taxonomy hash');
+        }
+    }
     const budget = object(scope.callBudget, ['maxCalls', 'maxReferences', 'maxResultBytes']);
     integer(budget.maxCalls, 1, MEMORY_MAX_CALLS);
     integer(budget.maxReferences, 1, MEMORY_MAX_REFERENCES);

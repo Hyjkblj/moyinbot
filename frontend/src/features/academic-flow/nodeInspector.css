@@ -922,6 +922,78 @@
   transform: translateY(-50%);
 }
 
+.node-file-identity-settings {
+  gap: 10px;
+}
+
+.node-file-identity-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid #e5eaf1;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.node-file-identity-toggle > div {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.node-file-identity-toggle strong {
+  color: #172033;
+  font-size: 12px;
+}
+
+.node-file-identity-toggle small,
+.node-file-identity-fields small {
+  color: #667085;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.node-file-identity-fields {
+  display: grid;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid #e5eaf1;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.node-file-identity-fields label {
+  display: grid;
+  gap: 5px;
+}
+
+.node-file-identity-fields label > span:first-child {
+  color: #475467;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.node-file-identity-fields input:not([type="checkbox"]),
+.node-file-identity-fields select {
+  min-height: 34px;
+  width: 100%;
+  font-size: 12px;
+}
+
+.node-file-identity-check {
+  display: flex !important;
+  grid-template-columns: none !important;
+  align-items: center;
+  gap: 7px !important;
+}
+
+.node-file-identity-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: #2b74ff;
+}
+
 @media (max-width: 620px) {
   .node-inspector-revision-strip {
     grid-template-columns: auto minmax(0, 1fr);
@@ -2227,3 +2299,61 @@
 
 }
 
+
+
+.form-field-card .form-field-title-placeholder { color: #98a2b3; font-weight: 400; }
+
+.form-field-workspace { display: grid; grid-template-columns: 178px minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
+.form-field-sidebar { position: sticky; top: 8px; display: grid; align-content: start; gap: 12px; min-width: 0; padding: 10px; border: 1px solid #e3e9f1; border-radius: 13px; background: #f8fafc; }
+.form-field-sidebar-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 9px; background: #e9edf3; }
+.form-field-sidebar-tabs button { min-height: 31px; border: 0; border-radius: 7px; background: transparent; color: #667085; font-size: 12px; cursor: pointer; }
+.form-field-sidebar-tabs button.is-active { background: white; color: #175cd3; box-shadow: 0 1px 3px #1018281a; font-weight: 700; }
+.form-field-sidebar-heading { margin: 2px 0 0; color: #475467; font-size: 11px; font-weight: 700; }
+.form-field-palette { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px; }
+.form-field-palette button { min-height: 59px; display: grid; justify-items: center; align-content: center; gap: 5px; border: 1px solid #e1e7ef; border-radius: 9px; background: white; color: #475467; font-size: 11px; cursor: pointer; }
+.form-field-palette button:hover:not(:disabled) { border-color: #9ab8f5; background: #f3f7ff; color: #175cd3; }
+.form-field-palette button:disabled { opacity: .55; cursor: not-allowed; }
+.form-field-type-glyph { color: #3275f6; font-size: 18px; line-height: 1; }
+.form-field-sidebar-hint { margin: 0; color: #98a2b3; font-size: 10px; line-height: 1.55; }
+.form-field-outline { display: grid; gap: 4px; }
+.form-field-outline button { min-width: 0; display: grid; grid-template-columns: 24px minmax(0,1fr); gap: 2px 6px; padding: 8px 6px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
+.form-field-outline button:hover { background: #edf3fc; }
+.form-field-outline button > span:first-child { grid-row: span 2; color: #98a2b3; font-variant-numeric: tabular-nums; }
+.form-field-outline button > span:nth-child(2) { overflow: hidden; color: #344054; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.form-field-outline small { color: #98a2b3; font-size: 10px; }
+.form-field-outline p { color: #98a2b3; font-size: 11px; line-height: 1.5; }
+.form-field-canvas { min-width: 0; display: grid; gap: 12px; padding: 14px; border: 1px solid #e6eaf0; border-radius: 14px; background: #f1f3f6; }
+.form-field-canvas-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 3px 4px 7px; }
+.form-field-canvas-heading > div > span { color: #667085; font-size: 10px; }
+.form-field-canvas-heading h3 { margin: 3px 0 4px; color: #1d2939; font-size: 17px; }
+.form-field-canvas-heading p { display: -webkit-box; overflow: hidden; margin: 0; color: #667085; font-size: 11px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.form-field-count { flex: 0 0 auto; padding: 4px 8px; border-radius: 999px; background: white; color: #667085; font-size: 10px; }
+.form-field-canvas-list { display: grid; align-content: start; gap: 9px; min-height: 150px; }
+.form-field-canvas .form-field-card { gap: 0; padding: 0; overflow: hidden; border-color: #e3e8ef; border-radius: 11px; box-shadow: 0 1px 2px #1018280a; }
+.form-field-workspace .form-field-summary { min-height: 48px; }
+.form-field-canvas .form-field-summary-main { grid-template-columns: 24px minmax(0,1fr) auto; gap: 7px; padding: 6px 7px 6px 10px; }
+.form-field-workspace .form-field-title-control { display: flex; align-items: center; gap: 5px; }
+.form-field-question-index { flex: 0 0 auto; color: #667085; font-size: 11px; font-variant-numeric: tabular-nums; }
+.form-field-canvas .form-field-title-button { color: #344054; font-size: 13px; font-weight: 600; }
+.form-field-canvas .form-field-title-button:has(.form-field-title-placeholder) { color: #98a2b3; }
+.form-field-student-preview { display: grid; gap: 8px; padding: 3px 16px 12px 42px; }
+.form-field-preview-option { display: flex; align-items: center; gap: 9px; color: #667085; font-size: 12px; overflow-wrap: anywhere; }
+.form-field-preview-marker { width: 15px; height: 15px; flex: 0 0 15px; border: 1.5px solid #c5ced9; border-radius: 50%; }
+.form-field-preview-marker.is-checkbox { border-radius: 4px; }
+.form-field-preview-answer { min-height: 34px; display: flex; align-items: center; padding: 0 10px; border: 1px solid #e5e9ef; border-radius: 7px; color: #98a2b3; font-size: 11px; }
+.form-field-preview-answer.is-multiline { min-height: 54px; align-items: start; padding-top: 9px; }
+.form-field-card-footer { min-height: 39px; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-top: 1px solid #eef1f5; }
+.form-field-type-chip, .form-field-required-chip { padding: 3px 7px; border-radius: 999px; background: #f1f4f8; color: #667085; font-size: 10px; }
+.form-field-type-chip.is-radio { background: #edf4ff; color: #175cd3; }
+.form-field-type-chip.is-checkbox { background: #eaf8f2; color: #16845b; }
+.form-field-required-chip { background: #fff5f2; color: #c4320a; }
+.form-field-footer-spacer { flex: 1; }
+.form-field-canvas .form-field-card .form-field-edit-settings { min-height: 27px; border-color: transparent; background: transparent; color: #667085; font-size: 10px; font-weight: 500; }
+.form-field-canvas .form-field-card .form-field-edit-settings:hover { border-color: #dbe6f8; background: #f5f8ff; color: #175cd3; }
+.form-field-empty { min-height: 120px; display: grid; place-content: center; justify-items: center; gap: 5px; border: 1px dashed #cad3df; border-radius: 11px; background: #ffffffa8; color: #667085; }
+.form-field-empty > span { color: #3275f6; font-size: 21px; }
+.form-field-empty strong { font-size: 12px; }
+.form-field-empty small { font-size: 10px; }
+@media (max-width: 720px) { .form-field-workspace { grid-template-columns: minmax(0,1fr); } .form-field-sidebar { position: static; } .form-field-palette { grid-template-columns: repeat(4,minmax(0,1fr)); } .form-field-sidebar-hint { display: none; } .form-field-canvas { padding: 10px; } }
+@media (max-width: 480px) { .form-field-palette { grid-template-columns: repeat(2,minmax(0,1fr)); } .form-field-canvas .form-field-summary-main { grid-template-columns: 22px minmax(0,1fr); } .form-field-workspace .form-field-meta-toggle, .form-field-workspace .form-field-static-meta { grid-column: 2; justify-self: start; } .form-field-student-preview { padding-left: 17px; } }
+.form-field-workspace .form-field-palette button:focus-visible, .form-field-sidebar-tabs button:focus-visible, .form-field-outline button:focus-visible, .form-field-card .form-field-edit-settings:focus-visible { outline: 2px solid #6b9bff; outline-offset: 2px; }

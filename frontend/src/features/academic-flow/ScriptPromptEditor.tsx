@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -38,7 +39,7 @@ export function ScriptPromptEditor({ label, value, disabled, minimumLength = 0, 
       onKeyDown={event => event.stopPropagation()}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); dialog.current?.close(); }}>
       <header><div><h2 id={titleId}>{label}</h2><span>纯文本编辑，保留原始换行和缩进。</span></div>
-        <button type="button" aria-label="关闭提示词编辑" onClick={() => dialog.current?.close()}>×</button>
+        <DialogCloseButton type="button" aria-label="关闭提示词编辑" onClick={() => dialog.current?.close()} />
       </header>
       <div className="script-prompt-body">
         <textarea ref={input} aria-label={label} spellCheck={false} maxLength={maximumLength}

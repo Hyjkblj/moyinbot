@@ -14,7 +14,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes.auth import set_session_cookie, set_teacher_session_cookie
+from app.api.routes.auth import replace_browser_session
 from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, StateUnavailable
@@ -68,6 +68,7 @@ from app.services.bot_integration import (
     BotBindingError,
     BotOperatorBindingError,
     BotSsoError,
+    BotSsoPasswordRequired,
     consume_bind_code,
     consume_sso_token,
     create_bind_code,
@@ -80,10 +81,9 @@ from app.services.bot_integration import (
 from app.services.bot_request_auth import verify_bot_request
 from app.services.personal_filling import validate_with_filling_preview
 from app.services.security import (
-    create_session,
-    create_teacher_session,
     get_current_super_admin,
     get_current_teacher,
+    get_teacher_management_access,
 )
 
 BOT_RESPONSE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -319,12 +319,13 @@ def _active_account(role: str, account_id: int) -> bool:
 @router.post("/bind-codes")
 def issue_bind_code(
     payload: BindCodeRequest,
-    teacher: Annotated[dict[str, object], Depends(get_current_teacher)],
+    teacher: Annotated[dict[str, object], Depends(get_teacher_management_access)],
 ) -> dict[str, object]:
     """Issue a one-time code from the Moyin teacher console."""
     account = payload.account.strip()
     name = payload.name.strip()
-    if payload.role == "student" and teacher.get("role") != "super_admin":
+    manages_accounts = "account.manage" in teacher["managementCapabilities"]
+    if payload.role == "student" and not manages_accounts:
         raise HTTPException(status_code=403, detail="仅超级管理员可以为学生生成绑定码")
     with get_connection() as connection:
         if payload.role == "student":
@@ -348,7 +349,7 @@ def issue_bind_code(
             ).fetchone()
             if (
                 row is not None
-                and teacher.get("role") != "super_admin"
+                and not manages_accounts
                 and int(row["id"]) != int(teacher["id"])
             ):
                 raise HTTPException(status_code=403, detail="教师只能为自己生成绑定码")
@@ -1057,6 +1058,8 @@ def bot_sso_url(
             binding_id=str(identity["bindingId"]),
             redirect_path=redirect_path, _authorization=identity,
         )
+    except BotSsoPasswordRequired:
+        return JSONResponse({"url": f"{base}/login", "expiresAt": None})
     except BotSsoError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     url = f"{base}/api/bot/sso/consume?token={quote(token, safe='')}"
@@ -1129,10 +1132,7 @@ def consume_sso(
     if not _active_account(str(identity["role"]), int(identity["accountId"])):
         raise HTTPException(status_code=401, detail="Moyin 账号已停用")
     redirect = RedirectResponse(identity["redirectPath"], status_code=303)
-    if identity["role"] == "student":
-        set_session_cookie(redirect, str(identity["sessionToken"]))
-    else:
-        set_teacher_session_cookie(redirect, str(identity["sessionToken"]))
+    replace_browser_session(redirect, request, identity["role"], str(identity["sessionToken"]))
     return redirect
 
 

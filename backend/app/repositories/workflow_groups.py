@@ -25,49 +25,50 @@ def _group_view(row: sqlite3.Row) -> dict[str, object]:
 
 
 def _select_group(
-    connection: sqlite3.Connection, group_id: str, teacher_id: int
+    connection: sqlite3.Connection, group_id: str, teacher_id: int | str
 ) -> sqlite3.Row | None:
     return connection.execute(
         """
         SELECT g.*, COUNT(f.id) AS flow_count
         FROM flow_groups g
         LEFT JOIN flows f ON f.group_id = g.id AND f.kind = 'normal' AND f.status != 'archived'
-        WHERE g.id = ? AND g.owner_teacher_id = ?
+        WHERE g.id = ? AND COALESCE(g.owner_user_id, CAST(g.owner_teacher_id AS TEXT)) = ?
         GROUP BY g.id
         """,
-        (group_id, teacher_id),
+        (group_id, str(teacher_id)),
     ).fetchone()
 
 
 def require_owned_workflow_group(
-    connection: sqlite3.Connection, group_id: str, teacher_id: int
+    connection: sqlite3.Connection, group_id: str, teacher_id: int | str
 ) -> sqlite3.Row:
     row = connection.execute(
-        "SELECT * FROM flow_groups WHERE id = ? AND owner_teacher_id = ?",
-        (group_id, teacher_id),
+        """SELECT * FROM flow_groups WHERE id = ?
+           AND COALESCE(owner_user_id, CAST(owner_teacher_id AS TEXT)) = ?""",
+        (group_id, str(teacher_id)),
     ).fetchone()
     if row is None:
         raise KeyError(group_id)
     return row
 
 
-def list_workflow_groups(teacher_id: int) -> list[dict[str, object]]:
+def list_workflow_groups(teacher_id: int | str) -> list[dict[str, object]]:
     with get_connection() as connection:
         rows = connection.execute(
             """
             SELECT g.*, COUNT(f.id) AS flow_count
             FROM flow_groups g
             LEFT JOIN flows f ON f.group_id = g.id AND f.kind = 'normal' AND f.status != 'archived'
-            WHERE g.owner_teacher_id = ?
+            WHERE COALESCE(g.owner_user_id, CAST(g.owner_teacher_id AS TEXT)) = ?
             GROUP BY g.id
             ORDER BY g.created_at, g.id
             """,
-            (teacher_id,),
+            (str(teacher_id),),
         ).fetchall()
     return [_group_view(row) for row in rows]
 
 
-def create_workflow_group(name: str, teacher_id: int) -> dict[str, object]:
+def create_workflow_group(name: str, teacher_id: int | str) -> dict[str, object]:
     group_name = name.strip()
     if not group_name or len(group_name) > 60:
         raise ValueError("分组名称不能为空且不能超过 60 个字符")
@@ -79,10 +80,11 @@ def create_workflow_group(name: str, teacher_id: int) -> dict[str, object]:
             connection.execute(
                 """
                 INSERT INTO flow_groups
-                    (id, owner_teacher_id, name, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                    (id, owner_teacher_id, owner_user_id, name, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (group_id, teacher_id, group_name, now, now),
+                (group_id, teacher_id if isinstance(teacher_id, int) else None,
+                 teacher_id if isinstance(teacher_id, str) else None, group_name, now, now),
             )
             connection.execute(
                 """
@@ -101,7 +103,7 @@ def create_workflow_group(name: str, teacher_id: int) -> dict[str, object]:
 
 
 def rename_workflow_group(
-    group_id: str, name: str, teacher_id: int
+    group_id: str, name: str, teacher_id: int | str
 ) -> dict[str, object]:
     group_name = name.strip()
     if not group_name or len(group_name) > 60:
@@ -139,7 +141,7 @@ def rename_workflow_group(
     return _group_view(row)
 
 
-def delete_workflow_group(group_id: str, teacher_id: int) -> None:
+def delete_workflow_group(group_id: str, teacher_id: int | str) -> None:
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -162,7 +164,7 @@ def delete_workflow_group(group_id: str, teacher_id: int) -> None:
 
 
 def move_flow_to_group(
-    flow_id: str, group_id: str | None, teacher_id: int
+    flow_id: str, group_id: str | None, teacher_id: int | str
 ) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:

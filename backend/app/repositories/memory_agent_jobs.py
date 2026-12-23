@@ -70,7 +70,8 @@ def _session_root_candidates():
 
 def _completed_flow_events(connection, meta: dict, events: list[dict]) -> list[dict]:
     flow = meta.get("flow")
-    if not isinstance(flow, dict) or not any(event.get("eventType") == "flow.completed" for event in events):
+    completion_types = {"flow.completed", "task.completed"}
+    if not isinstance(flow, dict) or not any(event.get("eventType") in completion_types for event in events):
         return []
     instance_id = flow.get("flowInstanceId")
     if not isinstance(instance_id, str) or not _REF.fullmatch(instance_id):
@@ -80,10 +81,13 @@ def _completed_flow_events(connection, meta: dict, events: list[dict]) -> list[d
     ).fetchone()
     if instance is None or not instance["completed_at"]:
         return []
-    completion_key = f"flow-completed:{instance_id}:{instance['completed_at']}"
+    completion_keys = {
+        f"flow-completed:{instance_id}:{instance['completed_at']}",
+        f"task-completed:{instance_id}:{instance['completed_at']}",
+    }
     through = next((
         index for index, event in enumerate(events, 1)
-        if event.get("eventType") == "flow.completed" and event.get("idempotencyKey") == completion_key
+        if event.get("eventType") in completion_types and event.get("idempotencyKey") in completion_keys
         and queries._eligible(event)
     ), 0)
     if not through:

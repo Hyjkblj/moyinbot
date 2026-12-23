@@ -22,8 +22,13 @@ from typing import Any
 from app.core.database import get_connection
 from app.core.extension_state import current_state, state_root, subject_key
 from app.domain.form_fields import FormFieldConfigError, normalize_form_fields
+from app.domain.memory_entity_graph import (
+    EntityGraphError,
+    taxonomy_snapshot,
+    validate_taxonomy_scope,
+)
 from app.domain.memory_semantic_parts import normalize_predicate
-from app.repositories import memory_flow_sessions
+from app.repositories import memory_flow_sessions, unified_memory_sources, users
 from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
 
 MAX_RESPONSE_BYTES = 32768
@@ -89,24 +94,41 @@ def authorize_scope(scope, *, connection=None) -> str:
         raise MemoryAccessError("forbidden")
     if not _ref(scope.get("taskId")) or not _ref(scope.get("operationId")):
         raise MemoryAccessError("invalid_request")
+    try:
+        validate_taxonomy_scope(scope)
+    except EntityGraphError as error:
+        raise MemoryAccessError(error.status, error.code) from error
     subject = scope.get("subject")
     if not isinstance(subject, dict) or set(subject) != {"userId", "accountGeneration"}:
         raise MemoryAccessError("forbidden")
     user = subject.get("userId")
-    if not isinstance(user, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", user) or int(user) >= 2**63:
+    if not isinstance(user, str) or not _ref(user):
         raise MemoryAccessError("forbidden")
-    try:
-        identity = subject_key("student", int(user), connection)
-    except (ValueError, KeyError) as exc:
-        raise MemoryAccessError("forbidden") from exc
-    if identity != "student:" + user + ":" + str(subject.get("accountGeneration")):
-        raise MemoryAccessError("forbidden")
+    if user.startswith("u_"):
+        try:
+            identity = users.resolve_user_subject(user, subject["accountGeneration"])["subjectKey"]
+        except (ValueError, KeyError) as exc:
+            raise MemoryAccessError("forbidden") from exc
+        if (scope.get("bindingRef") is not None
+                or current_state().get(f"subjects/{identity}/profile", {}).get("enabled") is False):
+            raise MemoryAccessError("forbidden")
+    else:
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", user) or int(user) >= 2**63:
+            raise MemoryAccessError("forbidden")
+        try:
+            identity = subject_key("student", int(user), connection)
+        except (ValueError, KeyError) as exc:
+            raise MemoryAccessError("forbidden") from exc
+        if identity != "student:" + user + ":" + str(subject.get("accountGeneration")):
+            raise MemoryAccessError("forbidden")
     sessions = scope.get("authorizedSessionRefs")
     watermarks = scope.get("sourceWatermarks")
     if (not isinstance(sessions, list) or len(sessions) > 64 or not all(_ref(s) for s in sessions)
             or len(sessions) != len(set(sessions)) or not isinstance(watermarks, dict)
             or set(watermarks) != set(sessions) or any(type(v) is not int or v < 0 for v in watermarks.values())):
         raise MemoryAccessError("invalid_request")
+    if any(ref.startswith(unified_memory_sources.SESSION_PREFIX) != user.startswith("u_") for ref in sessions):
+        raise MemoryAccessError("forbidden")
     budget = scope.get("callBudget")
     limits = {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608}
     if (not isinstance(budget, dict) or set(budget) != set(limits)
@@ -218,6 +240,15 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
     subject = authorize_scope(scope, connection=connection)
     if not _ref(session_ref) or session_ref not in scope["authorizedSessionRefs"]:
         raise MemoryAccessError("forbidden")
+    if session_ref.startswith(unified_memory_sources.SESSION_PREFIX):
+        if flow_only or retained_oa:
+            raise MemoryAccessError("forbidden")
+        if scope["sourceWatermarks"][session_ref] != 1:
+            raise MemoryAccessError("stale_reference")
+        meta, event = unified_memory_sources.source_records(subject, scope["subject"], session_ref, connection=connection)
+        source_hash = digest({"meta": meta, "events": [event]})
+        return {"meta": meta, "events": [event], "asOfSessionSeq": 1, "coverage": "complete",
+                "sessionHash": source_hash, "sourceVersion": f"{session_ref}:1:{source_hash}", "subjectKey": subject}
     flow_path = state_root() / "sessions" / "flow" / (session_ref + ".jsonl")
     if not flow_only and session_ref.startswith("stubuddy-"):
         from app.repositories.stubuddy import source_records
@@ -367,8 +398,9 @@ def _eligible(event):
             and event.get("quality", {}).get("time") == "source")
 
 
-def collect_evidence(scope, refs, source_sessions=None, *, retained_web_evidence=False):
-    authorize_scope(scope)
+def collect_evidence(scope, refs, source_sessions=None, *, retained_web_evidence=False,
+                     read_cache=None, connection=None):
+    authorize_scope(scope, connection=connection)
     if not isinstance(refs, (list, tuple)) or len(refs) > 64 or not all(_ref(r) for r in refs):
         raise MemoryAccessError("invalid_request")
     sessions = scope["authorizedSessionRefs"] if source_sessions is None else source_sessions
@@ -377,7 +409,14 @@ def collect_evidence(scope, refs, source_sessions=None, *, retained_web_evidence
     found = {}
     snapshots = {}
     for sid in sessions:
-        snapshot = load_session(scope, sid, retained_web_evidence=retained_web_evidence)
+        cache_key = ("session", digest(scope["subject"]), scope["purpose"], sid,
+                     scope["sourceWatermarks"][sid], retained_web_evidence)
+        snapshot = read_cache.get(cache_key) if read_cache is not None else None
+        if snapshot is None:
+            snapshot = load_session(scope, sid, retained_web_evidence=retained_web_evidence,
+                                    connection=connection)
+            if read_cache is not None:
+                read_cache[cache_key] = snapshot
         snapshots[sid] = snapshot
         for event in snapshot["events"]:
             if event["eventId"] not in refs:
@@ -392,7 +431,14 @@ def collect_evidence(scope, refs, source_sessions=None, *, retained_web_evidence
                 "evidenceEligible": True}
     for ref in set(refs) - found.keys():
         from app.repositories.memory_document_sources import resolve_fragment
-        item = resolve_fragment(scope, ref, snapshots)
+        cache_key = ("fragment", ref, tuple((sid, value["sourceVersion"])
+                                           for sid, value in sorted(snapshots.items())))
+        if read_cache is not None and cache_key in read_cache:
+            item = read_cache[cache_key]
+        else:
+            item = resolve_fragment(scope, ref, snapshots, connection=connection)
+            if read_cache is not None:
+                read_cache[cache_key] = item
         if item is not None and item["sessionRef"] in sessions:
             found[ref] = item
     if set(found) != set(refs):
@@ -443,22 +489,39 @@ def _key():
 def issue_result_evidence(response, scope):
     """Pin only references exposed in a bounded host response, before model use."""
     refs = response.get("evidenceRefs", [])
-    if not refs:
+    graph_enabled = validate_taxonomy_scope(scope)
+    data = response.get("data", {})
+    rows = data.get("memories", data.get("entities", []))
+    if not refs and not (graph_enabled and rows):
         return
     subject = authorize_scope(scope)
     tx = current_state()
     key = "subjects/" + subject + "/memoryAgent/issued/" + digest(scope)
     old = tx.get(key, {})
     issued = old.get("evidence", {})
-    for ref, item in collect_evidence(scope, refs).items():
+    evidence = collect_evidence(scope, refs)
+    for ref, item in evidence.items():
         expected = {"eventHash": item["eventHash"], "sourceVersion": item["sourceVersion"]}
         if ref in issued and issued[ref] != expected:
             raise MemoryAccessError("stale_reference")
         issued[ref] = expected
     if len(issued) > scope["callBudget"]["maxReferences"]:
         raise MemoryAccessError("limit_exceeded")
-    tx.put(key, {"subjectKey": subject, "createdAt": old.get("createdAt", now()), "evidence": issued,
-                 "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat()})
+    record = {**old, "subjectKey": subject, "createdAt": old.get("createdAt", now()),
+              "evidence": issued,
+              "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat()}
+    if graph_enabled:
+        memories = dict(old.get("memories", {}))
+        for row in rows:
+            memories[row["memoryRef"]] = row["revision"]
+        record["memories"] = memories
+    data = response.get("data", {})
+    if graph_enabled and ("events" in data or "fragments" in data):
+        from app.repositories.memory_entity_evidence import issue_source_spans
+        issue_source_spans(response, scope, evidence, record)
+    if len(set(issued) | set(record.get("memories", {})) | set(record.get("sourceEvidence", {}))) > scope["callBudget"]["maxReferences"]:
+        raise MemoryAccessError("limit_exceeded")
+    tx.put(key, record)
 
 
 def _cursor(scope, action, filters, content_hash, index):
@@ -488,9 +551,10 @@ def _offset(scope, action, filters, content_hash, cursor):
 
 
 def _page_metadata(action, page, evidence, versions):
-    if action in {"search_memories", "get_memory_details"}:
+    if action in {"search_memories", "get_memory_details", "search_entities"}:
         evidence = sorted({ref for row in page for ref in row.get("evidenceRefs", [])})
-        versions = sorted({version for row in page for version in [str(row["memoryRef"]) + ":" + str(row["revision"]), *row.get("sourceVersions", [])]})
+        versions = sorted({version for row in page for version in [
+            str(row["memoryRef"]) + ":" + str(row["revision"]), *row.get("sourceVersions", [])]})
     return evidence, versions
 
 
@@ -534,14 +598,42 @@ def _matches(query, value):
 
 
 def _inputs(action, input):
-    keys = {"get_session_events": {"sessionRef", "fromSeq", "throughSeq", "cursor"},
+    keys = {"get_entity_taxonomy": set(),
+            "get_session_events": {"sessionRef", "fromSeq", "throughSeq", "cursor"},
             "search_sessions": {"query", "sessionType", "occurredFrom", "occurredTo", "flowRef", "cursor"},
             "search_memories": {"query", "memoryType", "statuses", "validAt", "sourceSessionRef", "cursor"},
+            "search_entities": {"entityType", "name", "identifiers", "qualifiers", "cursor"},
             "get_memory_details": {"memoryRefs"}}
     if not isinstance(input, dict) or set(input) - keys.get(action, set()):
         raise MemoryAccessError("invalid_request")
     if "query" in input and (not isinstance(input["query"], str) or len(input["query"]) > 2000):
         raise MemoryAccessError("invalid_request")
+    if action == "search_entities":
+        from app.domain.memory_entity_graph import entity_definition
+
+        entity_type = input.get("entityType")
+        if not isinstance(entity_type, str):
+            raise MemoryAccessError("invalid_request")
+        try:
+            definition = entity_definition(entity_type)
+        except ValueError as exc:
+            raise MemoryAccessError("invalid_request") from exc
+        if definition.get("projectionRole") != "entity":
+            raise MemoryAccessError("invalid_request")
+        for field, allowed in (("identifiers", set(definition["stableIdentifierKeys"])
+                                | set(definition["identifierScopeKeys"])),
+                               ("qualifiers", set(definition["requiredIdentityQualifiers"]))):
+            values = input.get(field, {})
+            if (not isinstance(values, dict) or len(values) > 16
+                    or not set(values) <= allowed
+                    or any(not isinstance(key, str) or not isinstance(value, str)
+                           or not value.strip() or len(value) > 512 for key, value in values.items())):
+                raise MemoryAccessError("invalid_request")
+        name = input.get("name")
+        if name is not None and (not isinstance(name, str) or not name.strip() or len(name) > 512):
+            raise MemoryAccessError("invalid_request")
+        if not name and not input.get("identifiers"):
+            raise MemoryAccessError("invalid_request")
     for key in ["occurredFrom", "occurredTo", "validAt"]:
         if key in input:
             _time(input[key])
@@ -552,9 +644,9 @@ def _inputs(action, input):
 
 def simple_form_submission(events):
     """Only a routing hint. The read must still bind the evidence to the published version."""
-    if (not events or len(events) > PAGE_SIZE or events[-1].get("eventType") != "flow.completed"
+    if (not events or len(events) > PAGE_SIZE or events[-1].get("eventType") not in {"flow.completed", "task.completed"}
             or any(event.get("eventType") not in {
-                "flow.entered", "flow.node_submitted", "flow.node_approved", "flow.completed",
+                "flow.entered", "flow.node_submitted", "flow.node_approved", "flow.completed", "task.completed",
             } or event.get("contentOmitted") for event in events)):
         return None
     submitted = [event for event in events if event.get("eventType") == "flow.node_submitted"]
@@ -633,6 +725,74 @@ def _structured_form(event, student_id):
 def _query(action, input, scope):
     subject = authorize_scope(scope)
     filters = _inputs(action, input)
+    if action == "get_entity_taxonomy":
+        return result("ok", taxonomy_snapshot())
+    if action == "search_entities":
+        from app.domain.memory_entity_graph import entity_definition, normalize_name
+
+        definition = entity_definition(input["entityType"])
+        wanted_identifiers = input.get("identifiers", {})
+        wanted_qualifiers = input.get("qualifiers", {})
+        name = normalize_name(input.get("name", "")) if input.get("name") else None
+        stable_keys = set(definition["stableIdentifierKeys"])
+        identifiers_complete = bool(stable_keys) and stable_keys <= set(wanted_identifiers)
+        required_qualifiers = set(definition["requiredIdentityQualifiers"])
+        scope_complete = required_qualifiers <= set(wanted_qualifiers)
+        refs = [key.rsplit("/", 1)[-1] for key, row in current_state().scan(
+            "subjects/" + subject + "/memories/")
+            if isinstance(row, dict) and row.get("status") in {"active", "proposed", "superseded"}]
+        rows, issues, versions = [], [], []
+        for memory_ref in refs:
+            try:
+                record = memory_record(scope, memory_ref)
+            except MemoryAccessError as error:
+                if error.status in {"forbidden", "stale_reference"}:
+                    issues.append({"code": error.status})
+                    continue
+                issues.append({"code": error.code})
+                continue
+            content = record.get("content") if isinstance(record, dict) else None
+            if (not isinstance(content, dict) or content.get("category") != "entity"
+                    or content.get("entityType") != input["entityType"]
+                    or record.get("entityGraph", {}).get("projectionRole") == "source_anchor"):
+                continue
+            stored_identifiers = content.get("identifiers", {})
+            stored_qualifiers = content.get("qualifiers", {})
+            if any(stored_identifiers.get(key) != value for key, value in wanted_identifiers.items()):
+                continue
+            if any(stored_qualifiers.get(key) != value for key, value in wanted_qualifiers.items()):
+                continue
+            names = [content.get("name"), *content.get("aliases", [])]
+            name_match = name is not None and any(
+                isinstance(value, str) and normalize_name(value) == name for value in names)
+            if not name_match and not (identifiers_complete and scope_complete and wanted_identifiers):
+                continue
+            row = {key: record.get(key) for key in (
+                "memoryRef", "revision", "memoryType", "status", "sourceSessionRefs", "sourceVersions",
+                "evidenceRefs", "evidenceVerified")}
+            row.update({
+                "entityType": content["entityType"], "entityKind": content.get("entityKind"),
+                "name": content.get("name"), "identifiers": stored_identifiers,
+                "qualifiers": stored_qualifiers,
+                "identityStatus": record.get("entityGraph", {}).get("identityStatus", "candidate"),
+                "matchKind": "stable_identifier_candidate" if identifiers_complete and scope_complete
+                and wanted_identifiers else "exact_name_candidate",
+            })
+            rows.append(row)
+            versions.extend(record.get("sourceVersions", []))
+        rows.sort(key=lambda row: (row["name"] or "", row["memoryRef"]))
+        filters = {key: value for key, value in input.items() if key != "cursor"}
+        content_hash = digest(rows)
+        offset = _offset(scope, action, filters, content_hash, input.get("cursor"))
+        status = "partial" if issues else "ok"
+        response = _bounded_page(scope, action, {**filters, "cursor": None}, rows[offset:],
+                                 content_hash, "entities", status=status, issues=issues,
+                                 versions=versions)
+        if response.get("nextCursor"):
+            response["nextCursor"] = _cursor(
+                scope, action, filters, content_hash,
+                offset + len(response["data"]["entities"]))
+        return response
     if action == "get_session_events":
         snapshot = load_session(scope, input.get("sessionRef"))
         lower, upper = input.get("fromSeq", 1), input.get("throughSeq", snapshot["asOfSessionSeq"])
@@ -662,7 +822,8 @@ def _query(action, input, scope):
                         del response["data"]["structuredForm"]
         return response
     if action == "search_sessions":
-        if input.get("sessionType") not in {None, "astrbot_chat", "moyin_flow_task", "stubuddy_chat"}:
+        if input.get("sessionType") not in {None, "astrbot_chat", "moyin_flow_task", "stubuddy_chat",
+                                            unified_memory_sources.SESSION_TYPE}:
             raise MemoryAccessError("invalid_request")
         rows, versions, issues = [], [], [{"code": "semantic_index_unavailable"}]
         snapshots = []

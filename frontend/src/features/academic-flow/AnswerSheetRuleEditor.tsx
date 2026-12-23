@@ -97,9 +97,9 @@ export function AnswerSheetRuleEditor({ config, formSources, onChange, disabled 
     <legend>显示规则</legend>
     {config.questions.map((question, index) => {
       const earlier: Source[] = config.questions.slice(0, index).map((q: AnswerSheetQuestion, i) => ({
-        key: "q:" + q.id, label: "第 " + (i + 1) + " 题 · " + q.id,
+        key: "q:" + q.id, label: "第 " + (i + 1) + " 题",
         ref: { kind: "question", questionId: q.id }, type: q.type,
-        options: q.type === "fill_blank" ? [] : q.options.map(o => ({ id: o.id, label: o.content })),
+        options: q.type === "fill_blank" ? [] : q.options.map((o, optionIndex) => ({ id: o.id, label: o.content.trim() || `选项 ${optionIndex + 1}` })),
       }));
       const sources: Source[] = [...earlier, ...formSources.map(f => ({
         key: "f:" + JSON.stringify([f.nodeId, f.fieldId]),
@@ -109,7 +109,7 @@ export function AnswerSheetRuleEditor({ config, formSources, onChange, disabled 
       }))];
       const value = rules.visibleWhen[question.id];
       return <section key={question.id}>
-        <strong>第 {index + 1} 题 · {question.id}</strong>
+        <strong>第 {index + 1} 题</strong>
         {value ? <><RuleTree value={value} sources={sources} onChange={next => setRule(question.id, next)} />
           <button type="button" onClick={() => setRule(question.id)}>改为始终显示</button></> :
           <><span>始终显示</span><button type="button" disabled={!sources.length}
@@ -117,6 +117,6 @@ export function AnswerSheetRuleEditor({ config, formSources, onChange, disabled 
       </section>;
     })}
     {Object.keys(rules.visibleWhen).filter(id => !config.questions.some(q => q.id === id)).map(id =>
-      <p role="alert" key={id}>规则目标 {id} 已被删除。<button type="button" onClick={() => setRule(id)}>移除失效规则</button></p>)}
+      <p role="alert" key={id}>有一条规则关联的题目已被删除。<button type="button" onClick={() => setRule(id)}>移除失效规则</button></p>)}
   </fieldset>;
 }

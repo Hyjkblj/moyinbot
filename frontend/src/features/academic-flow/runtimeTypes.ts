@@ -61,8 +61,22 @@ export type RuntimeScanFile = {
   sizeBytes: number;
 };
 
+export type MemoryAuditField = {
+  locator: { fieldId?: string; fileId?: string; sheet?: string; cell?: string; headerCell?: string; part?: number;
+    format?: string; page?: number; block?: number; row?: number; column?: number; line?: number; textStart?: number; textEnd?: number };
+  excerpt?: string;
+  label: string;
+  status: "matched" | "no_comparable" | "unaligned" | "conflict" | "confirmed" | "reviewing";
+};
+
+export const memoryAuditLabels: Record<MemoryAuditField["status"], string> = {
+  matched: "一致", no_comparable: "无可比记忆", unaligned: "未能对齐",
+  conflict: "待确认", confirmed: "已确认", reviewing: "审核中",
+};
+
 export type RuntimeNodeAudit = {
-  consistencyOutcome?: "pending" | "inconclusive" | "conflict" | "step_passed" | null;
+  fieldResults?: MemoryAuditField[];
+  consistencyOutcome?: "pending" | "inconclusive" | "incomplete" | "conflict" | "step_passed" | "passed" | null;
   attemptCount: number;
   canRetry: boolean;
   details: Record<string, unknown> | null;
@@ -134,7 +148,10 @@ export type RuntimeAuditHistoryEntry = {
 export type ExcelMemoryState = {
   status: "queued" | "running" | "ready" | "empty" | "failed";
   originalDownloaded: boolean;
-  copy: { fileId: string; fileName: string; sizeBytes: number; downloaded: boolean; confirmed: boolean } | null;
+  copy: {
+    fileId: string; fileName: string; sizeBytes: number; downloaded: boolean; confirmed: boolean;
+    memoryHeaders?: { sheet: string; headerCell: string; label: string; detail: string; title?: string }[];
+  } | null;
 };
 
 export type RuntimeNodeInstance = {
@@ -158,6 +175,7 @@ export type RuntimeNodeInstance = {
   draftRevision?: number;
   memoryPrefillStatus?: "queued" | "running" | "completed" | "failed" | null;
   draftMemoryFill?: { fieldId: string; status: "active" | "proposed"; sourceDescription: string }[];
+  submissionMemoryFill?: RuntimeNodeInstance["draftMemoryFill"];
   draftMemoryFileSources?: {
     fieldId: string;
     fieldLabel: string;

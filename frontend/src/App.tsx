@@ -17,8 +17,7 @@ import {
 import { WorkflowTemplatesPage } from "./features/academic-flow/WorkflowTemplatesPage";
 import { StudentRuntimePage } from "./features/academic-flow/StudentRuntimePage";
 import type { RuntimeFlowInstance } from "./features/academic-flow/runtimeTypes";
-import { DatabaseAdminPage } from "./features/admin/DatabaseAdminPage";
-import { TeacherInvitationsAdminPage } from "./features/admin/TeacherInvitationsAdminPage";
+import { SystemAdminCenter, type AdminSection } from "./features/admin/SystemAdminCenter";
 import { FillView, SettingsView, StatsView } from "./features/collection/CollectionViews";
 import { EditView } from "./features/editor/EditView";
 import { AcademicFlowView } from "./features/home/HomeView";
@@ -26,13 +25,13 @@ import { OssMaterialLibraryView } from "./features/home/OssMaterialLibraryView";
 import { TopBar } from "./features/workspace/TopBar";
 import { LoginView, PasswordChangeView, PasswordResetView } from "./features/auth/AuthViews";
 import { AuthPortal } from "./features/auth/AuthPortal";
-import { FreshLoginPortal } from "./features/auth/FreshLoginPortal";
 import { SmsPasswordRecovery } from "./features/auth/SmsPasswordRecovery";
 import { StudentAccountPage } from "./features/auth/StudentAccountPage";
+import { taskApi } from "./features/tasks/taskApi";
+import { WorkspaceSidebarTrigger } from "./features/home/WorkspaceSidebar";
 import { StudentPasswordChangeForm } from "./features/auth/StudentPasswordChangeForm";
 import { TeacherInvitationRegistrationPage } from "./features/auth/TeacherInvitationRegistrationPage";
-import { authApi, type AuthIdentity, type AuthRole } from "./features/auth/authApi";
-import { taskApi } from "./features/tasks/taskApi";
+import { authApi, AuthApiError, type AccountSession, type AuthIdentity, type AuthRole } from "./features/auth/authApi";
 import { initialAccounts, initialStudents } from "./data/mockData";
 import type {
   AcademicProcess,
@@ -43,6 +42,7 @@ import type {
   Tab,
 } from "./types";
 import { makeFileName } from "./utils/fileName";
+import { UnifiedWorkspaceShell, type WorkspaceSection } from "./features/workspace/UnifiedWorkspaceShell";
 
 type AppRoute = {
   processId: string | null;
@@ -77,14 +77,43 @@ function getRouteFromPathname(): AppRoute {
   if (window.location.pathname === "/") {
     window.history.replaceState(null, "", "/login");
   }
+  const legacySection = new Map([
+    ["/student", "flows"], ["/academic-flow", "academic"], ["/workflow-templates", "templates"],
+    ["/materials", "oss"], ["/tasks", "flows"], ["/drive", "oss"], ["/memory", "memory"],
+  ]).get(window.location.pathname.replace(/\/$/, ""));
+  if (legacySection) {
+    const query = new URLSearchParams(window.location.search);
+    query.set("section", legacySection);
+    query.delete("from");
+    window.history.replaceState(null, "", "/workspace?" + query);
+  }
+  const academicFlowMatch = window.location.pathname.match(/^\/academic-flow\/([^/]+)$/);
+  if (academicFlowMatch) {
+    window.history.replaceState(null, "", `/workspace?section=academic&flowId=${academicFlowMatch[1]}`);
+  }
   const pathname = window.location.pathname;
   const base = {
     processId: null,
     studentInstanceId: null,
     teacherInvitationToken: null,
   };
-  if (pathname === "/workflow-templates") {
-    return { ...base, authRole: "teacher", screen: "workflowTemplates" };
+  if (pathname === "/workspace") {
+    const query = new URLSearchParams(window.location.search);
+    const requested = query.get("section");
+    const section = requested === "memory" || requested === "academic" || requested === "templates" || requested === "oss"
+      ? requested : "flows";
+    const runtimeId = section === "flows" ? query.get("instanceId") : null;
+    const screen = runtimeId ? "academicFlowStudentRuntime" : section === "memory" || section === "flows" ? "studentHome"
+      : section === "templates" ? "workflowTemplates"
+        : section === "academic" ? (query.has("flowId") ? "academicFlowDetail" : "academicFlow")
+          : "home";
+    return {
+      ...base,
+      processId: screen === "academicFlowDetail" ? query.get("flowId") : null,
+      studentInstanceId: runtimeId,
+      authRole: "student",
+      screen,
+    };
   }
   if (pathname === "/login") {
     // 学生与教师共用 /login；?role=teacher 时按教师身份渲染同一个登录页。
@@ -113,14 +142,8 @@ function getRouteFromPathname(): AppRoute {
       teacherInvitationToken: decodeURIComponent(teacherInvitationMatch[1]),
     };
   }
-  if (pathname === "/student") {
-    return { ...base, authRole: "student", screen: "studentHome" };
-  }
   if (pathname === "/student/change-password") {
     return { ...base, authRole: "student", screen: "studentChangePassword" };
-  }
-  if (pathname === "/academic-flow") {
-    return { ...base, authRole: "teacher", screen: "academicFlow" };
   }
   if (pathname === "/profile") {
     return { ...base, authRole: "teacher", screen: "profile" };
@@ -130,6 +153,12 @@ function getRouteFromPathname(): AppRoute {
   }
   if (pathname === "/admin/database") {
     return { ...base, authRole: "teacher", screen: "adminDatabase" };
+  }
+  if (pathname === "/admin/users") {
+    return { ...base, authRole: "teacher", screen: "adminUsers" };
+  }
+  if (pathname === "/admin/audit-scripts") {
+    return { ...base, authRole: "teacher", screen: "adminAuditScripts" };
   }
   if (pathname === "/admin/teacher-invitations") {
     return { ...base, authRole: "teacher", screen: "teacherInvitationsAdmin" };
@@ -145,16 +174,6 @@ function getRouteFromPathname(): AppRoute {
     };
   }
 
-  const detailMatch = pathname.match(/^\/academic-flow\/([^/]+)$/);
-  if (detailMatch) {
-    return {
-      ...base,
-      processId: decodeURIComponent(detailMatch[1]),
-      authRole: "teacher",
-      screen: "academicFlowDetail",
-    };
-  }
-
   return { ...base, authRole: "teacher", screen: "home" };
 }
 
@@ -163,6 +182,38 @@ function pushAppPath(pathname: string) {
     window.history.pushState(null, "", pathname);
   }
 }
+
+function loginDestination(path: string | null, role: AuthRole): string | null {
+  if (!path) return null;
+  let destination: URL;
+  try { destination = new URL(path, window.location.origin); }
+  catch { return null; }
+  if (destination.origin !== window.location.origin) return null;
+  if (destination.pathname === "/workspace") {
+    const section = destination.searchParams.get("section");
+    return ["flows", "memory", "academic", "templates", "oss"].includes(section ?? "flows")
+      ? destination.pathname + destination.search : null;
+  }
+  const known = role === "teacher"
+    ? ["/academic-flow", "/materials", "/workflow-templates", "/profile", "/admin/users", "/admin/database", "/admin/teacher-invitations", "/admin/audit-scripts", "/admin/models"].includes(destination.pathname) || /^\/academic-flow\/[A-Za-z0-9_-]+$/.test(destination.pathname)
+    : destination.pathname === "/student" || /^\/student\/flows\/[A-Za-z0-9_-]+$/.test(destination.pathname);
+  return known ? destination.pathname + destination.search : null;
+}
+
+function signInPath(role: AuthRole) {
+  const query = new URLSearchParams();
+  if (role === "teacher") query.set("role", "teacher");
+  const next = loginDestination(window.location.pathname + window.location.search, role);
+  if (next) query.set("next", next);
+  return query.size ? `/login?${query}` : "/login";
+}
+
+const ADMIN_SECTIONS: Partial<Record<Screen, AdminSection>> = {
+  adminUsers: "users",
+  adminDatabase: "database",
+  teacherInvitationsAdmin: "invitations",
+  adminAuditScripts: "scripts",
+};
 
 const STUDENT_AUTHENTICATED_SCREENS: Screen[] = [
   "academicFlowStudentRuntime",
@@ -176,6 +227,8 @@ const TEACHER_AUTHENTICATED_SCREENS: Screen[] = [
   "academicFlow",
   "academicFlowDetail",
   "adminDatabase",
+  "adminUsers",
+  "adminAuditScripts",
   "adminModels",
   "home",
   "teacherInvitationsAdmin",
@@ -193,15 +246,21 @@ export function App() {
   const authRestore = useRef<AbortController | null>(null);
   const [teacherIdentity, setTeacherIdentity] = useState<AuthIdentity | null>(null);
   const [studentIdentity, setStudentIdentity] = useState<AuthIdentity | null>(null);
-  const [loginLanding, setLoginLanding] = useState<{ role: AuthRole; accountId: number } | null>(null);
-  useStudentPresence(authReady && authRole === "student" ? studentIdentity?.id ?? null : null);
+  const isUnifiedWorkspace = window.location.pathname === "/workspace";
+  const legacySessionRole = isUnifiedWorkspace ? null : authSessionRole;
+  const [accountSession, setAccountSession] = useState<AccountSession | null>(null);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [driveSession, setDriveSession] = useState<{ generation: string; enabled: boolean; error: string } | null>(null);
+  const [routeSearch, setRouteSearch] = useState(window.location.search);
+  const [cloudRefresh, setCloudRefresh] = useState(0);
+  useStudentPresence((isUnifiedWorkspace ? !!accountSession : authReady) && authRole === "student" ? studentIdentity?.id ?? null : null);
   const [tab, setTab] = useState<Tab>("edit");
   const [students, setStudents] = useState<Student[]>(initialStudents);
   const [accounts, setAccounts] = useState<StudentAccount[]>(initialAccounts);
   const [activeUser, setActiveUser] = useState<StudentAccount | null>(null);
   const [academicProcesses, setAcademicProcesses] = useState<AcademicProcess[]>([]);
   const [workflowGroups, setWorkflowGroups] = useState<WorkflowGroup[]>([]);
-  const [academicFlowsLoaded, setAcademicFlowsLoaded] = useState(false);
+  const [loadedFlowActorKey, setLoadedFlowActorKey] = useState<string | null>(null);
   const [academicFlowsLoadError, setAcademicFlowsLoadError] = useState("");
   const [activeAcademicProcessId, setActiveAcademicProcessId] = useState<string | null>(
     initialRoute.processId,
@@ -226,11 +285,11 @@ export function App() {
   const [notice, setNotice] = useState("最近保存 12:28");
 
   const applyRoute = useCallback((route: AppRoute) => {
-    setLoginLanding(null);
+    setRouteSearch(window.location.search);
     setActiveAcademicProcessId(route.processId);
     setActiveRuntimeInstanceId(route.studentInstanceId);
     setTeacherInvitationToken(route.teacherInvitationToken);
-    setAuthRole(route.authRole);
+    if (window.location.pathname !== "/workspace") setAuthRole(route.authRole);
     setScreen(route.screen);
   }, []);
 
@@ -246,25 +305,27 @@ export function App() {
   useEffect(() => {
     if (!authReady) return;
     const currentRoute = getRouteFromPathname();
-    if (TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
-      window.history.replaceState(null, "", "/login?role=teacher");
+    const inUnifiedWorkspace = window.location.pathname === "/workspace";
+    if (!inUnifiedWorkspace && TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
+      window.history.replaceState(null, "", signInPath("teacher"));
       applyRoute(getRouteFromPathname());
       return;
     }
     const isRuntimePreview = currentRoute.screen === "academicFlowStudentRuntime"
       && new URLSearchParams(window.location.search).get("preview") === "1";
     if (
-      STUDENT_AUTHENTICATED_SCREENS.includes(currentRoute.screen)
+      !inUnifiedWorkspace
+      && STUDENT_AUTHENTICATED_SCREENS.includes(currentRoute.screen)
       && !isRuntimePreview
       && !studentIdentity
     ) {
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", signInPath("student"));
       applyRoute(getRouteFromPathname());
     }
   }, [applyRoute, authReady, screen, studentIdentity, teacherIdentity]);
 
   useEffect(() => {
-    if (!authReady || !studentIdentity) return;
+    if (!authReady || !studentIdentity || window.location.pathname === "/workspace") return;
     const isRuntimePreview = screen === "academicFlowStudentRuntime"
       && new URLSearchParams(window.location.search).get("preview") === "1";
     if (isRuntimePreview || !STUDENT_AUTHENTICATED_SCREENS.includes(screen)) return;
@@ -274,22 +335,34 @@ export function App() {
       return;
     }
     if (!studentIdentity.mustChangePassword && screen === "studentChangePassword") {
-      pushAppPath("/student");
+      pushAppPath("/workspace?section=flows");
       setScreen("studentHome");
     }
   }, [authReady, screen, studentIdentity]);
 
+  const workspaceRestricted = isUnifiedWorkspace && (accountSession?.accountType === "student"
+    ? !studentIdentity?.phoneBound || Boolean(studentIdentity.mustChangePassword)
+    : Boolean(teacherIdentity?.mustChangePassword));
+  const flowActor = isUnifiedWorkspace ? accountSession : teacherIdentity;
+  const flowActorKey = flowActor && !workspaceRestricted && (isUnifiedWorkspace || !flowActor.mustChangePassword)
+    ? (isUnifiedWorkspace && accountSession
+      ? accountSession.userId ?? `${accountSession.accountType}:${accountSession.id}`
+      : `teacher:${flowActor.id}`)
+    : null;
+  const academicFlowsLoaded = flowActorKey !== null && loadedFlowActorKey === flowActorKey;
+
   useEffect(() => {
-    if (!teacherIdentity || teacherIdentity.mustChangePassword) {
+    if (!flowActorKey) {
       setAcademicProcesses([]);
       setWorkflowGroups([]);
-      setAcademicFlowsLoaded(false);
+      setLoadedFlowActorKey(null);
       setAcademicFlowsLoadError("");
       return;
     }
     let cancelled = false;
     setAcademicProcesses([]);
-    setAcademicFlowsLoaded(false);
+    setWorkflowGroups([]);
+    setLoadedFlowActorKey(null);
     setAcademicFlowsLoadError("");
     Promise.all([workflowApi.listFlows(), workflowApi.listWorkflowGroups()])
       .then(([flows, groups]) => {
@@ -302,60 +375,68 @@ export function App() {
         if (!cancelled) setAcademicFlowsLoadError(reason.message || "流程加载失败");
       })
       .finally(() => {
-        if (!cancelled) setAcademicFlowsLoaded(true);
+        if (!cancelled) setLoadedFlowActorKey(flowActorKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [teacherIdentity]);
+  }, [flowActorKey]);
 
   useEffect(() => {
     const abort = new AbortController();
     authRestore.current = abort;
-    void authApi.me(authSessionRole, abort.signal).then((identity) => {
-      if (abort.signal.aborted) return;
-      if (authSessionRole === "teacher") setTeacherIdentity(identity);
-      else setStudentIdentity(identity);
-    }).catch(() => {
-      if (abort.signal.aborted) return;
-      if (authSessionRole === "teacher") setTeacherIdentity(null);
-      else setStudentIdentity(null);
-    }).finally(() => {
-      if (!abort.signal.aborted) setAuthReadyRole(authSessionRole);
-    });
-    return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
-  }, [authSessionRole]);
-
-  const landingIdentity = loginLanding?.role === "teacher" ? teacherIdentity : studentIdentity;
-  const checkingWorkspace = authReady && loginLanding !== null && authRole === loginLanding.role
-    && landingIdentity?.id === loginLanding.accountId && !landingIdentity.mustChangePassword
-    && (loginLanding.role === "teacher" ? screen === "academicFlow" : screen === "studentHome" && landingIdentity.phoneBound);
-
-  useEffect(() => {
-    if (!checkingWorkspace || !loginLanding) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
-    const currentUrl = window.location.href;
-
-    async function resolveLanding(role: AuthRole) {
-      try {
-        const availability = await taskApi.availability(signal);
-        if (availability.workspaceEnabled) {
-          const user = await taskApi.currentUser(signal);
-          if (!signal.aborted && window.location.href === currentUrl && user.restrictedActions.length === 0) {
-            window.location.replace("/tasks?from=" + role);
-            return;
-          }
+    if (legacySessionRole === null) {
+      setWorkspaceError("");
+      void authApi.currentAccount(abort.signal).then(account => {
+        if (abort.signal.aborted) return;
+        setAuthRole(account.accountType);
+        setTeacherIdentity(account.accountType === "teacher" ? account : null);
+        setStudentIdentity(account.accountType === "student" ? account : null);
+        setAccountSession(account);
+      }).catch(error => {
+        if (abort.signal.aborted) return;
+        setAccountSession(null);
+        if (error instanceof AuthApiError && (error.status === 401 || error.status === 409)) {
+          window.history.replaceState(null, "", signInPath("student"));
+          applyRoute(getRouteFromPathname());
+        } else {
+          setWorkspaceError(error instanceof Error ? error.message : "工作台暂不可用");
         }
-      } catch {
-        // A failed availability or session check leaves the legacy home available.
-      }
-      if (!controller.signal.aborted) setLoginLanding(null);
+      });
+    } else {
+      void authApi.me(legacySessionRole, abort.signal).then(identity => {
+        if (abort.signal.aborted) return;
+        if (legacySessionRole === "teacher") setTeacherIdentity(identity);
+        else setStudentIdentity(identity);
+      }).catch(() => {
+        if (abort.signal.aborted) return;
+        if (legacySessionRole === "teacher") setTeacherIdentity(null);
+        else setStudentIdentity(null);
+      }).finally(() => {
+        if (!abort.signal.aborted) setAuthReadyRole(legacySessionRole);
+      });
     }
+    return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
+  }, [applyRoute, legacySessionRole]);
 
-    void resolveLanding(loginLanding.role);
-    return () => controller.abort();
-  }, [checkingWorkspace, loginLanding]);
+  const workspaceUserGeneration = isUnifiedWorkspace && !workspaceRestricted ? accountSession?.userGeneration : undefined;
+  const currentDriveSession = driveSession?.generation === workspaceUserGeneration ? driveSession : null;
+  useEffect(() => {
+    let active = true;
+    taskApi.pinUser(null);
+    setDriveSession(null);
+    if (!workspaceUserGeneration) return;
+    void Promise.all([taskApi.currentUser(), taskApi.availability()]).then(([user, availability]) => {
+      if (!active) return;
+      if (user.userGeneration !== workspaceUserGeneration) throw new Error("当前账号已切换，请重新打开工作台");
+      taskApi.pinUser(user);
+      setDriveSession({ generation: workspaceUserGeneration, enabled: Boolean(availability.driveEnabled), error: "" });
+    }).catch(error => {
+      if (active) setDriveSession({ generation: workspaceUserGeneration, enabled: false,
+        error: error instanceof Error ? error.message : "OSS 云盘暂不可用" });
+    });
+    return () => { active = false; };
+  }, [workspaceUserGeneration]);
 
   const stats = useMemo(() => {
     const submitted = students.filter((student) => student.submitStatus !== "未提交").length;
@@ -381,11 +462,7 @@ export function App() {
     setScreen("workspace");
   };
 
-  const openHome = () => {
-    pushAppPath("/materials");
-    setActiveAcademicProcessId(null);
-    setScreen("home");
-  };
+  const openHome = () => navigateWorkspace("oss");
 
   const navigateAuth = (mode: "forgot" | "login" | "register", role: AuthRole) => {
     const pathname = role === "teacher"
@@ -396,59 +473,51 @@ export function App() {
     applyRoute(getRouteFromPathname());
   };
 
-  const clearRoleIdentity = useCallback((role: AuthRole) => {
-    if (role === "teacher") setTeacherIdentity(null);
-    else setStudentIdentity(null);
-  }, []);
-
-  const completeAuthentication = (role: AuthRole, identity: AuthIdentity) => {
+  const completeAuthentication = (role: AuthRole, identity: AuthIdentity | AccountSession) => {
+    const destination = loginDestination(new URLSearchParams(window.location.search).get("next"), role);
     authRestore.current?.abort();
     setAuthRole(role);
     setAuthReadyRole(role);
-    setLoginLanding({ role, accountId: identity.id });
-    if (role === "teacher") {
-      setTeacherIdentity(identity);
-      openAcademicFlow();
-      return;
-    }
-    setStudentIdentity(identity);
-    if (identity.mustChangePassword) {
-      pushAppPath("/student/change-password");
-      setScreen("studentChangePassword");
-      return;
-    }
-    pushAppPath("/student");
-    setScreen("studentHome");
+    setAccountSession("accountType" in identity ? identity : null);
+    setTeacherIdentity(role === "teacher" ? identity : null);
+    setStudentIdentity(role === "student" ? identity : null);
+    const target = destination
+      ?? ("systemRole" in identity && identity.systemRole === "system_admin" ? "/admin/users" : null)
+      ?? "/workspace?section=academic";
+    pushAppPath(target);
+    applyRoute(getRouteFromPathname());
   };
 
   const logoutRole = async (role: AuthRole) => {
-    await authApi.logout(role);
-    if (role === "teacher") setTeacherIdentity(null);
-    else setStudentIdentity(null);
+    await authApi.logout();
+    authRestore.current?.abort();
+    taskApi.pinUser(null);
+    setAccountSession(null);
+    setTeacherIdentity(null);
+    setStudentIdentity(null);
     navigateAuth("login", role);
   };
 
   const completePasswordChange = (role: AuthRole) => {
+    setAccountSession(null);
     if (role === "teacher") setTeacherIdentity(null);
     else setStudentIdentity(null);
     navigateAuth("login", role);
   };
 
   const openWorkflowTemplates = (sourceId?: string) => {
-    pushAppPath(`/workflow-templates${sourceId ? `?source=${encodeURIComponent(sourceId)}` : ""}`);
-    setScreen("workflowTemplates");
+    pushAppPath(`/workspace?section=templates${sourceId ? `&source=${encodeURIComponent(sourceId)}` : ""}`);
+    applyRoute(getRouteFromPathname());
   };
 
   const openCreateFlow = () => {
-    pushAppPath("/academic-flow?create=1");
-    setActiveAcademicProcessId(null);
-    setScreen("academicFlow");
+    pushAppPath("/workspace?section=academic&create=1");
+    applyRoute(getRouteFromPathname());
   };
 
   const openAcademicFlow = () => {
-    pushAppPath("/academic-flow");
-    setActiveAcademicProcessId(null);
-    setScreen("academicFlow");
+    pushAppPath("/workspace?section=academic");
+    applyRoute(getRouteFromPathname());
   };
 
   const openProfile = () => {
@@ -457,9 +526,13 @@ export function App() {
   };
 
   const openAcademicProcess = (processId: string) => {
-    pushAppPath(`/academic-flow/${encodeURIComponent(processId)}`);
-    setActiveAcademicProcessId(processId);
-    setScreen("academicFlowDetail");
+    pushAppPath(`/workspace?section=academic&flowId=${encodeURIComponent(processId)}`);
+    applyRoute(getRouteFromPathname());
+  };
+
+  const navigateWorkspace = (section: WorkspaceSection) => {
+    pushAppPath("/workspace?section=" + section);
+    applyRoute(getRouteFromPathname());
   };
 
   const publishAcademicProcess = async (
@@ -644,20 +717,16 @@ export function App() {
   };
 
   const renderScreen = () => {
-  if (checkingWorkspace) {
-    return <main className="auth-loading-page"><strong>正在打开工作台…</strong></main>;
-  }
-
   if (screen === "authLogin") {
-    // Finish initial session restoration before clearing this role's session.
+    // Avoid racing an initial session response with a new login.
     if (!authReady) return <main className="auth-loading-page"><strong>正在准备登录…</strong></main>;
-    return <FreshLoginPortal
+    return <AuthPortal
       key={authRole}
+      mode="login"
       notice={new URLSearchParams(window.location.search).get("notice") === "invitation-required"
         ? "教师账号需要通过超级管理员邀请链接注册" : ""}
       onAuthenticated={completeAuthentication}
       onNavigate={navigateAuth}
-      onSessionCleared={clearRoleIdentity}
       role={authRole}
     />;
   }
@@ -693,9 +762,11 @@ export function App() {
 
   const isRuntimePreview = screen === "academicFlowStudentRuntime"
     && new URLSearchParams(window.location.search).get("preview") === "1";
-  const requiresStudentIdentity = STUDENT_AUTHENTICATED_SCREENS.includes(screen)
-    && !isRuntimePreview;
-  if (!authReady && (TEACHER_AUTHENTICATED_SCREENS.includes(screen) || requiresStudentIdentity)) {
+  const requiresStudentIdentity = isUnifiedWorkspace ? accountSession?.accountType === "student"
+    : STUDENT_AUTHENTICATED_SCREENS.includes(screen) && !isRuntimePreview;
+  const requiresTeacherIdentity = isUnifiedWorkspace ? accountSession?.accountType === "teacher"
+    : TEACHER_AUTHENTICATED_SCREENS.includes(screen);
+  if (!isUnifiedWorkspace && !authReady && (requiresTeacherIdentity || requiresStudentIdentity)) {
     return (
       <main className="auth-loading-page">
         <strong>正在验证登录状态</strong>
@@ -703,7 +774,7 @@ export function App() {
     );
   }
 
-  if (TEACHER_AUTHENTICATED_SCREENS.includes(screen) && !teacherIdentity) {
+  if (requiresTeacherIdentity && !teacherIdentity) {
     return (
       <AuthPortal
         mode="login"
@@ -714,7 +785,7 @@ export function App() {
     );
   }
 
-  if (TEACHER_AUTHENTICATED_SCREENS.includes(screen) && teacherIdentity?.mustChangePassword) {
+  if (requiresTeacherIdentity && teacherIdentity?.mustChangePassword) {
     return <main className="role-auth-page"><StudentPasswordChangeForm identity={teacherIdentity} onChanged={setTeacherIdentity} onLogout={() => logoutRole("teacher")} /></main>;
   }
 
@@ -746,8 +817,7 @@ export function App() {
             identity={studentIdentity}
             onChanged={(identity) => {
               setStudentIdentity(identity);
-              pushAppPath("/student");
-              setScreen("studentHome");
+              if (!isUnifiedWorkspace) navigateWorkspace("flows");
             }}
             onLogout={() => logoutRole("student")}
           />
@@ -772,16 +842,17 @@ export function App() {
     return <ModelCardsAdminPage key={teacherIdentity!.id} identity={teacherIdentity!} onBack={openAcademicFlow} />;
   }
 
-  if (screen === "adminDatabase") {
-    return <DatabaseAdminPage identity={teacherIdentity!} onBack={openHome} />;
-  }
-
-  if (screen === "teacherInvitationsAdmin") {
-    return <TeacherInvitationsAdminPage identity={teacherIdentity!} onBack={openHome} />;
+  const adminSection = ADMIN_SECTIONS[screen];
+  if (adminSection && teacherIdentity) {
+    return <SystemAdminCenter key={teacherIdentity.id} identity={teacherIdentity} section={adminSection}
+      onBack={openAcademicFlow}
+      onLogout={() => logoutRole("teacher")} />;
   }
 
   if (screen === "studentHome") {
-    if (!studentIdentity) {
+    const section = new URLSearchParams(routeSearch).get("section") === "memory" ? "memory" : "flows";
+    const receiverIdentity = accountSession ?? studentIdentity;
+    if (!receiverIdentity) {
       return (
         <AuthPortal
           mode="login"
@@ -793,14 +864,14 @@ export function App() {
     }
     return (
       <StudentAccountPage
-        identity={studentIdentity}
-        onLogout={() => void logoutRole("student")}
-        onPasswordChanged={() => completePasswordChange("student")}
+        key={flowActorKey}
+        identity={receiverIdentity}
+        section={section}
         onOpenFlow={async (flowId) => {
           const instance = await workflowApi.enterFlow(flowId);
           setRuntimeInstance(instance);
           setActiveRuntimeInstanceId(instance.id);
-          pushAppPath(`/student/flows/${encodeURIComponent(instance.id)}`);
+          pushAppPath(`/workspace?section=flows&instanceId=${encodeURIComponent(instance.id)}`);
           setScreen("academicFlowStudentRuntime");
         }}
       />
@@ -808,36 +879,28 @@ export function App() {
   }
 
   if (screen === "home") {
-    return (
-      <OssMaterialLibraryView
-        onCreateFlow={openCreateFlow}
-        onAcademicFlow={openAcademicFlow}
-        onWorkflowTemplates={() => openWorkflowTemplates()}
-        onProfile={openProfile}
-        teacherIdentity={teacherIdentity!}
-      />
-    );
+    if (currentDriveSession?.error) return <WorkspaceSectionUnavailable title="OSS 云盘" message={currentDriveSession.error} />;
+    return <OssMaterialLibraryView key={`${flowActorKey}:${cloudRefresh}`} unifiedDrive={Boolean(currentDriveSession?.enabled)} />;
   }
 
   if (screen === "workflowTemplates") {
     if (!academicFlowsLoaded) return <main className="auth-loading-page"><strong>正在读取流程…</strong></main>;
     return <WorkflowTemplatesPage
-      onCreateFlow={openCreateFlow}
       processes={academicProcesses}
       sourceFlowId={new URLSearchParams(window.location.search).get("source")}
-      teacherIdentity={teacherIdentity!}
-      onAcademicFlow={openAcademicFlow}
-      onOssCloud={openHome}
-      onProfile={openProfile}
-      onCreated={(flow) => {
+      canPublish={Boolean(accountSession?.capabilities.includes("account.manage"))}
+      onCreated={accountSession ? flow => {
         const process = mapServerFlow(flow);
         setAcademicProcesses((current) => [process, ...current]);
         openAcademicProcess(process.id);
-      }}
+      } : undefined}
     />;
   }
 
   if (screen === "academicFlow") {
+    if (!accountSession) return <WorkspaceSectionUnavailable title="教务流程" />;
+    if (!academicFlowsLoaded) return <main className="auth-loading-page"><strong>正在读取流程…</strong></main>;
+    if (academicFlowsLoadError) return <WorkspaceSectionUnavailable title="教务流程" message={academicFlowsLoadError} />;
     return (
       <AcademicFlowView
         onImportedProcess={(flow) => {
@@ -845,7 +908,8 @@ export function App() {
           setAcademicProcesses((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
           openAcademicProcess(imported.id);
         }}
-        initiallyCreate={new URLSearchParams(window.location.search).get("create") === "1"}
+        key={`${flowActorKey}:${new URLSearchParams(routeSearch).get("create") ?? "academic"}`}
+        initiallyCreate={new URLSearchParams(routeSearch).get("create") === "1"}
         processes={academicProcesses}
         workflowGroups={workflowGroups}
         onDeleteProcess={async (process) => {
@@ -857,6 +921,7 @@ export function App() {
           const created = await workflowApi.createFlow(draft);
           const process = mapServerFlow(created);
           setAcademicProcesses((current) => [process, ...current]);
+          return process;
         }}
         onCreateGroup={async (name) => {
           const group = await workflowApi.createWorkflowGroup(name);
@@ -921,16 +986,14 @@ export function App() {
           );
           return renamed;
         }}
-        onProfile={openProfile}
-        onOssCloud={openHome}
-        onWorkflowTemplates={openWorkflowTemplates}
         onOpenProcess={openAcademicProcess}
-        teacherIdentity={teacherIdentity!}
+        account={accountSession}
       />
     );
   }
 
   if (screen === "academicFlowDetail") {
+    if (!accountSession) return <WorkspaceSectionUnavailable title="教务流程" />;
     const activeProcess =
       academicProcesses.find((process) => process.id === activeAcademicProcessId) ?? null;
 
@@ -948,6 +1011,7 @@ export function App() {
 
     return (
       <AcademicFlowDesigner
+        key={`${flowActorKey}:${activeProcess.id}`}
         process={activeProcess}
         onBack={openAcademicFlow}
         onPublishProcess={publishAcademicProcess}
@@ -960,12 +1024,13 @@ export function App() {
   if (screen === "academicFlowStudentRuntime" && activeRuntimeInstanceId) {
     return (
       <StudentRuntimePage
+        key={activeRuntimeInstanceId}
         initialInstance={runtimeInstance}
         instanceId={activeRuntimeInstanceId}
+        sequenceEnabled={accountSession?.accountType !== "teacher"}
         preview={new URLSearchParams(window.location.search).get("preview") === "1"}
         onHome={() => {
-          pushAppPath("/student");
-          setScreen("studentHome");
+          navigateWorkspace(isRuntimePreview ? "academic" : "flows");
         }}
       />
     );
@@ -975,7 +1040,7 @@ export function App() {
     return (
       <LoginView
         notice={notice}
-        onBack={() => setScreen("home")}
+        onBack={openHome}
         onChangePassword={() => setScreen("changePassword")}
         onLogin={login}
         onReset={() => setScreen("reset")}
@@ -1011,7 +1076,7 @@ export function App() {
         collectionTitle={collectionTitle}
         notice={notice}
         onChangePassword={() => setScreen("changePassword")}
-        onHome={() => setScreen("home")}
+        onHome={openHome}
         onLogout={logout}
       />
       <nav className="tabs" aria-label="工作区">
@@ -1059,14 +1124,20 @@ export function App() {
     </div>
   );
   };
-  const assistantStudent = STUDENT_AUTHENTICATED_SCREENS.includes(screen);
+  const assistantStudent = isUnifiedWorkspace ? accountSession?.accountType === "student" : STUDENT_AUTHENTICATED_SCREENS.includes(screen);
   const assistantPreview = screen === "academicFlowStudentRuntime"
     && new URLSearchParams(window.location.search).get("preview") === "1";
   const assistantIdentity = assistantStudent ? studentIdentity : teacherIdentity;
+  const blockedWorkspace = workspaceRestricted;
+  const content = isUnifiedWorkspace && !accountSession ? null : renderScreen();
+  const activeWorkspaceSection = ((): WorkspaceSection => {
+    const section = new URLSearchParams(window.location.search).get("section");
+    return section === "memory" || section === "academic" || section === "templates" || section === "oss" ? section : "flows";
+  })();
   return (
     <ExportTasksProvider
       key={`${assistantStudent ? "student" : "teacher"}:${assistantIdentity?.id ?? "anonymous"}:${assistantPreview}`}
-      teacherId={assistantStudent ? null : teacherIdentity?.id ?? null}
+      publisherKey={isUnifiedWorkspace ? flowActorKey : teacherIdentity?.id ?? null}
       audience={assistantStudent ? "student" : "teacher"}
       pageKey={`${screen}:${activeAcademicProcessId ?? ""}:${activeRuntimeInstanceId ?? ""}`}
       currentFlowId={screen === "academicFlowDetail" ? activeAcademicProcessId : null}
@@ -1079,10 +1150,32 @@ export function App() {
         pushAppPath(`/student/flows/${encodeURIComponent(instance.id)}`);
         setScreen("academicFlowStudentRuntime");
       }}
-      visible={authReady && !assistantPreview && !!assistantIdentity
+      visible={(isUnifiedWorkspace ? !!accountSession && !blockedWorkspace : authReady) && !assistantPreview && !!assistantIdentity
         && !assistantIdentity.mustChangePassword
         && (assistantStudent || TEACHER_AUTHENTICATED_SCREENS.includes(screen))}>
-      {renderScreen()}
+      {isUnifiedWorkspace && !blockedWorkspace && screen !== "academicFlowDetail" && screen !== "academicFlowStudentRuntime"
+        ? accountSession ? <UnifiedWorkspaceShell active={activeWorkspaceSection} account={accountSession}
+            onNavigate={navigateWorkspace}
+            onLogout={() => void logoutRole(accountSession.accountType)}
+            onPasswordChanged={() => completePasswordChange(accountSession.accountType)}
+            onProfile={openProfile}
+            onCreateFlow={openCreateFlow}
+            unifiedDrive={Boolean(currentDriveSession?.enabled)}
+            onCloudUploaded={() => setCloudRefresh(value => value + 1)}>
+            {content}
+          </UnifiedWorkspaceShell>
+          : <main className="auth-loading-page"><strong>{workspaceError || "正在恢复统一工作台"}</strong></main>
+        : content}
     </ExportTasksProvider>
   );
+}
+
+function WorkspaceSectionUnavailable({ title, message = "当前登录账号没有此模块的历史数据权限。" }: { title: string; message?: string }) {
+  return <section className="drive-main">
+    <header className="drive-topbar"><WorkspaceSidebarTrigger /></header>
+    <section className="drive-panel" aria-label={title}>
+      <div className="drive-breadcrumb"><strong>{title}</strong></div>
+      <p>{message}</p>
+    </section>
+  </section>;
 }

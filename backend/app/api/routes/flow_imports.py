@@ -47,10 +47,10 @@ from app.services.flow_import_workspace import (
     workspace_guard,
 )
 from app.services.object_storage import ObjectStorageError, get_object_storage
-from app.services.security import get_current_teacher, utc_now_iso
+from app.services.security import flow_owner_id, get_current_flow_actor, utc_now_iso
 
-router = APIRouter(dependencies=[Depends(get_current_teacher)])
-Teacher = Annotated[dict, Depends(get_current_teacher)]
+router = APIRouter(dependencies=[Depends(get_current_flow_actor)])
+FlowActor = Annotated[dict, Depends(get_current_flow_actor)]
 
 
 class VersionRequest(BaseModel):
@@ -119,15 +119,15 @@ def contracts():
 
 
 @router.get("")
-def list_tasks(teacher: Teacher):
-    return repo.list_imports(int(teacher["id"]))
+def list_tasks(teacher: FlowActor):
+    return repo.list_imports(flow_owner_id(teacher))
 
 
 @router.post("", status_code=201)
 @router.post("/workspace", status_code=201)
 def upload(files: Annotated[list[UploadFile], File()], modelCardId: Annotated[str, Form(max_length=64)],
-           teacher: Teacher, draftId: Annotated[uuid.UUID | None, Form()] = None):
-    owner = int(teacher["id"])
+           teacher: FlowActor, draftId: Annotated[uuid.UUID | None, Form()] = None):
+    owner = flow_owner_id(teacher)
     try:
         owned_model_config(modelCardId, owner)
     except (PublisherModelNotConfigured, InvalidToken, RuntimeError, UnicodeError, ValueError):
@@ -148,10 +148,10 @@ def upload(files: Annotated[list[UploadFile], File()], modelCardId: Annotated[st
 
 @router.post("/workspace/stage/{stage}")
 async def workspace_stage(stage: Literal["parse", "analyze", "generate", "validate"],
-                          payload: WorkspaceRequest, teacher: Teacher, request: Request):
+                          payload: WorkspaceRequest, teacher: FlowActor, request: Request):
     cancellation_event = threading.Event()
     operation = asyncio.create_task(asyncio.to_thread(
-        invoke, process_workspace_stage, bounded_draft(payload), int(teacher["id"]), stage, cancellation_event,
+        invoke, process_workspace_stage, bounded_draft(payload), flow_owner_id(teacher), stage, cancellation_event,
     ))
     try:
         while not operation.done():
@@ -167,18 +167,18 @@ async def workspace_stage(stage: Literal["parse", "analyze", "generate", "valida
 
 
 @router.post("/workspace/documents/{document_id}")
-def workspace_document(document_id: str, payload: WorkspaceRequest, teacher: Teacher):
-    return invoke(document_workspace, bounded_draft(payload), int(teacher["id"]), document_id)
+def workspace_document(document_id: str, payload: WorkspaceRequest, teacher: FlowActor):
+    return invoke(document_workspace, bounded_draft(payload), flow_owner_id(teacher), document_id)
 
 
 @router.delete("/workspace", status_code=204)
-def workspace_discard(payload: WorkspaceRequest, teacher: Teacher):
-    invoke(discard_workspace, bounded_draft(payload), int(teacher["id"]))
+def workspace_discard(payload: WorkspaceRequest, teacher: FlowActor):
+    invoke(discard_workspace, bounded_draft(payload), flow_owner_id(teacher))
 
 
 @router.post("/workspace/save-draft")
-def workspace_save(payload: WorkspaceRequest, teacher: Teacher):
-    draft, owner = bounded_draft(payload), int(teacher["id"])
+def workspace_save(payload: WorkspaceRequest, teacher: FlowActor):
+    draft, owner = bounded_draft(payload), flow_owner_id(teacher)
 
     def save():
         # A response lost after commit can be recovered even after the lease expires.
@@ -212,24 +212,24 @@ def workspace_save(payload: WorkspaceRequest, teacher: Teacher):
 
 
 @router.get("/by-flow/{flow_id}")
-def by_flow(flow_id: str, teacher: Teacher):
-    return invoke(repo.flow_review_state, flow_id, int(teacher["id"]))
+def by_flow(flow_id: str, teacher: FlowActor):
+    return invoke(repo.flow_review_state, flow_id, flow_owner_id(teacher))
 
 
 @router.get("/{import_id}")
-def detail(import_id: str, teacher: Teacher):
-    return invoke(repo.get_import, import_id, int(teacher["id"]))
+def detail(import_id: str, teacher: FlowActor):
+    return invoke(repo.get_import, import_id, flow_owner_id(teacher))
 
 
 @router.get("/{import_id}/student-tasks")
-def student_tasks(import_id: str, teacher: Teacher):
-    return invoke(repo.student_task_plan, import_id, int(teacher["id"]))
+def student_tasks(import_id: str, teacher: FlowActor):
+    return invoke(repo.student_task_plan, import_id, flow_owner_id(teacher))
 
 
 @router.get("/{import_id}/documents/{document_id}")
-def document_download(import_id: str, document_id: str, teacher: Teacher):
+def document_download(import_id: str, document_id: str, teacher: FlowActor):
     with get_connection() as connection:
-        row = invoke(repo.owned, connection, import_id, int(teacher["id"]))
+        row = invoke(repo.owned, connection, import_id, flow_owner_id(teacher))
         document = next((d for d in json.loads(row["source_documents_json"] or "[]")
                          if d["documentId"] == document_id), None)
     if document is None:
@@ -239,31 +239,31 @@ def document_download(import_id: str, document_id: str, teacher: Teacher):
 
 
 @router.delete("/{import_id}", status_code=204)
-def delete(import_id: str, teacher: Teacher):
-    keys = invoke(repo.delete_import, import_id, int(teacher["id"]))
+def delete(import_id: str, teacher: FlowActor):
+    keys = invoke(repo.delete_import, import_id, flow_owner_id(teacher))
     schedule_cleanup(keys)
 
 
 @router.post("/{import_id}/retry", status_code=202)
-def retry(import_id: str, payload: VersionRequest, teacher: Teacher):
-    return invoke(repo.retry, import_id, int(teacher["id"]), payload.expectedVersion)
+def retry(import_id: str, payload: VersionRequest, teacher: FlowActor):
+    return invoke(repo.retry, import_id, flow_owner_id(teacher), payload.expectedVersion)
 
 
 @router.put("/{import_id}/candidate", status_code=202)
-def edit(import_id: str, payload: CandidateRequest, teacher: Teacher):
+def edit(import_id: str, payload: CandidateRequest, teacher: FlowActor):
     if len(canonical(payload.candidate)) > 1_000_000:
         raise HTTPException(413, "候选 JSON 超过大小限制")
-    return invoke(repo.edit_candidate, import_id, int(teacher["id"]), payload.expectedVersion, payload.candidate)
+    return invoke(repo.edit_candidate, import_id, flow_owner_id(teacher), payload.expectedVersion, payload.candidate)
 
 
 @router.post("/{import_id}/save-draft")
-def attach(import_id: str, payload: VersionRequest, teacher: Teacher):
-    return invoke(repo.attach_draft, import_id, int(teacher["id"]), payload.expectedVersion)
+def attach(import_id: str, payload: VersionRequest, teacher: FlowActor):
+    return invoke(repo.attach_draft, import_id, flow_owner_id(teacher), payload.expectedVersion)
 
 
 @router.post("/{import_id}/review")
-def review(import_id: str, payload: ReviewRequest, teacher: Teacher):
+def review(import_id: str, payload: ReviewRequest, teacher: FlowActor):
     if not payload.confirmed:
         raise HTTPException(422, "请先确认已核对原文、业务要求和流程配置")
-    return invoke(repo.review, import_id, int(teacher["id"]), payload.expectedVersion,
+    return invoke(repo.review, import_id, flow_owner_id(teacher), payload.expectedVersion,
                   payload.decision, payload.comment, payload.expectedDraftHash)

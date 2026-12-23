@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from "react";
 import type { AcademicProcess } from "../../types";
 import { workflowApi } from "../academic-flow/api";
@@ -48,7 +49,7 @@ export function PublishWorkflowDialog({ process, onClose, onPublished }: {
     <dialog ref={dialogRef} className="workflow-template-editor workflow-inline-publish"
       aria-labelledby="inline-publish-title" aria-busy={busy}
       onCancel={(event) => { event.preventDefault(); if (!submittingRef.current) onClose(); }}>
-      <header><h2 id="inline-publish-title">发布流程模板</h2><button type="button" aria-label="关闭" disabled={busy} onClick={onClose}>×</button></header>
+      <header><h2 id="inline-publish-title">发布流程模板</h2><DialogCloseButton type="button" aria-label="关闭" disabled={busy} onClick={onClose} /></header>
       <form onSubmit={(event) => { event.preventDefault(); void publish(); }}>
         <label>来源流程<input readOnly value={process.name} /></label>
         <label>模板名称<input autoFocus required maxLength={120} disabled={busy} value={name} onChange={(event) => setName(event.target.value)} /></label>

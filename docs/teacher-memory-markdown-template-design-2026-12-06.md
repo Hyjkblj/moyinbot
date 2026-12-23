@@ -430,7 +430,8 @@ CoreAgent 的 TypeScript 模块位于 `backend/runtime/memory-agent/core/plugins
 
 ## 16. 2026-12-06 后端实施记录
 
-- TypeScript 模板编译、变量绑定、受限表达式解析、三值逻辑、纯文本变量渲染和记忆候选语义对齐已加入 Core 运行目录。模板只在发布配置明确声明 `memory-markdown-v1` 时启用。
+- TypeScript 模板编译、变量绑定、受限表达式解析、三值逻辑、纯文本变量渲染和记忆候选语义对齐已加入 Core 运行目录。当前发布流程会对正文中的有效模板语法自动写入 `memory-markdown-v1` 元数据并校验，不再要求教师手工启用；元数据保存在不可变发布快照中，既有发布版本不会被静默改写。
+- 简写 `{{变量名}}` 将变量名作为全局变量集合的语义查询，先对齐本人有效记忆标签，再由受限语义解析处理名称差异；宿主仅接受授权候选和复核过的来源。对需要消歧的变量，可用 `{% bind 名称 : text = memory("查询语义", course="课程") %}` 添加限定条件。缺失、冲突或无法验证的值不由模型补造，正文使用明确默认文案或“未提供”。
 - Moyin 后端发布时编译并校验模板；教师模拟预览接口为 `POST /api/workflow-admin/content-templates/preview`，只使用请求中的模拟值。
 - 后台 JSON owner Worker 扫描当前发布版本及仍有流程实例的历史版本，按学生、版本和内容位置建立异步渲染结果。姓名/学号取本人账号，其余变量只读取经过授权和 OA 来源复核的正式流程记忆；模型只做候选对齐，条件判断由 TS 确定性执行。
 - 学生只读接口为 `GET /api/student/flow-instances/{instanceId}/content?target={nodeId|_flow}`。读取按学生登录态、流程名单、实例版本及节点开放状态授权；响应使用 `private, no-store`，只返回选中分支、渲染文本和命中来源说明。

@@ -1,3 +1,5 @@
+import { supportsMemoryReview } from "./memoryReviewFormats";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { nodeReferences } from "./nodeReferences";
 import { NodeReferenceFiles } from "./NodeReferenceFiles";
 import { DocumentFlowReview } from "./DocumentFlowReview";
@@ -19,7 +21,12 @@ import type {
   AcademicFlowNodeStatus,
   AcademicProcess,
   FileReviewStep,
+  FormFieldType,
 } from "../../types";
+import {
+  createFormField,
+  upgradeFormFields,
+} from "./formFields";
 import {
   createNode,
   fileTypeRestrictionPresets,
@@ -63,6 +70,7 @@ import {
 } from "./publishButtonState";
 import { FlowRosterDialog } from "./FlowRosterDialog";
 import { FormFieldEditor } from "./FormFieldEditor";
+import { FormFieldToolbox } from "./FormFieldToolbox";
 import { validateFormFieldConfig } from "./formFields";
 import { createPrivateAnswer } from "./answerSheet";
 import {
@@ -235,6 +243,7 @@ export function AcademicFlowDesigner({
     || exportTasks.jobs.some((job) => job.versionId === workingProcess.publishedVersionId
       && (job.status === "pending" || job.status === "running"));
   const [showRoster, setShowRoster] = useState(false);
+  const [rosterVisibility, setRosterVisibility] = useState<import("./api").FlowVisibility | null>(null);
   const [rosterActiveCount, setRosterActiveCount] = useState<number | null>(null);
   const [actionNotice, setActionNotice] = useState("");
   const [actionError, setActionError] = useState("");
@@ -289,6 +298,14 @@ export function AcademicFlowDesigner({
     (node) => node.id === nodePackageDialogNodeId,
   ) ?? null;
   const serverFlowId = workingProcess.serverId ?? workingProcess.id;
+  useEffect(() => {
+    let active = true;
+    setRosterVisibility(null);
+    void workflowApi.getRosterVisibility(serverFlowId).then(result => {
+      if (active) setRosterVisibility(result.visibility);
+    }).catch(() => { if (active) setRosterVisibility(null); });
+    return () => { active = false; };
+  }, [serverFlowId]);
   const { register: registerAssistant, notifyBusinessChange } = useWorkAssistant();
   const [assistantScopeChoice, setAssistantScopeChoice] = useState<{ flowId: string; scope: "saved_draft" | "published_version" } | null>(null);
   const assistantScope = assistantScopeChoice?.flowId === serverFlowId ? assistantScopeChoice.scope
@@ -324,6 +341,7 @@ export function AcademicFlowDesigner({
     operationLocked,
     published: workingProcess.published,
     rosterActiveCount,
+    publicVisibility: rosterVisibility === "authenticated",
     nodes: workingProcess.nodes,
   });
 
@@ -826,7 +844,7 @@ export function AcademicFlowDesigner({
               : [...nodeReferences(node), asset] }
             : { ...node, templateAsset: asset, ...(node.kind === "file" ? {
               fileExtensions: asset.originalName.split(".").pop()!.toLowerCase(),
-              consistencyReview: asset.originalName.toLowerCase().endsWith(".xlsx") ? node.consistencyReview : undefined,
+              consistencyReview: supportsMemoryReview(asset.originalName) ? node.consistencyReview : undefined,
             } : {}) }),
         };
         setWorkingProcess(candidate);
@@ -881,7 +899,7 @@ export function AcademicFlowDesigner({
         nodes: workingProcess.nodes.map((node) =>
           node.id !== nodeId ? node : reference
             ? { ...node, referenceAsset: null, referenceAssets: nodeReferences(node).filter((asset) => asset.assetId !== assetId) }
-            : { ...node, templateAsset: null, consistencyReview: undefined }
+            : { ...node, templateAsset: null }
         ),
       };
       setWorkingProcess(nextProcess);
@@ -953,7 +971,7 @@ export function AcademicFlowDesigner({
             <DocumentFlowReview flowId={serverFlowId} dirty={revisionDirty} disabled={operationLocked}
               beforeReview={async () => Boolean(await saveWorkingDraft(workingProcess, "流程已暂存，请核对后审核"))} />
             <button onClick={() => setShowRoster(true)}>
-              学生名单{rosterActiveCount === null ? "" : ` (${rosterActiveCount})`}
+              接收名单{rosterActiveCount === null ? "" : ` (${rosterActiveCount})`}
             </button>
             <button disabled={operationLocked} onClick={() => void openPreview()} type="button">
               {previewCreating ? "正在创建预览" : "预览"}
@@ -1067,6 +1085,8 @@ export function AcademicFlowDesigner({
         ) : null}
         {showRoster ? (
           <FlowRosterDialog
+            visibility={rosterVisibility}
+            onVisibilityChange={setRosterVisibility}
             flowId={serverFlowId}
             onClose={() => setShowRoster(false)}
             onRosterChange={(roster) => setRosterActiveCount(roster.activeCount)}
@@ -2591,7 +2611,10 @@ function NodeInspector({
         title: patch.title ?? current.title, requirement: patch.requirement ?? current.requirement,
         startAt: "startAt" in patch ? patch.startAt ?? "" : current.startAt,
         deadlineAt: "deadlineAt" in patch ? patch.deadlineAt ?? "" : current.deadlineAt,
-        ...(sourceNode?.kind === "file" ? { fileLimitMb: patch.fileLimitMb ?? current.fileLimitMb } : {}),
+        ...(sourceNode?.kind === "file" ? {
+          fileLimitMb: patch.fileLimitMb ?? current.fileLimitMb,
+          fileIdentityRule: "fileIdentityRule" in patch ? patch.fileIdentityRule : current.fileIdentityRule,
+        } : {}),
       }));
       return;
     }
@@ -2961,9 +2984,16 @@ function NodeInspector({
       <ReviewSettingsPanelContext.Provider value={reviewPanel}>
       <aside
         aria-modal="true"
-        className="flow-panel inspector-panel node-inspector-modal has-review-panel"
+        className={`flow-panel inspector-panel node-inspector-modal has-review-panel${settingCapabilities.collectsInformation ? " has-form-question-tools" : ""}`}
         role="dialog"
       >
+        {settingCapabilities.collectsInformation ? <FormFieldToolbox
+          disabled={coreSettingsDisabled}
+          fields={node.infoFields}
+          onAdd={(type) => onUpdateNode(node.id, {
+            infoFields: [...upgradeFormFields(node.infoFields), { ...createFormField(type), label: "" }],
+          })}
+        /> : null}
         <div className="node-inspector-mainpage">
         <div className="node-inspector-fields">
         <header className="node-inspector-toolbar">
@@ -2977,17 +3007,15 @@ function NodeInspector({
                 onChange={(event) => onUpdateNode(node.id, { title: event.target.value })}
               />
           </label>
-          <button
+          <DialogCloseButton
             aria-label={hasPublishedBasic || hasPublishedMaterial ? "取消节点修改并关闭" : "关闭节点设置"}
             disabled={parentEditingLocked || materialBusy || basicSaving || answerKeySaving || auditPolicySaving || (hasPublishedAuditPolicy && !auditPolicy)}
             onClick={() => void closeInspector(!(hasPublishedBasic || hasPublishedMaterial))}
-            type="button"
-          >
-            ×
-          </button>
+            type="button" />
         </header>
         {node.kind !== "file" && !settingCapabilities.configuresConfirmationScan ? <FileReviewStepsEditor
           key={node.id}
+          flowId={flowId}
           disabled={coreSettingsDisabled}
           memoryOnly
           consistencyReview={memoryReviewNode?.consistencyReview}
@@ -3030,7 +3058,7 @@ function NodeInspector({
             />
           </div>
         )}
-        <ContentTemplateSettings key={node.id} node={node} disabled={editingLocked} onChange={(patch) => onUpdateDraftNode(node.id, patch)} />
+        <ContentTemplateSettings key={node.id} node={node} disabled={editingLocked} />
         {node.kind !== "branch" && node.kind !== "or_gate" ? <div className="node-basic-actions">
           <button
             aria-haspopup="dialog"
@@ -3084,6 +3112,8 @@ function NodeInspector({
           <section className="inspector-section" aria-disabled={coreSettingsDisabled}>
             <FormFieldEditor
               disabled={coreSettingsDisabled}
+              title={node.title}
+              description={node.requirement}
               fields={node.infoFields}
               onChange={(infoFields) => onUpdateNode(node.id, { infoFields })}
             />
@@ -3258,6 +3288,77 @@ function NodeInspector({
               </label>
             </section>
 
+            {node.kind === "file" ? (() => {
+              const identityRule = node.fileIdentityRule;
+              const identityEnabled = Boolean(identityRule);
+              const updateIdentityRule = (patch: Partial<NonNullable<AcademicFlowNode["fileIdentityRule"]>>) => {
+                onUpdateNode(node.id, {
+                  fileIdentityRule: {
+                    filenamePattern: identityRule?.filenamePattern || "{{学号}}_{{姓名}}_材料",
+                    mode: identityRule?.mode || "strict",
+                    verifyDocumentIdentity: identityRule?.verifyDocumentIdentity ?? true,
+                    documentIdentityFields: identityRule?.documentIdentityFields || ["studentNo", "name"],
+                    ...patch,
+                  },
+                });
+              };
+              return <section aria-label="文件身份校验" className="inspector-section node-file-identity-settings">
+                <header className="node-file-material-heading">
+                  <strong><i aria-hidden="true">◎</i>文件身份校验</strong>
+                  <small>使用当前学生账号信息</small>
+                </header>
+                <div className="node-file-identity-toggle">
+                  <button
+                    aria-checked={identityEnabled}
+                    aria-label="启用文件身份校验"
+                    className={"restriction-switch" + (identityEnabled ? " is-enabled" : "")}
+                    disabled={coreSettingsDisabled}
+                    onClick={() => identityEnabled
+                      ? onUpdateNode(node.id, { fileIdentityRule: undefined })
+                      : updateIdentityRule({})}
+                    role="switch"
+                    type="button"
+                  ><span /></button>
+                  <div><strong>{identityEnabled ? "已启用" : "未启用"}</strong>
+                    <small>校验文件名中的学号、姓名，并核对正文中明确标注的身份字段</small></div>
+                </div>
+                {identityEnabled ? <div className="node-file-identity-fields">
+                  <label><span>文件名模板</span>
+                    <input
+                      aria-label="文件名模板"
+                      disabled={coreSettingsDisabled}
+                      maxLength={120}
+                      placeholder="{{学号}}_{{姓名}}_材料"
+                      value={identityRule?.filenamePattern || ""}
+                      onChange={(event) => updateIdentityRule({ filenamePattern: event.target.value })}
+                    />
+                    <small>必须同时包含 {"{{学号}}"} 和 {"{{姓名}}"}，扩展名按上传格式自动保留</small>
+                  </label>
+                  <label><span>文件名不一致时</span>
+                    <select
+                      aria-label="文件名不一致时的处理方式"
+                      disabled={coreSettingsDisabled}
+                      value={identityRule?.mode || "strict"}
+                      onChange={(event) => updateIdentityRule({ mode: event.target.value as "strict" | "warn" })}
+                    >
+                      <option value="strict">严格拦截上传</option>
+                      <option value="warn">允许上传并提醒</option>
+                    </select>
+                  </label>
+                  <label className="node-file-identity-check">
+                    <input
+                      aria-label="核对正文身份字段"
+                      checked={identityRule?.verifyDocumentIdentity ?? true}
+                      disabled={coreSettingsDisabled}
+                      onChange={(event) => updateIdentityRule({ verifyDocumentIdentity: event.target.checked })}
+                      type="checkbox"
+                    />
+                    <span>核对正文中的“学号”和“姓名”</span>
+                  </label>
+                </div> : null}
+              </section>;
+            })() : null}
+
             <section aria-label="材料配置" className="inspector-section node-file-material-settings">
               <header className="node-file-material-heading">
                 <strong>
@@ -3275,10 +3376,11 @@ function NodeInspector({
 
               <FileReviewStepsEditor
                 key={node.id}
+                flowId={flowId}
                 disabled={coreSettingsDisabled}
                 node={auditControlsNode}
                 consistencyReview={memoryReviewNode?.consistencyReview}
-                memoryReviewAvailable={templateExtension === "xlsx"}
+                memoryReviewAvailable={supportsMemoryReview(templateExtension) || node.fileExtensions.split(",").some(supportsMemoryReview)}
                 memoryReviewPublished={nodeCoreLocked}
                 onConsistencyReviewChange={(consistencyReview) => onUpdateNode(node.id, { consistencyReview })}
                 onChange={(patch) => {
@@ -3422,7 +3524,7 @@ function NodeTimeSettingsDialog({
       >
         <header>
           <h2 id="node-time-dialog-title">定时设置</h2>
-          <button aria-label="关闭定时设置" autoFocus onClick={onCancel} type="button">×</button>
+          <DialogCloseButton aria-label="关闭定时设置" autoFocus onClick={onCancel} type="button" />
         </header>
         <div className="node-time-dialog-body">
           <div className="node-time-window-fields">

@@ -1,0 +1,46 @@
+.dialog-close-button.dialog-close-button.dialog-close-button {
+  box-sizing: border-box;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--ui-divider);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 90%);
+  color: var(--ui-secondary);
+  box-shadow: 0 1px 3px rgb(24 38 60 / 12%);
+  cursor: pointer;
+  transition: background-color var(--ui-transition), color var(--ui-transition);
+}
+
+.dialog-close-button.dialog-close-button:not(.workspace-sidebar-close) {
+  display: inline-flex;
+}
+
+.dialog-close-button.dialog-close-button.dialog-close-button:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--ui-text);
+}
+
+.dialog-close-button.dialog-close-button.dialog-close-button:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.dialog-close-button.dialog-close-button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.dialog-close-button.dialog-close-button .dialog-close-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}

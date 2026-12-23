@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -60,9 +60,43 @@ from app.services.object_storage import (
     ObjectStorageNotConfigured,
     get_object_storage,
 )
-from app.services.security import get_current_super_admin, get_current_teacher
+from app.services.security import (
+    flow_owner_id,
+    get_current_flow_actor,
+    get_current_super_admin,
+    get_teacher_management_access,
+)
+from app.services.memory_review_authoring import generate_rule
+from app.services.audit_llm_client import AuditLLMError
 
-router = APIRouter(dependencies=[Depends(get_current_teacher)])
+# Flow administration is a publisher capability.  The old teacher dependency
+# made the editor unusable for a unified user even when that user owned the
+# flow.  Global script and system administration endpoints below retain their
+# explicit management dependencies.
+router = APIRouter(dependencies=[Depends(get_current_flow_actor)])
+
+
+class MemoryReviewGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ruleText: str = Field(min_length=1, max_length=3000)
+    modelCardId: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/{flow_id}/nodes/{node_key}/memory-review/generate")
+def generate_memory_review_rule(
+    flow_id: str,
+    node_key: str,
+    payload: MemoryReviewGenerateRequest,
+    response: Response,
+    teacher: Annotated[dict, Depends(get_current_flow_actor)],
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return generate_rule(flow_id, node_key, flow_owner_id(teacher), payload.ruleText, payload.modelCardId)
+    except KeyError as exc:
+        raise HTTPException(404, "流程或节点不存在") from exc
+    except (AuditLLMError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 router.include_router(personal_drive_router)
 
 
@@ -120,7 +154,7 @@ def test_audit_script(
     script_id: str,
     configuration: str = Form(..., max_length=20000),
     files: list[UploadFile] = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_teacher_management_access),
 ) -> dict[str, object]:
     try:
         try:
@@ -128,7 +162,7 @@ def test_audit_script(
         except ValidationError:
             raise HTTPException(status_code=422, detail="测试配置格式无效") from None
         return run_audit_script_test(script_id, payload.params, payload.modelCardId, int(teacher["id"]), files,
-                                     allow_internal=teacher.get("role") == "super_admin")
+                                     allow_internal=bool(teacher["managementCapabilities"]))
     except (AuditScriptCatalogError, AuditScriptResolutionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, PublisherModelNotConfigured) as exc:
@@ -181,7 +215,7 @@ def put_student_deadline(
     instance_id: str,
     node_key: str,
     payload: DeadlineRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return set_student_deadline(
@@ -189,7 +223,7 @@ def put_student_deadline(
             node_key,
             payload.deadlineAt,
             payload.reason,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="学生流程实例不存在") from exc
@@ -198,12 +232,12 @@ def put_student_deadline(
 
 
 @router.get("/versions/{version_id}/presence")
-def version_presence(version_id: str, teacher: dict = Depends(get_current_teacher)) -> dict[str, bool]:
+def version_presence(version_id: str, teacher: dict = Depends(get_current_flow_actor)) -> dict[str, bool]:
     from app.repositories.student_presence import get_presence_roster
     from app.services.student_presence import online_students
 
     try:
-        roster = get_presence_roster(version_id, int(teacher["id"]))
+        roster = get_presence_roster(version_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程版本不存在") from exc
     online = online_students()
@@ -213,10 +247,10 @@ def version_presence(version_id: str, teacher: dict = Depends(get_current_teache
 @router.get("/versions/{version_id}/progress")
 def version_progress(
     version_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_version_progress(version_id, int(teacher["id"]))
+        return get_version_progress(version_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程版本不存在") from exc
 
@@ -224,10 +258,10 @@ def version_progress(
 @router.get("/node-instances/{node_instance_id}/submission-detail")
 def submission_detail(
     node_instance_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        detail = get_teacher_submission_detail(node_instance_id, int(teacher["id"]))
+        detail = get_teacher_submission_detail(node_instance_id, flow_owner_id(teacher))
         scans = detail.pop("scans")
         detail["scans"] = [
             {
@@ -253,11 +287,11 @@ def submission_detail(
 
 @router.get("/material-library")
 def material_library(
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
-    flows = list_teacher_material_library(int(teacher["id"]))
+    flows = list_teacher_material_library(flow_owner_id(teacher))
     return {
-        "personalFiles": list_personal_files(int(teacher["id"])),
+        "personalFiles": list_personal_files(flow_owner_id(teacher)),
         "flows": [
             {
                 "flowId": flow.flow_id,
@@ -299,10 +333,10 @@ def material_library(
 @router.get("/material-library/files/{file_id}/download")
 def download_material_library_file(
     file_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        record = get_teacher_material_library_file(file_id, int(teacher["id"]))
+        record = get_teacher_material_library_file(file_id, flow_owner_id(teacher))
         return {
             "fileId": record.file_id,
             "originalName": record.original_name,
@@ -323,10 +357,10 @@ def download_material_library_file(
 def download_version_materials(
     version_id: str,
     node_key: str | None = Query(default=None, alias="nodeKey"),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> FileResponse:
     try:
-        selection = get_version_materials(version_id, int(teacher["id"]), node_key)
+        selection = get_version_materials(version_id, flow_owner_id(teacher), node_key)
         archive = build_material_archive(selection)
         return FileResponse(
             archive.path,
@@ -348,13 +382,13 @@ def download_version_materials(
 def export_node_submissions(
     version_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> Response:
     try:
         selection = get_node_submission_export(
             version_id,
             node_key,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
         )
         content, filename = build_node_submission_workbook(selection)
         encoded_filename = quote(filename, safe="")
@@ -378,10 +412,10 @@ def export_node_submissions(
 def download_node_submission_package(
     version_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> FileResponse:
     try:
-        teacher_id = int(teacher["id"])
+        teacher_id = flow_owner_id(teacher)
         selection = get_node_submission_export(version_id, node_key, teacher_id)
         archive = build_node_submission_archive(selection)
         return FileResponse(
@@ -404,10 +438,10 @@ def download_node_submission_package(
 def get_node_submission_package_options(
     version_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        selection = get_node_submission_export(version_id, node_key, int(teacher["id"]))
+        selection = get_node_submission_export(version_id, node_key, flow_owner_id(teacher))
         kind = selection.node.get("kind")
         supports_files = kind == "file" or (
             kind == "confirmation" and confirmation_requires_scans(selection.node)
@@ -441,7 +475,7 @@ def download_filtered_node_submission_package(
     version_id: str,
     node_key: str,
     payload: NodePackageDownloadRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> Response:
     if not payload.includeWorkbook and not payload.includeFiles:
         raise HTTPException(status_code=422, detail="请至少选择一种下载内容")
@@ -459,7 +493,7 @@ def download_filtered_node_submission_package(
         selection = get_node_submission_export(
             version_id,
             node_key,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             roster_entry_ids=roster_entry_ids,
         )
         if payload.includeWorkbook and not payload.includeFiles:
@@ -501,10 +535,10 @@ def download_filtered_node_submission_package(
 @router.get("/node-instances/{node_instance_id}/materials/download")
 def download_node_instance_materials(
     node_instance_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> FileResponse:
     try:
-        selection = get_node_instance_materials(node_instance_id, int(teacher["id"]))
+        selection = get_node_instance_materials(node_instance_id, flow_owner_id(teacher))
         archive = build_material_archive(selection)
         return FileResponse(
             archive.path,
@@ -526,13 +560,13 @@ def download_node_instance_materials(
 def manual_approve_submission(
     node_instance_id: str,
     payload: ManualApprovalRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, str]:
     try:
         running_job_ids = manual_approve_audit_job(
             node_instance_id,
             payload.submissionId,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.reason,
         )
         signal_audit_job_cancellations(running_job_ids)
@@ -555,29 +589,29 @@ class NodeProgressResetRequest(BaseModel):
 
 
 @router.get('/versions/{version_id}/nodes/{node_key}/progress')
-def node_progress(version_id: str, node_key: str, teacher: dict = Depends(get_current_teacher)):
+def node_progress(version_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import get_node_progress
     try:
-        return get_node_progress(version_id, node_key, int(teacher['id']))
+        return get_node_progress(version_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='节点不存在') from exc
 
 
 @router.get('/instances/{instance_id}/nodes/{node_key}/reset-impact')
-def node_reset_impact(instance_id: str, node_key: str, teacher: dict = Depends(get_current_teacher)):
+def node_reset_impact(instance_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import get_impact
     try:
-        return get_impact(instance_id, node_key, int(teacher['id']))
+        return get_impact(instance_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='节点不存在') from exc
 
 
 @router.post('/instances/{instance_id}/nodes/{node_key}/reset-progress')
 def node_reset_progress(instance_id: str, node_key: str, payload: NodeProgressResetRequest,
-                        teacher: dict = Depends(get_current_teacher)):
+                        teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import ProgressConflict, reset_progress
     try:
-        jobs = reset_progress(instance_id, node_key, int(teacher['id']), payload.fingerprint, payload.reason,
+        jobs = reset_progress(instance_id, node_key, flow_owner_id(teacher), payload.fingerprint, payload.reason,
                               payload.deadlineAt, payload.extendCurrent, payload.extendDownstream)
         signal_audit_job_cancellations(jobs)
         return {'status': 'reset'}
@@ -590,10 +624,10 @@ def node_reset_progress(instance_id: str, node_key: str, payload: NodeProgressRe
 
 
 @router.post('/instances/{instance_id}/nodes/{node_key}/extend-five-days')
-def extend_student_five_days(instance_id: str, node_key: str, teacher: dict = Depends(get_current_teacher)):
+def extend_student_five_days(instance_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import ProgressConflict, extend_five_days
     try:
-        return extend_five_days(instance_id, node_key, int(teacher['id']))
+        return extend_five_days(instance_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='学生节点不存在') from exc
     except ProgressConflict as exc:

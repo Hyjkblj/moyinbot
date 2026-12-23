@@ -492,6 +492,7 @@ def record_private_erasure(subject, memory_key):
         ledger["subjects"][subject] = {"cutoff": cutoff,
             "memoryKeys": sorted(set(prior.get("memoryKeys", [])) | {memory_key})}
         _atomic_file(privacy_ledger_path(owner), ledger)
+        current_state()._mark_memory_graph_changed(subject, privacy_fence=True)
         return cutoff
     except BaseException:
         owner.failed = True
@@ -500,6 +501,7 @@ def record_private_erasure(subject, memory_key):
 
 def _remove_old_private_copies(subject, cutoff, memory_keys):
     tx = current_state()
+    tx._mark_memory_graph_changed(subject, privacy_fence=True)
     from app.repositories.stubuddy import erase_private
     erase_private(subject, cutoff)
     # Existing memory deletion already discards source turns. Also retire old

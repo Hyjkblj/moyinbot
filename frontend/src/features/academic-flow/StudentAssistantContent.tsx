@@ -104,7 +104,7 @@ function StudentFlowStates({ onOpenFlow }: { onOpenFlow?: (flowId: string) => Pr
   useEffect(() => {
     const abort = new AbortController();
     setFlows(null); setError("");
-    void request<StudentFlowSummary[]>("/api/student/flows", { signal: abort.signal, cache: "no-store" })
+    void request<StudentFlowSummary[]>("/api/workflow-runtime/flows", { signal: abort.signal, cache: "no-store" })
       .then((data) => { if (!abort.signal.aborted) setFlows(data); })
       .catch(() => { if (!abort.signal.aborted) setError("流程状态读取失败，请刷新重试。"); });
     return () => abort.abort();

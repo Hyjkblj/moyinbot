@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AuditLLMMessage } from "./api";
@@ -28,7 +29,7 @@ export function AuditMessageViewer({ message, index }: { message: AuditLLMMessag
       onKeyDown={event => event.stopPropagation()}
       onCancel={event => { event.preventDefault(); event.stopPropagation(); dialog.current?.close(); }}>
       <header><div><h2 id={titleId}>{message.role} 消息</h2><p>消息 {index + 1} · 实际发送的内容，只读查看</p></div>
-        <button type="button" aria-label="关闭消息" onClick={() => dialog.current?.close()}>×</button>
+        <DialogCloseButton type="button" aria-label="关闭消息" onClick={() => dialog.current?.close()} />
       </header>
       <div ref={body} className="node-script-config-body audit-message-content audit-test-message">
         {typeof message.content === "string" ? <pre tabIndex={0}>{message.content}</pre> : message.content.map((part, partIndex) => {

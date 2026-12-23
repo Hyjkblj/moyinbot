@@ -4,6 +4,8 @@ export type Screen =
   | "authLogin"
   | "authRegister"
   | "adminDatabase"
+  | "adminUsers"
+  | "adminAuditScripts"
   | "adminModels"
   | "home"
   | "workflowTemplates"
@@ -238,6 +240,10 @@ export type AcademicFlowNode = {
   consistencyReview?: {
     mode: "observe" | "enforce";
     ruleText: string;
+    generatedRuleText?: string;
+    ruleSource?: "manual" | "llm";
+    generatedAt?: string;
+    modelCardId?: string;
     cells?: { sheet: string; cell: string; label: string }[];
   };
   fileReviewConfigHistory?: FileReviewConfigHistory;
@@ -253,6 +259,12 @@ export type AcademicFlowNode = {
   auditScriptParams?: Record<string, string | number | boolean>;
   deadlineAt?: string | null;
   fileExtensions: string;
+  fileIdentityRule?: {
+    filenamePattern: string;
+    mode: "strict" | "warn";
+    verifyDocumentIdentity: boolean;
+    documentIdentityFields?: ("studentNo" | "name")[];
+  };
   fileLimitMb: string;
   id: string;
   infoFields: FormFieldConfig[];

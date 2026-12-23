@@ -6,6 +6,8 @@ SCRIPT_ID = "memory-consistency"
 CONSISTENCY_STEP = 2_147_483_647
 SEMANTIC_VERSION = 2
 PROTOCOL_VERSION = 3
+DOCUMENT_ADAPTER_VERSION = 1
+REVIEW_FILE_FORMATS = frozenset({"xlsx", "xls", "doc", "docx", "pdf", "txt", "md", "markdown", "csv", "tsv", "pptx"})
 _VARIABLE = re.compile(r"\{\{([^{}\r\n]{1,120})\}\}")
 _LABEL = re.compile(r"[\w\s·、，：:./（）-]+")
 
@@ -22,7 +24,7 @@ def private_submission(node: dict) -> bool:
     return node.get("kind") in CONSISTENCY_KINDS
 
 
-def should_run_consistency(node: dict, files: list[dict]) -> dict:
+def should_run_consistency(node: dict, files: list[dict], *, adapter_version=0) -> dict:
     """Select the supported parts of a formal submission, independently of visibility."""
     from pathlib import PurePosixPath
 
@@ -31,7 +33,7 @@ def should_run_consistency(node: dict, files: list[dict]) -> dict:
     if node.get("kind") == "file":
         for file in files:
             suffix = PurePosixPath(str(file.get("original_name", ""))).suffix.lower()
-            if suffix == ".xlsx":
+            if suffix.lstrip(".") in (REVIEW_FILE_FORMATS if adapter_version == 1 else {"xlsx"}):
                 admitted.append(file["id"])
             else:
                 excluded.add(suffix or "unknown")
@@ -44,18 +46,16 @@ def compile_consistency(node: dict) -> dict | None:
         return None
     from app.core.config import settings
     rule = node.get("consistencyReview")
-    if settings.memory_consistency_v3_enabled and node.get("kind") in {"form", "file"}:
-        cells = rule.get("cells", []) if isinstance(rule, dict) else []
-        return {"schemaVersion": PROTOCOL_VERSION, "mode": "enforce", "ruleText": DEFAULT_RULE_TEXT,
-                "variables": [], "cells": cells, "alignmentContextVersion": 1}
+    v3 = settings.memory_consistency_v3_enabled and node.get("kind") in {"form", "file"}
     if rule is None:
-        return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce",
-                "ruleText": DEFAULT_RULE_TEXT, "variables": [], "cells": []}
-    if (not isinstance(rule, dict) or set(rule) - {"mode", "ruleText", "modelCardId", "cells"}
+        return {"schemaVersion": PROTOCOL_VERSION if v3 else SEMANTIC_VERSION, "mode": "enforce",
+                "ruleText": DEFAULT_RULE_TEXT, "variables": [], "cells": [],
+                **({"alignmentContextVersion": 1, "documentAdapterVersion": DOCUMENT_ADAPTER_VERSION} if v3 else {})}
+    if (not isinstance(rule, dict) or set(rule) - {"mode", "ruleText", "generatedRuleText", "ruleSource", "generatedAt", "modelCardId", "cells"}
             or rule.get("mode", "enforce") not in ("observe", "enforce")
             or node.get("kind") not in {"form", "file"}):
         raise ValueError("记忆一致性审核配置无效")
-    text = rule.get("ruleText")
+    text = rule.get("generatedRuleText") or rule.get("ruleText")
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
         raise ValueError("请输入 1 至 3000 字的记忆一致性审核规则")
     variables = [
@@ -63,7 +63,7 @@ def compile_consistency(node: dict) -> dict | None:
         for index, match in enumerate(_VARIABLE.finditer(text), 1)
     ]
     remainder = _VARIABLE.sub("", text)
-    if (not 1 <= len(variables) <= 8 or "{{" in remainder or "}}" in remainder
+    if (not (0 if v3 else 1) <= len(variables) <= 8 or "{{" in remainder or "}}" in remainder
             or any(not _LABEL.fullmatch(item["expression"]) or "(" in item["expression"]
                    or ")" in item["expression"] for item in variables)):
         raise ValueError("请使用 1 至 8 个有效的 {{变量}} 引用")
@@ -71,7 +71,7 @@ def compile_consistency(node: dict) -> dict | None:
     if node["kind"] == "file":
         template = node.get("templateAsset")
         if (
-            not isinstance(template, dict) or not str(template.get("originalName", "")).lower().endswith(".xlsx")
+            (not v3 and (not isinstance(template, dict) or not str(template.get("originalName", "")).lower().endswith(".xlsx")))
             or not isinstance(cells, list) or len(cells) > 50
         ):
             raise ValueError("文件一致性审核需要固定 XLSX 模板，最多登记 50 个校验单元格")
@@ -94,5 +94,6 @@ def compile_consistency(node: dict) -> dict | None:
             raise ValueError("Excel 单元格已重复登记")
     elif cells:
         raise ValueError("表单规则使用已发布的表单字段")
-    return {"schemaVersion": SEMANTIC_VERSION, "mode": "enforce", "ruleText": text.strip(),
-            "variables": variables, "cells": cells}
+    return {"schemaVersion": PROTOCOL_VERSION if v3 else SEMANTIC_VERSION, "mode": "enforce",
+            "ruleText": text.strip(), "variables": variables, "cells": cells,
+            **({"alignmentContextVersion": 1, "documentAdapterVersion": DOCUMENT_ADAPTER_VERSION} if v3 else {})}

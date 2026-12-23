@@ -85,11 +85,10 @@
 
 .student-flows-panel {
   min-width: 0;
-  padding: 0;
   border: 1px solid var(--ui-divider);
   border-radius: var(--ui-radius-panel);
   background: var(--ui-surface);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .student-flows-panel[hidden] {
@@ -108,58 +107,86 @@
   line-height: 1.6;
 }
 
-.student-flows-toolbar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
-  padding: 18px 24px; border-bottom: 1px solid #e8edf4;
+/* Use the teacher workspace shell and controls for the student flow page. */
+.student-account-page .student-flows-workspace > .student-account-main {
+  width: 100%; min-height: 0; margin: 0; padding: 0;
 }
-.student-flows-filters { display: flex; gap: 3px; min-width: 0; padding: 3px; border-radius: 12px; background: var(--ui-fill); }
+.student-flows-workspace .student-account-content { margin-top: 0; }
+.student-flows-workspace .drive-search { box-sizing: border-box; min-width: 0; }
+.student-flows-workspace .drive-search input { min-width: 0; font: inherit; }
+.student-account-page .drive-search input:focus-visible { outline: none; box-shadow: none; }
+.student-flows-toolbar { flex-wrap: wrap; }
+.student-flows-filters { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .student-flows-filters button {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px;
-  border: 0; border-radius: var(--ui-radius-control); color: var(--ui-secondary); background: transparent; font: inherit; font-size: 14px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 36px; padding: 0 12px; font: inherit; font-size: 13px; cursor: pointer;
 }
-.student-flows-filters button:hover { color: var(--ui-text); }
-.student-flows-filters button[aria-pressed="true"] { color: var(--ui-accent); background: var(--ui-surface); box-shadow: 0 1px 3px rgb(23 36 53 / 12%); font-weight: 600; }
-.student-flows-filters button span { font-size: 12px; font-variant-numeric: tabular-nums; }
-.student-flows-search { display: flex; align-items: center; gap: 8px; width: 240px; max-width: 100%; min-width: 0; padding: 0 12px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #718096; background: #f8fafc; box-sizing: border-box; }
-.student-flows-search svg { flex-shrink: 0; }
-.student-flows-search input { width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: none; color: #263449; background: transparent; font: inherit; font-size: 14px; }
-.student-flows-search input::placeholder { color: var(--ui-secondary); }
-/* An outline paints a rectangle that ignores the field's radius, so focus
-   reads as a second, square box inside the rounded one. Ring the wrapper with
-   a shadow instead: it follows the corner radius. */
-.student-flows-search:focus-within { border-color: #3973c9; outline: none; box-shadow: 0 0 0 3px #dbe8fc; }
-/* The page-wide :is(button, input, [role="tabpanel"]):focus-visible rule sits
-   further down this file and outranks a plain .student-flows-search input
-   selector, so the search field kept a 3px square outline on top of the
-   wrapper's ring. Repeating the page class here lifts specificity above it. */
-.student-account-page .student-flows-search input:focus,
-.student-account-page .student-flows-search input:focus-visible { outline: none; outline-offset: 0; box-shadow: none; }
-.student-flows-search input { -webkit-appearance: none; appearance: none; }
-.student-flows-search input::-webkit-search-decoration,
-.student-flows-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-.student-account-page .student-account-list { gap: 0; }
-.student-account-page .student-account-list > button {
-  grid-template-columns: 40px minmax(0, 1fr) auto 16px;
-  grid-template-areas: "icon info status arrow";
-  gap: 16px; min-height: 100px; padding: 20px 24px;
-  border: 0; border-bottom: 1px solid #edf0f5; border-radius: 0; background: #fff; color: #263449;
-  cursor: pointer; transition: background 140ms ease;
+.student-flows-filters button[aria-pressed="true"] {
+  border-color: transparent; background: var(--ui-accent-fill); color: var(--ui-accent);
 }
-.student-account-page .student-account-list > button:last-child { border-bottom: 0; }
-.student-account-page .student-account-list > button:hover:not(:disabled) { background: var(--ui-hover); }
-.student-account-page .student-account-list > button:disabled { cursor: wait; opacity: .65; }
-.student-account-page .student-account-list > button:focus-visible { outline-offset: -3px; }
-.student-account-page .student-flow-icon { grid-area: icon; width: 40px; height: 40px; border-radius: 10px; }
-.student-account-page .student-flow-icon svg { width: 20px; height: 20px; }
-.student-flow-info { grid-area: info; display: grid; gap: 7px; min-width: 0; }
-.student-flow-title { font-size: 15px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
-.student-flow-date { font-size: 12px; line-height: 1.5; color: var(--ui-secondary); font-variant-numeric: tabular-nums; }
-.student-account-page .student-account-list .student-flow-status { grid-area: status; padding: 4px 8px; font-size: 12px; }
-.student-account-page .student-flow-chevron { grid-area: arrow; }
+.student-flows-filters button span {
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.student-account-page .student-account-list { gap: 15px; padding: 0; }
+.student-account-page .student-account-list > .student-flow-card {
+  width: 100%;
+  box-sizing: border-box;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+}
+.student-account-page .student-flow-card .academic-flow-copy { display: grid; gap: 2px; }
+.student-account-page .student-flow-card .academic-flow-title { min-width: 0; gap: 8px; margin-bottom: 1px; }
+.student-account-page .student-flow-card .academic-flow-title strong { min-width: 0; flex: 1 1 auto; font-size: 15px; }
+.student-account-page .student-flow-card .student-flow-date {
+  display: block; color: var(--ui-secondary); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.student-account-page .student-flow-card .student-task-status {
+  justify-self: end; align-self: center; justify-content: center;
+  box-sizing: border-box; min-width: 64px; min-height: 28px; padding: 4px 10px;
+  border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px;
+}
+.student-account-page .student-flow-card .student-task-status.completed {
+  border-color: #abefc6; background: #ecfdf3; color: #067647;
+}
+.student-account-page .student-flow-card .student-task-status.in_progress {
+  border-color: #b2ccff; background: #eff8ff; color: #175cd3;
+}
+.student-account-page .student-flow-card .student-task-status.not_started {
+  border-color: #d0d5dd; background: #f2f4f7; color: #475467;
+}
+.student-account-page .student-flow-card .student-task-status.rejected {
+  border-color: #fda29b; background: #fef3f2; color: #b42318;
+}
+.student-account-page .student-flow-card.is-completed .academic-flow-icon {
+  background: #dcfce7; color: #15803d;
+}
+.student-account-page .student-flow-card.is-not_started .academic-flow-icon {
+  background: #f2f4f7; color: #475467;
+}
+.student-account-page .student-flow-card[aria-busy="true"] { cursor: wait; opacity: .65; }
+.student-account-page .student-flow-card:focus-visible { outline-offset: -3px; }
+.student-account-page .student-flow-skeleton-row {
+  grid-template-columns: 38px 40px minmax(0, 1fr) auto 36px;
+  grid-template-areas: "grip icon info status arrow";
+  gap: 12px; min-height: 78px; padding: 6px 16px;
+  border: 1px solid #e1e8f2; border-radius: 12px; background: #fff;
+  box-shadow: 0 1px 2px rgb(31 52 83 / 4%);
+}
+.student-account-page .student-flow-skeleton-row { display: grid; cursor: default; }
+.student-flow-skeleton-grip { grid-area: grip; width: 16px; height: 24px; justify-self: center; }
+.student-flow-skeleton-icon { grid-area: icon; width: 40px; height: 40px; border-radius: 10px; }
+.student-flow-skeleton-title { width: 58%; max-width: 280px; height: 20px; }
+.student-flow-skeleton-title.is-long { width: 88%; max-width: 520px; }
+.student-flow-skeleton-date { width: 120px; max-width: 100%; height: 16px; }
+.student-flow-skeleton-status { grid-area: status; width: 64px; height: 28px; border-radius: 999px; }
+.student-flow-skeleton-arrow { width: 12px; height: 18px; }
+.student-account-page .student-flow-chevron { grid-area: auto; }
+.student-account-page .student-flow-skeleton-row .student-flow-chevron { grid-area: arrow; }
+.student-flow-info { grid-area: info; min-width: 0; display: grid; gap: 4px; }
 .student-account-page .student-account-empty { display: grid; justify-items: center; gap: 16px; padding: 56px 20px; border: 0; border-radius: 0; background: transparent; font-size: 14px; }
 .student-account-empty button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #175cd3; background: #fff; font: inherit; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
-  .student-account-page .student-account-list > button { transition: none; }
+  .student-account-page .student-flow-card { transition: none; }
 }
 
 @media (max-width: 900px) {
@@ -258,25 +285,49 @@
 }
 
 @container student-panels (max-width: 640px) {
-  .student-flows-toolbar { padding: 16px; gap: 12px; }
-  .student-flows-search { width: 100%; }
-  .student-account-page .student-account-list > button {
-    grid-template-columns: 36px minmax(0, 1fr) auto;
-    grid-template-areas: "icon info status";
-    gap: 12px; min-height: 92px; padding: 18px 16px;
+  .student-account-page .student-flow-skeleton-row {
+    grid-template-columns: 30px 36px minmax(0, 1fr);
+    grid-template-areas: "grip icon info" ". status status";
+    gap: 10px; min-height: 72px; padding: 6px 12px;
   }
-  .student-account-page .student-flow-icon { width: 36px; height: 36px; }
+  .student-account-page .student-flow-card .academic-flow-icon,
+  .student-flow-skeleton-icon { width: 36px; height: 36px; }
   .student-account-page .student-flow-chevron { display: none; }
 }
 
 @container student-panels (max-width: 400px) {
   .student-flows-filters { width: 100%; }
   .student-flows-filters button { flex: 1; justify-content: center; gap: 5px; padding-inline: 8px; white-space: nowrap; }
-  .student-account-page .student-account-list > button {
-    grid-template-columns: 32px minmax(0, 1fr);
-    grid-template-areas: "icon info" ". status";
-    gap: 10px; padding: 16px;
+  .student-account-page .student-flow-skeleton-row {
+    grid-template-columns: 30px 32px minmax(0, 1fr);
+    grid-template-areas: "grip icon info" ". status status";
+    gap: 10px; padding: 6px 12px;
   }
-  .student-account-page .student-flow-icon { width: 32px; height: 32px; align-self: start; }
-  .student-account-page .student-account-list .student-flow-status { justify-self: start; }
+  .student-account-page .student-flow-card .academic-flow-title { flex-wrap: wrap; }
+  .student-account-page .student-flow-card .academic-flow-title strong { flex-basis: 100%; }
+  .student-account-page .student-flow-card .academic-flow-icon { width: 32px; height: 32px; align-self: start; }
+  .student-flow-skeleton-icon { width: 32px; height: 32px; align-self: start; }
+  .student-account-page .student-flow-skeleton-arrow { display: none; }
+}
+
+/* Same three-part card structure as the teacher list. Motion owns transforms. */
+.student-account-page .student-flow-card {
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.student-account-page .student-flow-card .academic-flow-open { cursor: pointer; padding: 0; }
+.student-account-page .student-flow-card .student-flow-enter:hover:not(:disabled) {
+  border-color: #c9d9f5; background: #eef4ff; color: #1d4ed8;
+}
+.student-account-page .student-flow-card .academic-flow-actions { grid-column: auto; }
+.student-account-page .student-flow-card .workflow-drag-handle { align-self: center; }
+@container student-panels (max-width: 640px) {
+  .student-account-page .student-account-list > .student-flow-card {
+    grid-template-columns: 30px minmax(0, 1fr); gap: 8px; padding: 6px 8px;
+  }
+  .student-account-page .student-flow-card .academic-flow-actions { grid-column: 2; justify-content: flex-end; }
+  .student-account-page .student-flow-card .workflow-drag-handle { width: 30px; }
+  .student-account-page .student-flow-card .academic-flow-open { min-height: 46px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .student-account-page .student-flow-card { transition: none; }
 }

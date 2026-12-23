@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { NodeTemplateAsset } from "../../types";
@@ -65,7 +66,7 @@ export function MaterialPreviewDialog({ context, assets, localUrls, initialId, l
       <div className="material-preview-heading"><h2 id="material-preview-title" title={asset.originalName}>{asset.originalName}</h2>
         <small>{label} · {asset.sizeBytes < 1048576 ? `${Math.max(1, Math.round(asset.sizeBytes / 1024))} KB` : `${(asset.sizeBytes / 1048576).toFixed(1)} MB`}</small></div>
       <button type="button" disabled={downloading} onClick={() => void download()}>{downloading ? "下载中…" : "下载原件"}</button>
-      <button type="button" onClick={onClose} aria-label="关闭预览">×</button>
+      <DialogCloseButton type="button" onClick={onClose} aria-label="关闭预览" />
     </header>
     <div className="material-preview-body">
       {assets.length > 1 ? <nav className="material-preview-files" aria-label={label}>

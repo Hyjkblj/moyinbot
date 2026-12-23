@@ -1,5 +1,5 @@
 /**
- * BrandGraph —— 登录页左侧的品牌图谱背景
+ * BrandGraph —— 登录页品牌图谱与学生记忆图谱共用的球体画布
  *
  * 复用 features/brand/graph 的布局 / 连接 / 渲染三层，叠层结构对齐参考实现
  * （.openmotion/replica/app）：光晕 / 节点标签 / 悬停提示 / 选中条。
@@ -7,14 +7,97 @@
  * 数据说明：节点内容是**演示数据**，由 MOCK_* 表组合生成，不来自任何真实
  * 学生或流程。图谱每 5 秒长出一批节点；选中节点时在右下角显示演示字段。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import "./graph/brandGraph.css";
 import { GraphCanvas } from "./graph/components/GraphCanvas";
 import { useGraph, type UseGraphOptions } from "./graph/hooks/useGraph";
 import { clusteredLayout, pointLayout } from "./graph/modules/layouts";
 import { neighborLinker } from "./graph/modules/linkers";
 import { bridgePlan } from "./graph/modules/mergers";
 import type { Category, LinkSpec, NodeSpec, Vec3 } from "./graph/core/types";
+
+export interface BrandGraphDataset {
+  categories: Category[];
+  nodes: Array<{
+    id: string;
+    categoryKey: string;
+    title: string;
+    summary?: string;
+    identityStatus?: "confirmed" | "candidate";
+    /** Optional visual size for domain roots such as Session nodes. */
+    radius?: number;
+    /** Keep domain roots prominent and their labels visible on either hemisphere. */
+    isRoot?: boolean;
+  }>;
+  links: Array<{
+    fromId: string;
+    toId: string;
+    status?: "confirmed" | "candidate";
+    /** Relative relationship strength in the 0..1 range. */
+    strength?: number;
+  }>;
+}
+
+export interface BrandGraphArrivalApi {
+  /** Current viewport coordinates, shared with the node renderer. */
+  getNodePosition: (id: string) => { x: number; y: number; z: number; color: string } | null;
+  setArriving: (ids: readonly string[], arriving: boolean) => void;
+  land: (id: string) => void;
+}
+
+function clustersForCategories(categories: Category[]): Record<string, Vec3> {
+  return Object.fromEntries(categories.map((category) => {
+    const y = (nodeSeed(category.key) / 0xffffffff) * 1.8 - 0.9;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    const angle = (nodeSeed(`${category.key}:cluster`) / 0xffffffff) * Math.PI * 2;
+    return [category.key, [Math.cos(angle) * radius, y, Math.sin(angle) * radius] as Vec3];
+  }));
+}
+
+function nodeSeed(value: string) {
+  return value.split("").reduce((hash, character) => Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0, 2166136261);
+}
+
+function entitySphereNode(
+  item: BrandGraphDataset["nodes"][number],
+  category: Category,
+  cluster: Vec3,
+  sparsePosition?: Vec3,
+  /** 真实数据（学生记忆页）在白底卡片上，需要更大的点；登录页是深蓝底 */
+  denseOnLightBackground = false,
+): NodeSpec {
+  let seed = nodeSeed(item.id);
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const x = (random() - 0.5) * 1.1;
+  const y = (random() - 0.5) * 1.1;
+  const z = (random() - 0.5) * 1.1;
+  const mixed: Vec3 = [cluster[0] * 0.72 + x, cluster[1] * 0.72 + y, cluster[2] * 0.72 + z];
+  const magnitude = Math.hypot(...mixed) || 1;
+  return {
+    id: item.id,
+    cat: category,
+    base: sparsePosition ?? [mixed[0] / magnitude, mixed[1] / magnitude, mixed[2] / magnitude],
+    shell: sparsePosition ? 1 : 0.88 + random() * 0.12,
+    // 白底上 1.5~3px 的点几乎不可见，真实数据用更大的半径；登录页深蓝底保持原样。
+    r: item.radius ?? (sparsePosition
+      ? 4 + random() * 1.5
+      : denseOnLightBackground
+        ? 2.6 + random() * 1.6
+        : 1.55 + random() * 1.65),
+    side: 0,
+    title: item.title,
+    summary: item.summary,
+    tags: item.identityStatus === "candidate" ? ["待核验"] : [],
+    backlinks: 0,
+    phase: random() * Math.PI * 2,
+    identityStatus: item.identityStatus,
+    isRoot: item.isRoot,
+  };
+}
 
 /**
  * 十个类别。原先六个是流程化的名字（项目 / 决策 / 来源 / 日志），读起来像
@@ -123,13 +206,25 @@ export function BrandGraph({
   fragmentCount,
   centerXRef,
   onReady,
+  graphData,
+  onGraphNodeSelect,
+  onGraphApiReady,
+  selectionScope,
+  activeCategory = null,
 }: {
   className?: string;
   fragmentCount?: number;
+  /** 受控的分类高亮：传 key 时该类别保持醒目，其余压暗 */
+  activeCategory?: string | null;
   /** 外部动画驱动的球心水平位置（0~1）；不传就用 focusX */
   centerXRef?: { current: number };
   /** 图谱首次绘制后回调，拿到它就能触发呼吸（登录页开场用） */
   onReady?: (api: { triggerBreathe: (fromPhase?: number, onSettled?: () => void) => void }) => void;
+  /** 可选的真实业务数据。传入后禁用登录页的演示节点增长。 */
+  graphData?: BrandGraphDataset;
+  onGraphNodeSelect?: (node: NodeSpec | null, degree: number) => void;
+  onGraphApiReady?: (api: BrandGraphArrivalApi | null) => void;
+  selectionScope?: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selected, setSelected] = useState<{ node: NodeSpec; deg: number } | null>(null);
@@ -137,17 +232,37 @@ export function BrandGraph({
   const [labels, setLabels] = useState<{ node: NodeSpec; x: number; y: number }[]>([]);
 
   const opts: UseGraphOptions = useMemo(() => ({
-    categories: CATEGORIES,
+    categories: graphData?.categories ?? CATEGORIES,
     layouts: {
       // 初始节点也走同一套文案：clusteredLayout 自己生成的标题是「类别 #序号」，
       // 那是索引不是内容。
-      base: (count: number, cats: Category[]) =>
-        baseLayout(count, cats, { sizeScale: 1.1 }).map((n, i) => ({
+      base: (count: number, cats: Category[]) => {
+        if (graphData) {
+          const categories = new Map(cats.map((category) => [category.key, category]));
+          const categoryClusters = clustersForCategories(cats);
+            // Sparse graphs need coverage across the sphere to remain legible.
+            // Sort by stable ID so input order does not change the layout.
+            const items = graphData.nodes.length <= 64
+              ? [...graphData.nodes].sort((a, b) => a.id.localeCompare(b.id))
+              : graphData.nodes;
+            return items.flatMap((item, index) => {
+            const cat = categories.get(item.categoryKey) ?? cats[0];
+            const cluster = categoryClusters[item.categoryKey] ?? [0, 0, 1];
+              const y = 1 - 2 * (index + 0.5) / items.length;
+              const radius = Math.sqrt(Math.max(0, 1 - y * y));
+              const angle = index * Math.PI * (3 - Math.sqrt(5));
+              const position: Vec3 | undefined = items.length <= 64
+            ? [Math.cos(angle) * radius, y, Math.sin(angle) * radius] : undefined;
+              return cat ? [entitySphereNode(item, cat, cluster, position, true)] : [];
+          });
+        }
+        return baseLayout(count, CATEGORIES, { sizeScale: 1.1 }).map((n, i) => ({
           ...n,
           title: pickTitle(n.cat, i),
           summary: MOCK_NOTES[(i * 5 + 3) % MOCK_NOTES.length],
           tags: [MOCK_TAGS[i % MOCK_TAGS.length], MOCK_TAGS[(i + 3) % MOCK_TAGS.length]],
-        })),
+        }));
+      },
       left: (cats: Category[]) => pointLayout(1, [cats[3]], {}),
       right: (cats: Category[]) => pointLayout(1, [cats[0]], {}),
     },
@@ -156,6 +271,15 @@ export function BrandGraph({
       // 先取前 LINK_COUNT 条，再把被裁掉的部分按「能连上还没连过的节点」补回来，
       // 否则尾部会留下几十个一条线都没有的孤立节点。
       intra: (nodes: NodeSpec[]) => {
+        if (graphData) {
+          const indexById = new Map(nodes.map((node, index) => [node.id, index]));
+          return graphData.links.flatMap((link) => {
+            const a = indexById.get(link.fromId);
+            const b = indexById.get(link.toId);
+            if (a === undefined || b === undefined) return [];
+            return [{ a, b, kind: "same" as const, status: link.status ?? "confirmed", w: link.strength }];
+          });
+        }
         const all = neighborLinker(nodes)
         if (all.length <= LINK_COUNT) return all
 
@@ -203,25 +327,46 @@ export function BrandGraph({
       },
       bridges: (left: NodeSpec[], right: NodeSpec[], t: number) => bridgePlan(left, right, t, 0.42, 16),
     },
-    counts: { base: NODE_COUNT, left: 1, right: 1 },
+    // Match the login sphere's ambient network and keep the real relation graph visible by default.
+    linkMode: "all",
+    counts: { base: graphData?.nodes.length ?? NODE_COUNT, left: 1, right: 1 },
     mergeSep: 1.35,
     autoBreathe: false,
+    showBackdrop: !graphData,
+    preserveNodeState: Boolean(graphData),
+    selectionScope,
     formScale: centerXRef ? 1.18 : 1,
     noteFor: (index: number, cat: Category) =>
       `${pickTitle(cat, index)}：${MOCK_NOTES[(index * 5 + 3) % MOCK_NOTES.length]}`,
     // 画布铺满整页，球留在左栏中心：右栏给卡片，左栏两侧给漂动片段
-    focusX: 0.29,
-    fragmentCount,
+    focusX: graphData ? 0.5 : 0.29,
+      fragmentCount: graphData ? 0 : fragmentCount,
     centerXRef,
-  }), []);
+  }), [graphData, centerXRef, fragmentCount, selectionScope]);
+
+  const handleSelect = useCallback((node: NodeSpec | null, deg: number) => {
+    setSelected(node ? { node, deg } : null);
+    onGraphNodeSelect?.(node, deg);
+  }, [onGraphNodeSelect]);
 
   const graph = useGraph(
     canvasRef,
     opts,
-    (node, deg) => setSelected(node ? { node, deg } : null),
+    handleSelect,
     (node, x, y) => setHover(node ? { node, x, y } : null),
   );
   const emit = graph.emit;
+
+  // 受控的分类高亮：外部切换按钮时把它交给渲染层的 activeCategory，
+  // 由 drawNodes 决定哪一类保持醒目、其余压暗。
+  useEffect(() => {
+    graph.setCategory(activeCategory);
+  }, [activeCategory, graph.setCategory]);
+
+  useEffect(() => {
+    if (!graphData) return;
+    setHover(null);
+  }, [graphData]);
 
   // 图谱画布就绪后把触发入口交出去：登录页开场要在这里拉起一轮呼吸。
   const readySentRef = useRef(false);
@@ -238,14 +383,46 @@ export function BrandGraph({
 
   // 常驻标签：节点数固定后挑一次，之后跟随屏幕坐标
   const labelNodes = useMemo(() => {
-    const nodes = opts.layouts.base(NODE_COUNT, CATEGORIES);
+    const count = graphData?.nodes.length ?? NODE_COUNT;
+    const cats = graphData?.categories ?? CATEGORIES;
+    const nodes = opts.layouts.base(count, cats);
+    if (graphData) {
+      const degree = new Map<string, number>();
+      for (const edge of graphData.links) {
+        degree.set(edge.fromId, (degree.get(edge.fromId) ?? 0) + 1);
+        degree.set(edge.toId, (degree.get(edge.toId) ?? 0) + 1);
+      }
+      const limit = nodes.length <= 28 ? nodes.length : 18;
+      return [...nodes]
+        .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.id.localeCompare(b.id))
+        .slice(0, limit);
+    }
     return LABEL_FRACTION.map(({ key, frac }) => {
       const list = nodes.filter((n) => n.cat.key === key);
       return list[Math.floor(list.length * frac) % list.length];
     }).filter((n): n is NodeSpec => Boolean(n));
-  }, []);
+  }, [opts, graphData]);
 
   const { nodesRef, screenRef } = graph;
+  const arrivalApi = useMemo<BrandGraphArrivalApi>(() => ({
+    getNodePosition: (id) => {
+      const canvas = canvasRef.current;
+      const index = nodesRef.current.findIndex(node => node.id === id);
+      const position = screenRef.current[index];
+      if (!canvas || index < 0 || !position) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1 || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return null;
+      return { x: rect.left + position.x, y: rect.top + position.y,
+        z: position.z, color: nodesRef.current[index].cat.color };
+    },
+    setArriving: graph.setArriving,
+    land: graph.land,
+  }), [nodesRef, screenRef, graph.setArriving, graph.land]);
+
+  useLayoutEffect(() => {
+    onGraphApiReady?.(arrivalApi);
+    return () => onGraphApiReady?.(null);
+  }, [arrivalApi, onGraphApiReady]);
 
   // 每 5 秒发射一束粒子，落地时才真正长出节点——节点是飞进来的，不是在球面上
   // 凭空冒出来的。依赖 emit（useCallback 稳定）而不是 graph——后者每次渲染都是
@@ -253,6 +430,7 @@ export function BrandGraph({
   const emitRef = useRef(emit);
   emitRef.current = emit;
   useEffect(() => {
+    if (graphData) return;
     let cursor = 0;
     const timer = window.setInterval(() => {
       // 到上限就不再发射。之前 GROW_LIMIT 定义了却没被用上，会一直涨下去。
@@ -262,7 +440,7 @@ export function BrandGraph({
       emitRef.current(cat.key);
     }, GROW_EVERY_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [graphData]);
 
   // 标签跟随节点位置：画布每帧都在转，标签需要跟着走。这里读 hook 暴露的屏幕
   // 坐标而不是自己投影，避免和渲染层算出两套位置。
@@ -279,7 +457,7 @@ export function BrandGraph({
           const idx = nodes.findIndex((n) => n.id === node.id);
           const s = screen[idx];
           // 转到背面的节点不标，避免标签压在看不见的节点上
-          if (idx < 0 || !s || s.z < 0) return [];
+          if (idx < 0 || nodes[idx].arriving || !s || (s.z < 0 && !node.isRoot)) return [];
           return [{ node, x: s.x, y: s.y, z: s.z }];
         })
         .sort((a, b) => b.z - a.z);
@@ -305,8 +483,8 @@ export function BrandGraph({
 
   return (
     <>
-      <div className="brand-graph-halo" aria-hidden="true" />
-      <div className="brand-graph-point-cloud" aria-hidden="true">
+      {!graphData ? <div className="brand-graph-halo" aria-hidden="true" /> : null}
+      {!graphData ? <div className="brand-graph-point-cloud" aria-hidden="true">
         {Array.from({ length: 120 }, (_, index) => {
           const angle = index * 2.399963;
           const radius = 34 + ((index * 17) % 100) / 100 * 26;
@@ -320,13 +498,13 @@ export function BrandGraph({
             animationDuration: `${12 + index % 9}s`,
           }} />;
         })}
-      </div>
-      <GraphCanvas canvasRef={canvasRef} className={className} />
+      </div> : null}
+      <GraphCanvas canvasRef={canvasRef} className={`brand-graph-canvas ${className}`} />
       <div className="brand-graph-labels" aria-hidden="true">
         {labels.filter(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)).map(({ node, x, y }) => (
           <span
             key={node.id}
-            className="brand-graph-label"
+            className={`brand-graph-label${node.identityStatus === "candidate" ? " is-candidate" : ""}`}
             style={{ left: x, top: y, ["--dot" as string]: node.cat.color }}
           >
             <i />

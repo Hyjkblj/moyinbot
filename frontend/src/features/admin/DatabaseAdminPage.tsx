@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useMemo, useState } from "react";
 
 import type { AuthIdentity } from "../auth/authApi";
@@ -552,7 +553,7 @@ function DatabaseRowEditor({
       <aside className="database-row-editor" onMouseDown={(event) => event.stopPropagation()}>
         <header>
           <div><small>数据表</small><h2>{table}</h2></div>
-          <button aria-label="关闭记录编辑器" onClick={onClose}>×</button>
+          <DialogCloseButton aria-label="关闭记录编辑器" onClick={onClose} />
         </header>
         <div className="database-field-list">
           {schema.columns.map((column) => (

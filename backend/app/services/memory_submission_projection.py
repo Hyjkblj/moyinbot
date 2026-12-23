@@ -106,9 +106,15 @@ def workbook_observations(data, file_ref, checksum, registered_cells=(), *, cont
                         header_address = f"{get_column_letter(header_position[1])}{header_position[0]}"
                         header_locator = {**entries[header_address][0][0]["locator"], "fileId": file_ref}
                         context["headerRef"] = digest([checksum, header_locator])
+                        locator["headerCell"] = header_address
                     if (row, column) in header_cells and (sheet.title, cell) not in labels:
                         context["tableHeader"] = True
-                    observations.append(_observation(locator, label, value, checksum, context))
+                    observation = _observation(
+                        {key: item for key, item in locator.items() if key != "headerCell"},
+                        label, value, checksum, context,
+                    )
+                    observation["locator"] = locator
+                    observations.append(observation)
             if context_version == 1:
                 sheet_observations = [item for item in observations if item["locator"]["sheet"] == sheet.title]
                 entity_rows = {position[0] for position in table_labels}
@@ -128,12 +134,22 @@ def workbook_observations(data, file_ref, checksum, registered_cells=(), *, cont
     return observations
 
 
-def project_submission(data, cursor=None, limit=32, *, context_version=0):
+def project_submission(data, cursor=None, limit=32, *, context_version=0, projection_cache=None):
+    if projection_cache and "page_data" in projection_cache:
+        admission, observations = projection_cache["page_data"]
+        return _observation_page(admission, observations, cursor, limit)
     node, files = data["node"], data["files"]
-    admission = should_run_consistency(node, files)
+    adapter_version = data.get("policy", {}).get("documentAdapterVersion", 0)
+    admission = should_run_consistency(node, files, adapter_version=adapter_version)
     fingerprint = data["fingerprint"]
     observations = []
     try:
+        if adapter_version not in (0, 1):
+            raise ValueError("Unknown document adapter version")
+        if adapter_version == 1 and node["kind"] == "file" and (
+            admission["excludedFormats"] or not admission["applicable"]
+        ):
+            raise ValueError("Submission contains unsupported files")
         if node["kind"] == "form":
             payload = json.loads(data["payload"])
             if not isinstance(payload, dict):
@@ -154,6 +170,16 @@ def project_submission(data, cursor=None, limit=32, *, context_version=0):
                     continue
                 checked = _verified_template(storage, file["storage_key"],
                                              {"sizeBytes": file["size_bytes"], "sha256": file["sha256"]})
+                if adapter_version == 1 and not file["original_name"].lower().endswith(".xlsx"):
+                    from app.services.memory_review_documents import document_observations
+                    observations.extend(document_observations(
+                        checked, file["original_name"], file["id"], file["sha256"],
+                    ))
+                    continue
+                if adapter_version == 1:
+                    # Include drawings, hidden sheets and other coverage checks.
+                    from app.services.memory_review_documents import document_fragments
+                    document_fragments(checked, file["original_name"])
                 observations.extend(workbook_observations(checked, file["id"], file["sha256"],
                                                           data["policy"].get("cells", ()),
                                                           context_version=context_version))
@@ -168,6 +194,12 @@ def project_submission(data, cursor=None, limit=32, *, context_version=0):
             KeyError, TypeError, OverflowError):
         return {**admission, "observations": [], "coverage": "partial", "nextCursor": None,
                 "issues": ["submission_projection_unavailable"]}
+    if projection_cache is not None:
+        projection_cache["page_data"] = (admission, observations)
+    return _observation_page(admission, observations, cursor, limit)
+
+
+def _observation_page(admission, observations, cursor, limit):
     offset = 0 if cursor is None else cursor
     if type(offset) is not int or not 0 <= offset <= len(observations):
         raise ValueError("Invalid submission observation cursor")

@@ -5,6 +5,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.core.extension_state import current_state
+from app.domain import memory_entity_graph as entity_graph
+from app.domain.memory_entity_graph import EntityGraphError
 from app.domain.memory_semantic_parts import verified_part
 from app.domain.sequence_contract import digest, encode, now
 from app.repositories import memory_agent_jobs as jobs
@@ -23,7 +25,7 @@ _FORBIDDEN_CONTENT = {
     "owner", "status", "approved", "confirmed", "path", "url", "storagekey", "subjectkey",
 }
 _CANDIDATE_KEYS = {"localRef", "memoryType", "content", "evidenceRefs", "sourceSessionRefs",
-                   "expectedMemoryRef", "expectedRevision", "validFrom", "validUntil"}
+                   "expectedMemoryRef", "expectedRevision", "validFrom", "validUntil", "evidenceSpans"}
 
 
 def _require(condition, status="invalid_request"):
@@ -79,7 +81,7 @@ def _typed_content(value):
     category = value["category"]
     _require(category in {"entity", "object", "fact"})
     if category in {"entity", "object"}:
-        _object(value, ("category", "entityType", "name", "aliases", "identifiers", "qualifiers"),
+        _object(value, ("category", "entityKind", "entityType", "name", "aliases", "identifiers", "qualifiers"),
                 ("category", "entityType", "name"))
         _require(isinstance(value["entityType"], str)
                  and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value["entityType"]) is not None)
@@ -102,8 +104,10 @@ def _typed_content(value):
     return value
 
 
-def _entity_key(content):
+def _entity_key(content, graph=None):
     _require(isinstance(content, dict) and content.get("category") == "entity", "invalid_request")
+    if graph and graph.get("candidateKey"):
+        return graph["candidateKey"]
     return digest([content["entityType"], content.get("identifiers") or content["name"]])
 
 
@@ -133,7 +137,7 @@ def _comparison_key(content, local_entities, scope):
     if subject:
         record = queries.memory_record(scope, subject)
         _require(record is not None, "forbidden")
-        subject = _entity_key(record["content"])
+        subject = _entity_key(record["content"], record.get("entityGraph"))
     if content.get("subjectLocalRef"):
         subject = (local_entities or {}).get(content["subjectLocalRef"])
     if not subject or not content.get("predicate"):
@@ -228,6 +232,36 @@ def _evaluate(patch, scope, subject):
             _require(isinstance(content.get("name"), str) and 0 < len(content["name"]) <= 512)
             local_entities[candidate["localRef"]] = _entity_key(content)
 
+    for relation in patch["relations"]:
+        _object(relation, ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs",
+                           "evidenceSpans", "identityQualifiers", "rationale"),
+                ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs"))
+    graph_fields = any(
+        "evidenceSpans" in item or (isinstance(item.get("content"), dict)
+                                    and "entityKind" in item["content"])
+        for item in patch["memories"]
+    ) or any("evidenceSpans" in item or "identityQualifiers" in item for item in patch["relations"])
+    try:
+        graph_enabled = entity_graph.validate_taxonomy_scope(scope, required=graph_fields)
+    except EntityGraphError as error:
+        raise queries.MemoryAccessError(error.status, error.code) from error
+    from app.repositories.memory_entity_graph import prepare_graph_patch
+    if graph_enabled:
+        for candidate in patch["memories"]:
+            evidence.update(_evidence(scope, _refs(candidate["evidenceRefs"]),
+                                      _refs(candidate["sourceSessionRefs"])))
+        for relation in patch["relations"]:
+            evidence.update(_evidence(scope, _refs(relation["evidenceRefs"])))
+        try:
+            graph_metadata, graph_relations = prepare_graph_patch(patch, scope, subject, evidence)
+        except EntityGraphError as error:
+            raise queries.MemoryAccessError(error.status, error.code) from error
+    else:
+        graph_metadata, graph_relations = {}, {}
+    for local_ref, graph in graph_metadata.items():
+        if graph.get("candidateKey"):
+            local_entities[local_ref] = graph["candidateKey"]
+
     originals = {candidate["localRef"]: candidate for candidate in patch["memories"]}
     old_records = current_state().scan(f"subjects/{subject}/memories/")
     seen_content = {}
@@ -238,7 +272,8 @@ def _evaluate(patch, scope, subject):
         _check_part(candidate, originals)
         sessions = _refs(candidate["sourceSessionRefs"])
         candidate_refs = _refs(candidate["evidenceRefs"])
-        evidence.update(_evidence(scope, candidate_refs, sessions))
+        if not graph_enabled:
+            evidence.update(_evidence(scope, candidate_refs, sessions))
         from app.repositories.memory_document_sources import approved_event, supported_value
         candidate_events = [evidence[ref]["event"] for ref in candidate_refs]
         _require(all(approved_event(event, completed_only=True) for event in candidate_events), "stale_reference")
@@ -293,7 +328,10 @@ def _evaluate(patch, scope, subject):
         start = _date(candidate["validFrom"]) if "validFrom" in candidate else None
         end = _date(candidate["validUntil"]) if candidate.get("validUntil") else None
         _require(not start or not end or start < end)
-        content_key = _content_key(candidate["memoryType"], content, local_entities, scope)
+        graph = graph_metadata.get(candidate["localRef"])
+        content_key = (digest(["entityGraph", graph["candidateKey"]])
+                       if graph and graph.get("candidateKey") else
+                       _content_key(candidate["memoryType"], content, local_entities, scope))
         comparison = _comparison_key(content, local_entities, scope)
         value_hash = digest(content.get("value")) if comparison else None
         if comparison and support is None:
@@ -320,7 +358,10 @@ def _evaluate(patch, scope, subject):
                 continue
             if visible is None:
                 continue
-            previous_key = _content_key(previous["memoryType"], previous["content"], {}, scope)
+            previous_graph = previous.get("entityGraph", {})
+            previous_key = (digest(["entityGraph", previous_graph["candidateKey"]])
+                            if previous_graph.get("candidateKey") else
+                            _content_key(previous["memoryType"], previous["content"], {}, scope))
             if previous_key == content_key:
                 _require(all(candidate.get(field) == previous.get(field) for field in ("validFrom", "validUntil") if field in candidate), "ambiguous")
                 duplicate = previous_ref
@@ -329,21 +370,26 @@ def _evaluate(patch, scope, subject):
         if record is not None and record["content"] == content and all(
                 candidate.get(field) == record.get(field) for field in ("validFrom", "validUntil") if field in candidate):
             duplicate = target
+        source_type = ("unified_task_extraction" if scope["subject"]["userId"].startswith("u_")
+                       else "chat_extraction" if from_chat else "business_event")
         item = {**copy.deepcopy(candidate), "outcome": "duplicate" if duplicate else "accepted",
-                "sourceType": "chat_extraction" if from_chat else "business_event"}
+                "sourceType": source_type}
         if duplicate:
             item["duplicateRef"] = duplicate
         if support is not None:
             item["sourceSupport"] = support
         if comparison:
             item["comparisonKey"] = comparison
+        if graph:
+            item["entityGraph"] = graph
         prepared.append(item)
         seen_content.setdefault(content_key, candidate["localRef"])
         seen_intervals.setdefault(content_key, interval)
 
     relation_local_refs = set()
     for relation in patch["relations"]:
-        _object(relation, ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs"),
+        _object(relation, ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs",
+                           "evidenceSpans", "identityQualifiers", "rationale"),
                 ("localRef", "leftMemoryRef", "rightMemoryRef", "predicate", "evidenceRefs"))
         _reference(relation["localRef"])
         _require(relation["localRef"] not in refs | relation_local_refs)
@@ -354,7 +400,8 @@ def _evaluate(patch, scope, subject):
         for endpoint in (relation["leftMemoryRef"], relation["rightMemoryRef"]):
             _reference(endpoint)
             _require(endpoint in refs or queries.memory_record(scope, endpoint) is not None, "forbidden")
-        evidence.update(_evidence(scope, _refs(relation["evidenceRefs"])))
+        if not graph_enabled:
+            evidence.update(_evidence(scope, _refs(relation["evidenceRefs"])))
     for continuation in patch["continuations"]:
         _object(continuation, ("fromSessionRef", "toSessionRef", "relation", "eventRange", "evidenceRefs"),
                 ("fromSessionRef", "toSessionRef", "relation", "evidenceRefs"))
@@ -373,12 +420,15 @@ def _evaluate(patch, scope, subject):
             _require(1 <= event_range["fromSeq"] <= event_range["throughSeq"] <= source["asOfSessionSeq"])
         evidence.update(_evidence(scope, _refs(continuation["evidenceRefs"]),
                                   [continuation["fromSessionRef"], continuation["toSessionRef"]]))
-    return prepared, evidence
+    prepared_relations = [{**relation, **({"entityGraph": graph_relations[relation["localRef"]]}
+                           if relation["localRef"] in graph_relations else {})}
+                          for relation in patch["relations"]]
+    return prepared, evidence, prepared_relations
 
 
 def validate_patch(input_value, scope):
     subject = queries.authorize_scope(scope)
-    prepared, evidence = _evaluate(input_value, scope, subject)
+    prepared, evidence, _ = _evaluate(input_value, scope, subject)
     tx = current_state()
     _require(len(tx.scan(_base(subject) + "validations/", limit=65)) < 64, "limit_exceeded")
     validation_ref = uuid.uuid4().hex
@@ -391,7 +441,7 @@ def validate_patch(input_value, scope):
         "createdAt": now(), "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
     })
     return queries.result("ok", {"validatedPatchRef": validation_ref, "validationHash": patch_hash,
-                                   "outcomes": [{"localRef": row["localRef"], "outcome": row["outcome"]} for row in prepared]},
+                                   "outcomes": [_validation_outcome(row) for row in prepared]},
                           evidence_refs=list(evidence),
                           source_versions=sorted({item["sourceVersion"] for item in evidence.values()}))
 
@@ -419,11 +469,12 @@ def commit_patch(input_value, scope):
     _require(validation["expiresAt"] > now(), "stale_reference")
     _require(validation["memoryStateHash"] == _memory_state(subject), "stale_reference")
     _recheck_evidence(scope, validation["evidenceHashes"])
-    prepared, evidence = _evaluate(validation["patch"], scope, subject)
+    prepared, evidence, prepared_relations = _evaluate(validation["patch"], scope, subject)
     _require({ref: item["eventHash"] for ref, item in evidence.items()} == validation["evidenceHashes"], "stale_reference")
     saved_changes, saved_deleted = copy.deepcopy(tx.changes), set(tx.deleted)
     try:
-        receipt_data = _apply(subject, prepared, validation["patch"], evidence, scope, input_value["validationHash"])
+        receipt_data = _apply(subject, prepared, validation["patch"], evidence, scope,
+                              input_value["validationHash"], prepared_relations)
         tx.put(receipt_key, {"subjectKey": subject, "scopeHash": digest(scope),
                              "validatedPatchRef": input_value["validatedPatchRef"],
                              "validationHash": input_value["validationHash"],
@@ -436,11 +487,24 @@ def commit_patch(input_value, scope):
                           source_versions=sorted({item["sourceVersion"] for item in evidence.values()}))
 
 
-def _apply(subject, prepared, patch, evidence, scope, validation_hash):
+def _validation_outcome(row):
+    graph = row.get("entityGraph")
+    if not graph or "identityStatus" not in graph:
+        return {"localRef": row["localRef"], "outcome": row["outcome"]}
+    return {"localRef": row["localRef"],
+            "outcome": "link_existing" if row["outcome"] == "duplicate" else "create_candidate",
+            "classificationStatus": graph["classificationStatus"],
+            "identityStatus": graph["identityStatus"]}
+
+
+def _apply(subject, prepared, patch, evidence, scope, validation_hash, prepared_relations):
     tx = current_state()
     at = now()
     local_refs = {}
     revisions = {}
+    memory_changes = []
+    graph_sessions = set()
+    graph_evidence_refs = set()
     for candidate in prepared:
         if candidate["outcome"] == "duplicate":
             ref = local_refs.get(candidate["duplicateRef"], candidate["duplicateRef"])
@@ -477,6 +541,12 @@ def _apply(subject, prepared, patch, evidence, scope, validation_hash):
         }
         if candidate.get("comparisonKey"):
             record["comparisonKey"] = candidate["comparisonKey"]
+        if candidate["sourceType"] == "unified_task_extraction":
+            record["sourceSubject"] = scope["subject"]
+        if candidate.get("entityGraph"):
+            record["entityGraph"] = copy.deepcopy(candidate["entityGraph"])
+            if record["entityGraph"].get("candidateKey"):
+                record["entityGraph"]["candidateRef"] = ref
         if isinstance(content, dict) and content.get("category") == "fact":
             parent = content.get("qualifiers", {}).get("derivedFrom")
             if parent:
@@ -486,29 +556,94 @@ def _apply(subject, prepared, patch, evidence, scope, validation_hash):
         _check_capacity(subject, ref, record)
         tx.put(key, record)
         revisions[ref] = record["version"]
+        if candidate.get("entityGraph"):
+            change = "created" if old is None else "updated"
+            memory_changes.append({"memoryRef": ref, "revision": record["version"], "change": change})
+            graph_sessions.update(candidate.get("sourceSessionRefs", []))
+            graph_evidence_refs.update(refs)
     for candidate in prepared:
         support = candidate.get("sourceSupport")
         if support is not None:
+            memory_ref = local_refs[candidate["localRef"]]
+            support_key = _base(subject) + "candidateSupports/" + memory_ref + "/" + support["supportId"]
+            is_new_support = tx.get(support_key) is None
             supports.merge_support(subject, local_refs[candidate["localRef"]], support)
+            if is_new_support and candidate.get("entityGraph"):
+                record = tx.get(f"subjects/{subject}/memories/" + memory_ref)
+                memory_changes.append({"memoryRef": memory_ref, "revision": record["version"], "change": "supported"})
+                graph_sessions.update(candidate.get("sourceSessionRefs", []))
+                graph_evidence_refs.update(candidate.get("evidenceRefs", []))
     for ref in local_refs.values():
         if ref not in revisions:
             record = tx.get(f"subjects/{subject}/memories/" + ref)
             _require(record is not None, "stale_reference")
             revisions[ref] = record["version"]
     relation_refs = []
-    for relation in patch["relations"]:
-        ref = str(uuid.uuid4())
+    relation_changes = []
+    for relation in prepared_relations:
         row = {**copy.deepcopy(relation), "subjectKey": subject, "status": "proposed", "createdAt": at}
         for side in ("leftMemoryRef", "rightMemoryRef"):
             row[side] = local_refs.get(row[side], row[side])
-        tx.put(_base(subject) + "relations/" + ref, row)
+        _require(row["leftMemoryRef"] != row["rightMemoryRef"], "invalid_request")
+        ref, changed = _save_relation(subject, row, at)
         relation_refs.append(ref)
+        if changed and row.get("entityGraph"):
+            saved = tx.get(_base(subject) + "relations/" + ref)
+            relation_changes.append({"relationRef": ref, "revision": saved.get("version", 1),
+                                     "change": "created" if saved.get("version", 1) == 1 else "supported"})
+            graph_sessions.update(row["entityGraph"].get("sourceSessionRefs", []))
+            graph_evidence_refs.update(row.get("evidenceRefs", []))
     for continuation in patch["continuations"]:
         ref = str(uuid.uuid4())
         tx.put(_base(subject) + "continuations/" + ref, {
             **copy.deepcopy(continuation), "subjectKey": subject, "status": "proposed", "createdAt": at,
         })
         relation_refs.append(ref)
-    return {"operationStatus": "committed", "operationId": scope["operationId"],
+    result = {"operationStatus": "committed", "operationId": scope["operationId"],
             "validationHash": validation_hash, "memoryRefs": list(dict.fromkeys(local_refs.values())),
-            "revisions": revisions, "relationRefs": relation_refs, "committedAt": at}
+            "revisions": revisions, "relationRefs": list(dict.fromkeys(relation_refs)), "committedAt": at}
+    if (memory_changes or relation_changes) and graph_sessions:
+        from app.repositories.memory_flow_sessions import queue_memory_graph_event
+        queue_memory_graph_event(subject, sorted(graph_sessions), "memory.revision_committed",
+            scope["operationId"], at, {
+                "operationId": scope["operationId"],
+                "memoryChanges": memory_changes,
+                "relationChanges": relation_changes,
+                "memoryRefs": sorted({item["memoryRef"] for item in memory_changes}),
+                "relationRefs": sorted({item["relationRef"] for item in relation_changes}),
+                "evidenceRefs": sorted(graph_evidence_refs),
+                "sourceSessionRefs": sorted(graph_sessions),
+            })
+    return result
+
+
+def _save_relation(subject, row, at):
+    tx = current_state()
+    graph = row.get("entityGraph")
+    if not graph:
+        ref = str(uuid.uuid4())
+        tx.put(_base(subject) + "relations/" + ref, row)
+        return ref, True
+    identity = digest([subject, graph["taxonomyVersion"], row["leftMemoryRef"],
+                       row["rightMemoryRef"], row["predicate"], graph["identityQualifiers"]])
+    index_key = _base(subject) + "relationIdentity/" + identity
+    ref = tx.get(index_key) or str(uuid.uuid4())
+    old = tx.get(_base(subject) + "relations/" + ref)
+    support = {item["stableEvidenceKey"]: item for item in graph["evidenceSpans"]}
+    if old:
+        previous_support = {item["stableEvidenceKey"]: item for item in old["entityGraph"]["evidenceSpans"]}
+        merged_support = {**previous_support, **support}
+        changed = (set(merged_support) != set(previous_support)
+                   or set(row["evidenceRefs"]) - set(old.get("evidenceRefs", [])) != set())
+        if not changed:
+            return ref, False
+        support = merged_support
+        row["createdAt"] = old["createdAt"]
+        row["evidenceRefs"] = sorted(set(old["evidenceRefs"]) | set(row["evidenceRefs"]))
+    row["entityGraph"]["evidenceSpans"] = sorted(support.values(), key=lambda item: item["stableEvidenceKey"])
+    row["entityGraph"]["sourceSessionRefs"] = sorted({item["sessionRef"] for item in support.values()})
+    row["version"] = int(old.get("version", 1)) + 1 if old else 1
+    row["updatedAt"] = at
+    tx.put(_base(subject) + "relations/" + ref, row)
+    tx.put(index_key, ref)
+    return ref, True

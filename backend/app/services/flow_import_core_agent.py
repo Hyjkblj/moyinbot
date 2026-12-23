@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +25,65 @@ _NODE_ENV = {
     "PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 }
 _BLOCK_REF = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+_TRACE_ID = re.compile(r"[a-f0-9]{16}\Z")
+_DIAGNOSTIC_PREFIX = "COREAGENT_DIAGNOSTIC "
+_DIAGNOSTIC_MAX_BYTES = 2048
+_DIAGNOSTIC_CODES = {
+    "invalid_request",
+    "model_configuration_invalid",
+    "provider_http_error",
+    "provider_response_invalid",
+    "provider_transport_error",
+    "provider_timeout",
+    "agent_timeout",
+    "agent_steps_exhausted",
+    "requirement_plan_not_validated",
+    "requirement_plan_invalid",
+    "agent_error",
+}
+_DIAGNOSTIC_REASON_CODES = {
+    "plan_output_limit",
+    "plan_invalid_json",
+    "invalid_plan_shape",
+    "invalid_plan_requirements",
+    "invalid_plan_questions",
+    "invalid_requirement_plan",
+    "invalid_requirement_shape",
+    "invalid_requirement_identity",
+    "invalid_requirement_values",
+    "invalid_requirement_references",
+    "invalid_dependency_ids",
+    "invalid_target_requirement_ids",
+    "invalid_evidence_references",
+    "invalid_submission_group_id",
+    "invalid_requirement_fields",
+    "invalid_requirement_materials",
+    "invalid_requirement_branches",
+    "invalid_requirement_action_shape",
+    "invalid_requirement_form_action",
+    "invalid_requirement_file_action",
+    "invalid_requirement_review_action",
+    "invalid_requirement_choice_action",
+    "invalid_requirement_unsupported_action",
+    "invalid_requirement_instruction_action",
+    "duplicate_requirement_id",
+    "action_without_evidence",
+    "unknown_requirement_reference",
+    "self_dependency",
+    "review_target_not_upload",
+    "branch_target_not_submission",
+    "duplicate_branch_target",
+    "dependency_cycle",
+    "operation_group_deadline_conflict",
+    "submission_group_order_conflict",
+    "form_field_conflict",
+    "material_format_conflict",
+    "validation_budget_exhausted",
+}
+_DIAGNOSTIC_STATS_KEYS = {
+    "modelCalls", "documentInspections", "evidenceReads", "planValidations",
+}
+logger = logging.getLogger(__name__)
 
 
 class WorkflowAuthoringRuntimeError(ValueError):
@@ -31,6 +92,74 @@ class WorkflowAuthoringRuntimeError(ValueError):
 
 class WorkflowAuthoringCancelled(Exception):
     pass
+
+
+def _parse_coreagent_diagnostic(stderr: bytes) -> dict[str, object] | None:
+    if not stderr or len(stderr) > _DIAGNOSTIC_MAX_BYTES:
+        return None
+    for line in stderr.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith(_DIAGNOSTIC_PREFIX) or len(line.encode("utf-8")) > 512:
+            continue
+        try:
+            value = json.loads(line[len(_DIAGNOSTIC_PREFIX):])
+        except ValueError:
+            continue
+        if not isinstance(value, dict) or set(value) - {
+                "code", "status", "traceId", "reasons", "stats"}:
+            continue
+        code = value.get("code")
+        if not isinstance(code, str) or code not in _DIAGNOSTIC_CODES:
+            continue
+        result: dict[str, object] = {"code": code}
+        reasons = value.get("reasons")
+        if reasons is not None:
+            if (code not in {"requirement_plan_invalid", "agent_steps_exhausted"}
+                    or not isinstance(reasons, list)
+                    or not 1 <= len(reasons) <= 10
+                    or any(not isinstance(item, str) or item not in _DIAGNOSTIC_REASON_CODES for item in reasons)
+                    or len(set(reasons)) != len(reasons)):
+                continue
+            result["reasons"] = reasons
+        stats = value.get("stats")
+        if stats is not None:
+            if (code not in {"agent_steps_exhausted", "requirement_plan_invalid"}
+                    or not isinstance(stats, dict)
+                    or set(stats) != _DIAGNOSTIC_STATS_KEYS
+                    or any(type(count) is not int or not 0 <= count <= 100 for count in stats.values())):
+                continue
+            result["stats"] = stats
+        status = value.get("status")
+        if status is not None:
+            if (code not in {"provider_http_error", "provider_response_invalid"}
+                    or type(status) is not int or not 100 <= status <= 599
+                    or (code == "provider_http_error" and status < 400)):
+                continue
+            result["status"] = status
+        trace_id = value.get("traceId")
+        if trace_id is not None:
+            if not isinstance(trace_id, str) or not _TRACE_ID.fullmatch(trace_id):
+                continue
+            result["traceId"] = trace_id
+        return result
+    return None
+
+
+def _record_coreagent_failure(
+    trace_id: str, code: str, *, status: int | None = None, reasons: list[str] | None = None,
+    stats: dict[str, int] | None = None, exit_code: int | None = None,
+) -> WorkflowAuthoringRuntimeError:
+    logger.error(
+        "COREAGENT_DIAGNOSTIC trace_id=%s code=%s http_status=%s reason_codes=%s stats=%s exit_code=%s",
+        trace_id,
+        code,
+        status if status is not None else "-",
+        ",".join(reasons or []) or "-",
+        json.dumps(stats, separators=(",", ":"), sort_keys=True) if stats else "-",
+        exit_code if exit_code is not None else "-",
+    )
+    return WorkflowAuthoringRuntimeError(
+        f"CoreAgent 文档分析失败，请重试当前阶段（诊断编号 {trace_id}）"
+    )
 
 
 def _runner_paths() -> tuple[str, Path]:
@@ -119,6 +248,7 @@ def _prepare_input(draft: dict) -> dict:
 
 
 def run_workflow_authoring(draft: dict, cancellation_event: threading.Event | None = None) -> dict:
+    trace_id = uuid.uuid4().hex[:16]
     model_config = owned_model_config(draft["modelCardId"], int(draft["ownerId"]))
     base_url = str(model_config.get("baseUrl", "")).strip().rstrip("/")
     api_key = str(model_config.get("apiKey", ""))
@@ -136,32 +266,40 @@ def run_workflow_authoring(draft: dict, cancellation_event: threading.Event | No
     request_options = model_config.get("requestOptions", {})
     if not isinstance(request_options, dict) or not isinstance(request_options.get("body", {}), dict):
         raise ValueError("所选模型卡的推理设置无效")
+    request_body_options = dict(request_options.get("body", {}))
+    if model.lower().startswith("deepseek-"):
+        request_body_options.setdefault("max_tokens", 8192)
+        if "thinking" not in request_body_options and "reasoning_effort" not in request_body_options:
+            request_body_options["thinking"] = {"type": "disabled"}
     environment = {key: value for key, value in os.environ.items() if key.upper() in _NODE_ENV}
     environment.update({
         "DEEPSEEK_API_KEY": api_key,
         "DEEPSEEK_BASE_URL": base_url,
         "DSH_MODEL": model,
-        "MOYIN_REQUEST_BODY_OPTIONS": json.dumps(request_options.get("body", {}), separators=(",", ":")),
-        "MOYIN_PROVIDER_TIMEOUT_MS": str(round(settings.assistant_chat_timeout_seconds * 1000)),
+        "MOYIN_REQUEST_BODY_OPTIONS": json.dumps(request_body_options, separators=(",", ":")),
+        "MOYIN_PROVIDER_TIMEOUT_MS": str(settings.core_agent_provider_timeout_seconds * 1000),
         "MOYIN_JOB_TIMEOUT_MS": str(min(550_000, max(10_000,
-            round(settings.assistant_chat_timeout_seconds * 8_000 + 30_000)))),
+            settings.core_agent_provider_timeout_seconds * 8_000 + 30_000))),
+        "MOYIN_COREAGENT_TRACE_ID": trace_id,
     })
     if cancellation_event is not None and cancellation_event.is_set():
         raise WorkflowAuthoringCancelled("CoreAgent 文档任务已取消")
     try:
         process = subprocess.Popen(
             [node, str(runner)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=environment,
+            stderr=subprocess.PIPE, env=environment,
         )
     except OSError as exc:
+        logger.error("COREAGENT_DIAGNOSTIC trace_id=%s code=node_runtime_unavailable", trace_id)
         raise WorkflowAuthoringRuntimeError("CoreAgent Node.js 运行环境不可用") from exc
 
     outcome: dict[str, object] = {}
 
     def communicate() -> None:
         try:
-            stdout, _ = process.communicate(input=raw_request)
+            stdout, stderr = process.communicate(input=raw_request)
             outcome["stdout"] = stdout
+            outcome["stderr"] = stderr
         except BaseException as exc:
             outcome["error"] = exc
 
@@ -188,10 +326,11 @@ def run_workflow_authoring(draft: dict, cancellation_event: threading.Event | No
         communication.join()
         if stop_reason == "cancelled":
             raise WorkflowAuthoringCancelled("CoreAgent 文档任务已取消")
-        raise WorkflowAuthoringRuntimeError("CoreAgent 文档分析超时，请重试当前阶段")
+        raise _record_coreagent_failure(trace_id, "runner_timeout", exit_code=process.returncode)
 
     communication.join()
     stdout = outcome.get("stdout")
+    stderr = outcome.get("stderr")
     if (
         "error" in outcome or process.returncode != 0 or not isinstance(stdout, bytes)
         or not stdout or len(stdout) > MAX_RESPONSE_BYTES
@@ -199,26 +338,38 @@ def run_workflow_authoring(draft: dict, cancellation_event: threading.Event | No
         if process.poll() is None:
             process.kill()
             process.wait()
-        raise WorkflowAuthoringRuntimeError("CoreAgent 文档分析失败，请重试当前阶段")
+        diagnostic = _parse_coreagent_diagnostic(stderr) if isinstance(stderr, bytes) else None
+        if diagnostic and diagnostic.get("traceId") not in {None, trace_id}:
+            diagnostic = None
+        code = str(diagnostic["code"]) if diagnostic else "runner_exit"
+        status = diagnostic.get("status") if diagnostic else None
+        reasons = diagnostic.get("reasons") if diagnostic else None
+        stats = diagnostic.get("stats") if diagnostic else None
+        raise _record_coreagent_failure(
+            trace_id, code, status=status if type(status) is int else None,
+            reasons=reasons if isinstance(reasons, list) else None,
+            stats=stats if isinstance(stats, dict) else None,
+            exit_code=process.returncode,
+        )
     try:
         response = json.loads(stdout.decode("utf-8", errors="strict"))
     except (UnicodeError, ValueError) as exc:
-        raise WorkflowAuthoringRuntimeError("CoreAgent 返回结果无效，请重试当前阶段") from exc
+        raise _record_coreagent_failure(trace_id, "runner_output_invalid", exit_code=process.returncode) from exc
     if (not isinstance(response, dict) or set(response) != {"status", "plan", "steps", "evidenceCoverage"}
             or response.get("status") != "completed" or type(response.get("steps")) is not int
-            or not 1 <= response["steps"] <= 8):
-        raise WorkflowAuthoringRuntimeError("CoreAgent 未能完成文档分析，请重试当前阶段")
+            or not 1 <= response["steps"] <= 20):
+        raise _record_coreagent_failure(trace_id, "response_schema_invalid", exit_code=process.returncode)
     evidence_coverage = response.get("evidenceCoverage")
     allowed_count = len(request["allowedEvidenceRefs"])
     if (not isinstance(evidence_coverage, dict)
             or set(evidence_coverage) != {"readEvidenceIndexes", "completeEvidenceIndexes"}):
-        raise WorkflowAuthoringRuntimeError("CoreAgent 文档覆盖结果无效，请重试当前阶段")
+        raise _record_coreagent_failure(trace_id, "evidence_coverage_invalid", exit_code=process.returncode)
     for name in ("readEvidenceIndexes", "completeEvidenceIndexes"):
         indexes = evidence_coverage[name]
         if (not isinstance(indexes, list) or len(indexes) > allowed_count
                 or any(type(index) is not int or not 0 <= index < allowed_count for index in indexes)
                 or indexes != sorted(set(indexes))):
-            raise WorkflowAuthoringRuntimeError("CoreAgent 文档覆盖结果无效，请重试当前阶段")
+            raise _record_coreagent_failure(trace_id, "evidence_coverage_invalid", exit_code=process.returncode)
     if not set(evidence_coverage["completeEvidenceIndexes"]).issubset(evidence_coverage["readEvidenceIndexes"]):
-        raise WorkflowAuthoringRuntimeError("CoreAgent 文档覆盖结果无效，请重试当前阶段")
+        raise _record_coreagent_failure(trace_id, "evidence_coverage_invalid", exit_code=process.returncode)
     return response

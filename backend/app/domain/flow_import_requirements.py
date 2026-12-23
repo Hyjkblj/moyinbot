@@ -443,6 +443,8 @@ def compile_requirement_plan(plan: dict[str, Any]) -> tuple[dict[str, Any], dict
     # Branch dependencies were connected through option ports above.
     existing_dependencies = set()
     for requirement in requirements:
+        if requirement["action"] == "instruction":
+            continue
         targets = requirement_to_nodes.get(requirement["id"], [])
         for predecessor_id in requirement["dependsOn"]:
             sources = requirement_to_nodes.get(predecessor_id, [])
@@ -606,7 +608,7 @@ def validate_requirement_coverage(
                     issues.append(_issue("deadline_unresolved", [requirement_id],
                                          f"请在节点中设置原文截止要求“{deadline_text}”对应的具体时间。"))
 
-        for predecessor_id in requirement["dependsOn"]:
+        for predecessor_id in ([] if action == "instruction" else requirement["dependsOn"]):
             for source in mapping.get(predecessor_id, []):
                 for target in mapped:
                     if source == target:

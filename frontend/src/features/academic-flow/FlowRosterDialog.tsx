@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { Check, FileSpreadsheet, UploadCloud } from "lucide-react";
 import {
   MultiSelect, MultiSelectContent, MultiSelectEmpty, MultiSelectInput,
@@ -12,6 +13,8 @@ import {
   type FlowRoster,
   type FlowRosterEntry,
   type FlowRosterClass,
+  type FlowVisibility,
+  type RosterTeacher,
 } from "./api";
 
 const MAX_ROSTER_FILE_BYTES = 8 * 1024 * 1024;
@@ -20,12 +23,17 @@ export function FlowRosterDialog({
   flowId,
   onClose,
   onRosterChange,
+  visibility,
+  onVisibilityChange,
 }: {
   flowId: string;
   onClose: () => void;
   onRosterChange: (roster: FlowRoster) => void;
+  visibility: FlowVisibility | null;
+  onVisibilityChange: (value: FlowVisibility) => void;
 }) {
   const importDialog = useRef<HTMLDialogElement>(null);
+  const confirmDialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const importingClasses = useRef(false);
   const [readingFile, setReadingFile] = useState(false);
@@ -49,6 +57,59 @@ export function FlowRosterDialog({
   const [rosterLoading, setRosterLoading] = useState(true);
   const [rosterError, setRosterError] = useState("");
   const [rosterReload, setRosterReload] = useState(0);
+  const [teacherQuery, setTeacherQuery] = useState("");
+  const [teachers, setTeachers] = useState<RosterTeacher[]>([]);
+  const [teacherSearched, setTeacherSearched] = useState(false);
+
+  const searchTeachers = async () => {
+    if (busy || !teacherQuery.trim()) return;
+    setBusy(true);
+    setError("");
+    setTeachers([]);
+    setTeacherSearched(false);
+    try {
+      const result = await workflowApi.searchRosterTeachers(flowId, teacherQuery.trim());
+      setTeachers(result.items);
+      setTeacherSearched(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "读取教师失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addTeacher = async (teacher: RosterTeacher) => {
+    if (busy || rosterLoading) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await workflowApi.addRosterTeachers(flowId, [teacher.id]);
+      setRoster(next);
+      onRosterChange(next);
+      setTeachers(current => current.filter(item => item.id !== teacher.id));
+      setTeacherSearched(false);
+      setNotice(`已将 ${teacher.name} 加入接收名单`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "添加教师失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeVisibility = async (next: "private" | "authenticated") => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await workflowApi.setRosterVisibility(flowId, next);
+      onVisibilityChange(result.visibility);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存可见范围失败");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -104,14 +165,14 @@ export function FlowRosterDialog({
     try {
       const next = await workflowApi.revokeRosterEntries(flowId, selectedEntries.map((entry) => entry.id));
       setRoster(next); onRosterChange(next);
-      setNotice(`已移除 ${selectedEntries.length} 名学生的流程访问权限`);
+      setNotice(`已移除 ${selectedEntries.length} 人的流程访问权限`);
       setSelectedIds([]); setConfirmingBatch(false); setConfirmingEntryId(null);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "批量移除失败"); }
     finally { setBusy(false); }
   };
 
   const requestClose = () => {
-    if (!busy) onClose();
+    if (!busy && !confirmDialog.current?.open) onClose();
   };
 
   const selectFile = async (file: File | null) => {
@@ -219,15 +280,12 @@ export function FlowRosterDialog({
       <section className="flow-roster-dialog" role="dialog" aria-modal="true" aria-labelledby="flow-roster-title" onMouseDown={(event) => event.stopPropagation()}>
         <header>
           <div>
-            <h2 id="flow-roster-title">学生名单</h2>
+            <h2 id="flow-roster-title">接收名单</h2>
           </div>
-          <button
-            aria-label="关闭学生名单"
+          <DialogCloseButton
+            aria-label="关闭接收名单"
             disabled={busy}
-            onClick={requestClose}
-          >
-            ×
-          </button>
+            onClick={requestClose} />
         </header>
 
         <div className="flow-roster-scroll">
@@ -278,6 +336,40 @@ export function FlowRosterDialog({
             </div>
           </section>
 
+          <section className="flow-roster-class-picker" aria-labelledby="flow-roster-teachers-title">
+            <h3 id="flow-roster-teachers-title">选择教师</h3>
+            <form onSubmit={event => { event.preventDefault(); void searchTeachers(); }}>
+              <input aria-label="教师姓名或工号" placeholder="输入完整姓名或工号" maxLength={64}
+                disabled={busy} value={teacherQuery} onChange={event => {
+                  setTeacherQuery(event.target.value);
+                  setTeachers([]);
+                  setTeacherSearched(false);
+                }} />
+              <button type="submit" disabled={busy || !teacherQuery.trim()}>搜索</button>
+            </form>
+            {teachers.map(teacher => (
+              <button key={teacher.id} type="button" disabled={busy || rosterLoading}
+                onClick={() => void addTeacher(teacher)}>添加 {teacher.name}（工号尾号 {teacher.accountHint}）</button>
+            ))}
+            {teacherSearched && !teachers.length && <p role="status">没有匹配的有效教师账号</p>}
+          </section>
+
+          <section className="flow-roster-class-picker">
+            <label>流程可见范围
+              <select disabled={busy || visibility === null} value={visibility ?? ""}
+                onChange={event => {
+                  const next = event.target.value;
+                  if (next === "private" || next === "authenticated") void changeVisibility(next);
+                }}>
+                {visibility === null && <option value="">正在读取</option>}
+                <option value="private">私有</option>
+                {visibility === "organization" && <option value="organization">选中组织可见</option>}
+                <option value="authenticated">所有人可见</option>
+              </select>
+            </label>
+            <p>发布后，已登录用户可以在教务流程中查看公开流程。接收名单和个人进度仅发布者可查。</p>
+          </section>
+
           <section aria-labelledby="flow-roster-list-title">
             <div className="flow-roster-toolbar">
               <div>
@@ -287,10 +379,10 @@ export function FlowRosterDialog({
               </div>
               <div className="flow-roster-list-tools">
                 <input
-                  aria-label="搜索学生名单"
+                  aria-label="搜索接收名单"
                   disabled={busy}
                   onChange={(event) => { setQuery(event.target.value); setSelectedIds([]); setConfirmingBatch(false); }}
-                  placeholder="搜索姓名或学号"
+                  placeholder="搜索姓名、学号或工号"
                   value={query}
                 />
                 <button type="button" aria-haspopup="dialog" disabled={busy} onClick={() => importDialog.current?.showModal()}>导入表格</button>
@@ -298,7 +390,7 @@ export function FlowRosterDialog({
             </div>
             <div className="flow-roster-table-wrap">
               <table className="flow-roster-table">
-                <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>学号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>学号 / 工号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {visibleEntries.map((entry) => (
                     <tr key={entry.id}>
@@ -339,7 +431,7 @@ export function FlowRosterDialog({
               </table>
               {rosterLoading ? <p role="status">正在读取名单…</p> : null}
               {roster && visibleEntries.length === 0 ? <div className="flow-roster-empty">
-                <strong>{query.trim() ? "没有匹配的学生" : "名单还没有学生"}</strong>
+                <strong>{query.trim() ? "没有匹配的接收人" : "名单还没有接收人"}</strong>
                 {query.trim() && <button type="button" onClick={() => setQuery("")}>清除搜索</button>}
               </div> : null}
             </div>
@@ -350,7 +442,7 @@ export function FlowRosterDialog({
           onClose={() => { setParsed(null); setFileName(""); setImportError(""); setDragging(false); }}>
           <header>
             <h3 id="flow-roster-file-title">导入表格</h3>
-            <button type="button" aria-label="关闭表格导入" disabled={busy} onClick={() => importDialog.current?.close()}>×</button>
+            <DialogCloseButton type="button" aria-label="关闭表格导入" disabled={busy} onClick={() => importDialog.current?.close()} />
           </header>
           {/* Board UI FileUpload adapted to local parsing and explicit roster confirmation. */}
           <div className={`flow-roster-upload-area${dragging ? " is-dragging" : ""}`}
@@ -418,8 +510,31 @@ export function FlowRosterDialog({
               onClick={() => void importEntries()}>{busy ? "正在处理…" : "导入名单"}</button>
           </footer>
         </dialog>
+        <dialog ref={confirmDialog} className="runtime-submit-confirm-dialog"
+          aria-labelledby="flow-roster-confirm-title" aria-describedby="flow-roster-confirm-description"
+          onKeyDown={event => event.stopPropagation()}
+          onCancel={event => {
+            event.preventDefault();
+            event.stopPropagation();
+            confirmDialog.current?.close();
+          }}>
+          <h3 id="flow-roster-confirm-title">确认接收名单</h3>
+          <p className="runtime-submit-confirm-target">当前名单共 {roster?.entries.filter(entry => entry.status === "active").length ?? 0} 名有效接收人</p>
+          <p id="flow-roster-confirm-description">请确认名单无误。名单变更已即时保存，确认后将关闭名单窗口。</p>
+          <footer>
+            <button type="button" autoFocus onClick={() => confirmDialog.current?.close()}>返回核对</button>
+            <button className="primary-action" type="button" disabled={busy || rosterLoading || !!rosterError || !roster}
+              onClick={() => {
+                if (busy || rosterLoading || rosterError || !roster) return;
+                confirmDialog.current?.close();
+                onClose();
+              }}>确认名单</button>
+          </footer>
+        </dialog>
         <footer className="flow-roster-footer">
-          <button className="primary-action" type="button" disabled={busy} onClick={requestClose}>确认名单</button>
+          <button className="primary-action" type="button" aria-haspopup="dialog"
+            disabled={busy || rosterLoading || !!rosterError || !roster}
+            onClick={() => confirmDialog.current?.showModal()}>确认名单</button>
         </footer>
       </section>
     </div>

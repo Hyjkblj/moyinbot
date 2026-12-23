@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef } from "react";
 
 import type { AcademicProcess } from "../../types";
@@ -57,15 +58,12 @@ export function FlowCloneDialog({
         onClick={(event) => event.stopPropagation()}
         role="dialog"
       >
-        <button
+        <DialogCloseButton
           aria-label="关闭复制流程弹窗"
           className="flow-clone-close"
           disabled={submitting}
           onClick={close}
-          type="button"
-        >
-          ×
-        </button>
+          type="button" />
 
         {result ? (
           <div className="flow-clone-success" aria-live="polite">

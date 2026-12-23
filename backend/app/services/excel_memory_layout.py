@@ -63,20 +63,26 @@ def _address(position):
     return f"{get_column_letter(column)}{row}"
 
 
+def locate_registered_header(layout, field):
+    sheet = layout.get(field["sheetName"], {})
+    row, column = coordinate_to_tuple(field["cellAddress"])
+    label = label_key(field["fieldLabel"])
+    adjacent = [(row, column - 1), (row - 1, column)]
+    matches = [position for position in adjacent
+               if position in sheet and _is_label(*sheet[position][:2]) and label_key(sheet[position][0]) == label]
+    if len(matches) == 1:
+        anchor = matches[0]
+        return {**field, "anchor": list(anchor), "anchorLabel": sheet[anchor][0]}
+    return {**field, "fixedCoordinate": True}
+
+
 def _potential_fields(layout, node):
     registered = workbook_fill_fields(node)
     if registered:
         for field in registered:
             sheet = layout.get(field["sheetName"], {})
             row, col = coordinate_to_tuple(field["cellAddress"])
-            anchors = [(r, c, sheet[r, c][0]) for r, c in ((row, col - 1), (row - 1, col))
-                       if (r, c) in sheet and _is_label(*sheet[r, c][:2])]
-            matching = [anchor for anchor in anchors if label_key(anchor[2]) == label_key(field["fieldLabel"])]
-            if len(matching) == 1:
-                r, c, label = matching[0]
-                field = {**field, "anchor": [r, c], "anchorLabel": label}
-            else:
-                field = {**field, "fixedCoordinate": True}
+            field = locate_registered_header(layout, field)
             cell = sheet.get((row, col))
             yield {**field, "styleId": cell[3] if cell else 0}
         return

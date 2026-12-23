@@ -99,7 +99,7 @@ from app.services.object_storage import (
     object_key,
     timestamped_object_name,
 )
-from app.services.security import get_current_teacher
+from app.services.security import get_current_flow_actor, flow_owner_id
 from app.domain.personal_filling import FillingRulesRequest
 from app.repositories.personal_filling import (
     FillingRulesConflict,
@@ -108,26 +108,26 @@ from app.repositories.personal_filling import (
     put_filling_rules,
 )
 
-router = APIRouter(dependencies=[Depends(get_current_teacher)])
+router = APIRouter(dependencies=[Depends(get_current_flow_actor)])
 router.include_router(answer_sheet_authoring_router)
 
 
 @router.get("/{flow_id}/versions/{version_id}/filling-rules")
 def get_filling_rules_route(flow_id: str, version_id: str, response: Response,
-                           teacher=Depends(get_current_teacher)):
+                           teacher=Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return get_filling_rules(flow_id, version_id, int(teacher["id"]))
+        return get_filling_rules(flow_id, version_id, flow_owner_id(teacher))
     except FillingRulesNotFound as exc:
         raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
 
 
 @router.put("/{flow_id}/versions/{version_id}/filling-rules")
 def put_filling_rules_route(flow_id: str, version_id: str, payload: FillingRulesRequest,
-                           response: Response, teacher=Depends(get_current_teacher)):
+                           response: Response, teacher=Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return put_filling_rules(flow_id, version_id, int(teacher["id"]), payload.model_dump(mode="json"))
+        return put_filling_rules(flow_id, version_id, flow_owner_id(teacher), payload.model_dump(mode="json"))
     except FillingRulesNotFound as exc:
         raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
     except FillingRulesConflict as exc:
@@ -193,6 +193,7 @@ class FileNodeParams(BaseModel):
     deadlineAt: str
     fileLimitMb: str
     referenceAssets: list[dict[str, Any]]
+    fileIdentityRule: dict[str, Any] | None = None
     model_config = {"extra": "forbid"}
 
 
@@ -202,20 +203,20 @@ class FileParametersRequest(BaseModel):
 
 
 @router.get("/{flow_id}/nodes/{node_key}/file-parameters")
-def get_file_parameters_route(flow_id: str, node_key: str, teacher: dict[str, object] = Depends(get_current_teacher)):
+def get_file_parameters_route(flow_id: str, node_key: str, teacher: dict[str, object] = Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, int(teacher["id"]), "file")
+        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), "file")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布文件节点不存在") from exc
 
 
 @router.put("/{flow_id}/nodes/{node_key}/file-parameters")
 def put_file_parameters_route(flow_id: str, node_key: str, payload: FileParametersRequest,
-                              teacher: dict[str, object] = Depends(get_current_teacher)):
+                              teacher: dict[str, object] = Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import update_node_parameters, NodeParametersConflict
     try:
-        return update_node_parameters(flow_id, node_key, int(teacher["id"]), payload.expectedGeneration, payload.params.model_dump(), "file")
+        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration, payload.params.model_dump(), "file")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布文件节点或材料不存在") from exc
     except NodeParametersConflict as exc:
@@ -239,20 +240,20 @@ class ConfirmationParametersRequest(BaseModel):
 
 
 @router.get("/{flow_id}/nodes/{node_key}/confirmation-parameters")
-def get_confirmation_parameters_route(flow_id: str, node_key: str, teacher=Depends(get_current_teacher)):
+def get_confirmation_parameters_route(flow_id: str, node_key: str, teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, int(teacher["id"]), "confirmation")
+        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), "confirmation")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布确认承诺节点不存在") from exc
 
 
 @router.put("/{flow_id}/nodes/{node_key}/confirmation-parameters")
 def put_confirmation_parameters_route(flow_id: str, node_key: str, payload: ConfirmationParametersRequest,
-                                      teacher=Depends(get_current_teacher)):
+                                      teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import update_node_parameters, NodeParametersConflict
     try:
-        return update_node_parameters(flow_id, node_key, int(teacher["id"]), payload.expectedGeneration,
+        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration,
                                       payload.params.model_dump(), "confirmation")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布确认承诺节点或材料不存在") from exc
@@ -280,23 +281,23 @@ class BasicParametersRequest(BaseModel):
 
 @router.get("/{flow_id}/nodes/{node_key}/parameters/{kind}")
 def get_basic_parameters_route(flow_id: str, node_key: str, kind: BasicNodeKind,
-                               teacher=Depends(get_current_teacher)):
+                               teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, int(teacher["id"]), kind)
+        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), kind)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布节点不存在") from exc
 
 
 @router.put("/{flow_id}/nodes/{node_key}/parameters/{kind}")
 def put_basic_parameters_route(flow_id: str, node_key: str, kind: BasicNodeKind,
-                               payload: BasicParametersRequest, teacher=Depends(get_current_teacher)):
+                               payload: BasicParametersRequest, teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import update_node_parameters, NodeParametersConflict
     params = payload.params.model_dump(exclude_unset=True)
     if any(value is None for value in params.values()):
         raise HTTPException(status_code=422, detail="节点参数不能为 null")
     try:
-        return update_node_parameters(flow_id, node_key, int(teacher["id"]),
+        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher),
                                       payload.expectedGeneration, params, kind)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布节点或材料不存在") from exc
@@ -324,10 +325,10 @@ class FormParametersRequest(BaseModel):
 def get_form_parameters_route(
     flow_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_form_parameters(flow_id, node_key, int(teacher["id"]))
+        return get_form_parameters(flow_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布表单不存在") from exc
 
@@ -337,11 +338,11 @@ def put_form_parameters_route(
     flow_id: str,
     node_key: str,
     payload: FormParametersRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return update_form_parameters(
-            flow_id, node_key, int(teacher["id"]),
+            flow_id, node_key, flow_owner_id(teacher),
             payload.expectedGeneration, payload.params.model_dump(),
         )
     except KeyError as exc:
@@ -360,10 +361,10 @@ def not_found() -> HTTPException:
 def get_audit_policy_route(
     flow_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_node_audit_policy(flow_id, node_key, int(teacher["id"]))
+        return get_node_audit_policy(flow_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="节点审核规则不存在") from exc
 
@@ -373,13 +374,13 @@ def put_audit_policy_route(
     flow_id: str,
     node_key: str,
     payload: AuditPolicyRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return update_node_audit_policy(
             flow_id,
             node_key,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.expectedGeneration,
             dict(payload.params),
             payload.modelCardId,
@@ -396,10 +397,10 @@ def put_audit_policy_route(
 def get_answer_key_policy_route(
     flow_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_node_answer_key_policy(flow_id, node_key, int(teacher["id"]))
+        return get_node_answer_key_policy(flow_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布答题卡不存在") from exc
 
@@ -408,10 +409,10 @@ def get_answer_key_policy_route(
 def get_review_step_policy_route(
     flow_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_review_step_policy(flow_id, node_key, int(teacher['id']))
+        return get_review_step_policy(flow_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='已发布审核步骤不存在') from exc
 
@@ -421,11 +422,11 @@ def put_review_step_policy_route(
     flow_id: str,
     node_key: str,
     payload: ReviewStepPolicyRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return update_review_step_policy(
-            flow_id, node_key, int(teacher['id']), payload.expectedGeneration, payload.steps,
+            flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration, payload.steps,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='已发布审核步骤不存在') from exc
@@ -440,13 +441,13 @@ def put_answer_key_policy_route(
     flow_id: str,
     node_key: str,
     payload: AnswerKeyPolicyRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return update_node_answer_key_policy(
             flow_id,
             node_key,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.expectedGeneration,
             dict(payload.gradingKey),
         )
@@ -460,14 +461,14 @@ def put_answer_key_policy_route(
 
 @router.get("/{flow_id}/nodes/{node_key}/materials/{asset_id}/download")
 def download_node_material(flow_id: str, node_key: str, asset_id: str,
-                           preview: bool = False, teacher=Depends(get_current_teacher)):
+                           preview: bool = False, teacher=Depends(get_current_flow_actor)):
     import tempfile
     from pathlib import Path
     from fastapi.responses import FileResponse
     from starlette.background import BackgroundTask
 
     try:
-        asset = get_teacher_material_asset(flow_id, node_key, asset_id, int(teacher["id"]))
+        asset = get_teacher_material_asset(flow_id, node_key, asset_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(404, "文件不存在或无权查看") from exc
     extension = Path(str(asset["original_name"])).suffix.lower()
@@ -492,22 +493,22 @@ def download_node_material(flow_id: str, node_key: str, asset_id: str,
 
 
 @router.post("/{flow_id}/nodes/{node_key}/template")
-def upload_node_template(flow_id: str, node_key: str, file: UploadFile = File(...), teacher=Depends(get_current_teacher)):
+def upload_node_template(flow_id: str, node_key: str, file: UploadFile = File(...), teacher=Depends(get_current_flow_actor)):
     return _upload_node_asset(flow_id, node_key, file, teacher)
 
 
 @router.post("/{flow_id}/nodes/{node_key}/reference")
-def upload_node_reference(flow_id: str, node_key: str, file: UploadFile = File(...), replace_asset_id: str | None = None, teacher=Depends(get_current_teacher)):
+def upload_node_reference(flow_id: str, node_key: str, file: UploadFile = File(...), replace_asset_id: str | None = None, teacher=Depends(get_current_flow_actor)):
     return _upload_node_asset(flow_id, node_key, file, teacher, reference=True, replace_asset_id=replace_asset_id)
 
 
 @router.delete("/{flow_id}/nodes/{node_key}/template")
-def delete_node_template(flow_id: str, node_key: str, teacher=Depends(get_current_teacher)):
+def delete_node_template(flow_id: str, node_key: str, teacher=Depends(get_current_flow_actor)):
     return _delete_node_asset(flow_id, node_key, teacher)
 
 
 @router.delete("/{flow_id}/nodes/{node_key}/reference")
-def delete_node_reference(flow_id: str, node_key: str, asset_id: str | None = None, teacher=Depends(get_current_teacher)):
+def delete_node_reference(flow_id: str, node_key: str, asset_id: str | None = None, teacher=Depends(get_current_flow_actor)):
     return _delete_node_asset(flow_id, node_key, teacher, reference=True, reference_id=asset_id)
 
 
@@ -539,11 +540,11 @@ def _upload_node_asset(
     flow_id: str,
     node_key: str,
     file: UploadFile = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
     reference: bool = False,
     replace_asset_id: str | None = None,
 ) -> dict[str, object]:
-    teacher_id = int(teacher["id"])
+    teacher_id = flow_owner_id(teacher)
     try:
         node = get_editable_template_node(flow_id, node_key, teacher_id, reference)
     except KeyError as exc:
@@ -623,12 +624,12 @@ def _upload_node_asset(
 def _delete_node_asset(
     flow_id: str,
     node_key: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
     reference: bool = False,
     reference_id: str | None = None,
 ) -> dict[str, object]:
     try:
-        asset = remove_template_asset(flow_id, node_key, int(teacher["id"]), reference, reference_id)
+        asset = remove_template_asset(flow_id, node_key, flow_owner_id(teacher), reference, reference_id)
     except KeyError as exc:
         raise not_found() from exc
     except TemplateMutationError as exc:
@@ -648,7 +649,7 @@ def upload_answer_sheet_asset(
     flow_id: str,
     node_key: str,
     file: UploadFile = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     return _upload_content_image(flow_id, node_key, file, teacher, "answer_sheet")
 
@@ -658,7 +659,7 @@ def upload_announcement_asset(
     flow_id: str,
     node_key: str,
     file: UploadFile = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     return _upload_content_image(flow_id, node_key, file, teacher, "announcement")
 
@@ -668,9 +669,9 @@ def upload_announcement_file(
     flow_id: str,
     node_key: str,
     file: UploadFile = File(...),
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
-    teacher_id = int(teacher["id"])
+    teacher_id = flow_owner_id(teacher)
     try:
         get_editable_announcement_node(flow_id, node_key, teacher_id)
     except KeyError as exc:
@@ -726,10 +727,10 @@ def get_announcement_file_metadata(
     flow_id: str,
     node_key: str,
     asset_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        asset = get_teacher_announcement_file(flow_id, node_key, asset_id, int(teacher["id"]))
+        asset = get_teacher_announcement_file(flow_id, node_key, asset_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="附件不存在") from exc
     return {
@@ -743,10 +744,10 @@ def download_announcement_file(
     flow_id: str,
     node_key: str,
     asset_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        asset = get_teacher_announcement_file(flow_id, node_key, asset_id, int(teacher["id"]))
+        asset = get_teacher_announcement_file(flow_id, node_key, asset_id, flow_owner_id(teacher))
         url = get_object_storage().signed_download_url(
             str(asset["storage_key"]), str(asset["original_name"])
         )
@@ -766,7 +767,7 @@ def _upload_content_image(
     teacher: dict[str, object],
     kind: str,
 ) -> dict[str, object]:
-    teacher_id = int(teacher["id"])
+    teacher_id = flow_owner_id(teacher)
     try:
         get_editable_content_node(flow_id, node_key, teacher_id, kind)
     except KeyError as exc:
@@ -855,10 +856,10 @@ def _upload_content_image(
 def delete_answer_sheet_asset(
     flow_id: str,
     asset_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, bool]:
     try:
-        removed = delete_content_asset(flow_id, asset_id, int(teacher["id"]))
+        removed = delete_content_asset(flow_id, asset_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="图片不存在") from exc
     except ContentAssetError as exc:
@@ -875,10 +876,10 @@ def delete_answer_sheet_asset(
 def get_answer_sheet_asset(
     flow_id: str,
     asset_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        asset = get_teacher_content_asset(flow_id, asset_id, int(teacher["id"]))
+        asset = get_teacher_content_asset(flow_id, asset_id, flow_owner_id(teacher))
         url = get_object_storage().signed_inline_url(str(asset["storage_key"]))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="图片不存在") from exc
@@ -897,21 +898,21 @@ def get_answer_sheet_asset(
 
 @router.get("")
 def get_flows(
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> list[dict[str, object]]:
-    return list_flows(int(teacher["id"]))
+    return list_flows(flow_owner_id(teacher))
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def post_flow(
     payload: CreateFlowRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return create_flow(
             payload.name.strip(),
             payload.description.strip(),
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.groupId,
         )
     except KeyError as exc:
@@ -924,10 +925,10 @@ def post_flow(
 def post_node_copy(
     flow_id: str,
     payload: CopyNodeRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return copy_node(flow_id, payload.node, int(teacher["id"]))
+        return copy_node(flow_id, payload.node, flow_owner_id(teacher))
     except KeyError as exc:
         raise not_found() from exc
     except ValueError as exc:
@@ -940,10 +941,10 @@ def post_node_copy(
 def put_flow_group(
     flow_id: str,
     payload: MoveFlowGroupRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return move_flow_to_group(flow_id, payload.groupId, int(teacher["id"]))
+        return move_flow_to_group(flow_id, payload.groupId, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程或目标分组不存在") from exc
 
@@ -952,10 +953,10 @@ def put_flow_group(
 def post_flow_clone(
     flow_id: str,
     payload: CloneFlowRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return clone_flow(flow_id, payload.name, int(teacher["id"]))
+        return clone_flow(flow_id, payload.name, flow_owner_id(teacher))
     except KeyError as exc:
         raise not_found() from exc
     except DuplicateFlowNameError as exc:
@@ -970,10 +971,10 @@ def post_flow_clone(
 def patch_flow_name(
     flow_id: str,
     payload: RenameFlowRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return rename_flow(flow_id, payload.name, int(teacher["id"]))
+        return rename_flow(flow_id, payload.name, flow_owner_id(teacher))
     except KeyError as exc:
         raise not_found() from exc
     except DuplicateFlowNameError as exc:
@@ -985,10 +986,10 @@ def patch_flow_name(
 @router.get("/{flow_id}")
 def get_flow_route(
     flow_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_flow(flow_id, int(teacher["id"]))
+        return get_flow(flow_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise not_found() from exc
 
@@ -1008,9 +1009,9 @@ def _cleanup_teacher_preview(teacher_id: int) -> None:
 @router.post("/{flow_id}/preview")
 def post_flow_preview(
     flow_id: str,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
-    teacher_id = int(teacher["id"])
+    teacher_id = flow_owner_id(teacher)
     for expired_teacher_id in list_expired_preview_teacher_ids():
         if expired_teacher_id == teacher_id:
             continue
@@ -1059,13 +1060,13 @@ def validate(payload: FlowConfigRequest) -> dict[str, bool]:
 def put_draft(
     flow_id: str,
     payload: FlowConfigRequest,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return save_draft(
             flow_id,
             payload.config,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.answerSheetKeys,
         )
     except KeyError as exc:
@@ -1085,12 +1086,12 @@ def put_draft(
 def revision_impact(
     flow_id: str,
     payload: FlowConfigRequest | None = None,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return get_revision_impact(
             flow_id,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.config if payload else None,
             payload.answerSheetKeys if payload else None,
         )
@@ -1109,12 +1110,12 @@ def revision_impact(
 def publish(
     flow_id: str,
     payload: PublishFlowRequest | None = None,
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
         return _publish_with_import_failure(
             flow_id,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             payload.expectedDraftConfigHash if payload else None,
             payload.expectedCurrentVersionId if payload else None,
             payload.config if payload else None,
@@ -1146,11 +1147,11 @@ def _publish_with_import_failure(flow_id, teacher_id, *args):
 
 @router.delete("/{flow_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_workflow(
-    flow_id: str, teacher: dict[str, object] = Depends(get_current_teacher)
+    flow_id: str, teacher: dict[str, object] = Depends(get_current_flow_actor)
 ) -> Response:
     try:
-        _cleanup_teacher_preview(int(teacher["id"]))
-        delete_flow(flow_id, int(teacher["id"]))
+        _cleanup_teacher_preview(flow_owner_id(teacher))
+        delete_flow(flow_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise not_found() from exc
     except ObjectStorageError as exc:

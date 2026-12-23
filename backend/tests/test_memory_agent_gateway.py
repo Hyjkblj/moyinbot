@@ -9,7 +9,7 @@ import pytest
 
 from app.core import extension_state
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core.database import get_connection, initialize_database
 from app.repositories import memory_flow_sessions
 
 
@@ -17,8 +17,8 @@ from app.repositories import memory_flow_sessions
 def query_state(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "app.db"))
     created = "2026-11-28T10:00:00.000Z"
+    initialize_database()
     with closing(get_connection()) as conn, conn:
-        conn.executescript(SCHEMA)
         for number, name in [(1, "Alice"), (2, "Bob")]:
             conn.execute("INSERT INTO student_accounts (id,student_no,name,password_hash,created_at,updated_at) VALUES (?,?,?,'-',?,?)", (number, str(number), name, created, created))
         conn.execute("INSERT INTO flows (id,name,status,created_at,updated_at) VALUES ('flow','Flow','published',?,?)", (created, created))

@@ -13,10 +13,30 @@ from app.repositories.manual_reviews import (
     ManualReviewConflict, approve_manual_review, get_manual_review, list_manual_reviews, reject_manual_source,
 )
 from app.services.object_storage import ObjectStorageError, ObjectStorageNotConfigured, get_object_storage
-from app.services.security import get_current_teacher, get_current_runtime_student
+from app.services.security import flow_owner_id, get_current_flow_actor, get_current_runtime_student
+from app.services.user_identity import legacy_mapping_state
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def require_review_capability(actor: dict[str, object]) -> None:
+    # Unified sessions require an authorized review subject before entering
+    # repositories that still identify reviewers by a historical account FK.
+    if actor.get("userId"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "UNSUPPORTED_CAPABILITY",
+                "message": "当前统一会话未接入审核者处理器",
+                "diagnostics": [{
+                    "nodeType": "manual_review",
+                    "capability": "manual_review",
+                    "mappingState": legacy_mapping_state(actor),
+                    "reason": "missing_processor",
+                }],
+            },
+        )
 
 
 class ApprovalRequest(BaseModel):
@@ -27,9 +47,10 @@ class ApprovalRequest(BaseModel):
 
 
 @router.get('/versions/{version_id}/nodes/{node_key}/manual-reviews')
-def queue(version_id: str, node_key: str, teacher=Depends(get_current_teacher)):
+def queue(version_id: str, node_key: str, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
-        return list_manual_reviews(version_id, node_key, int(teacher['id']))
+        return list_manual_reviews(version_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(404, '流程节点不存在或预览已失效') from exc
     except ValueError as exc:
@@ -37,9 +58,10 @@ def queue(version_id: str, node_key: str, teacher=Depends(get_current_teacher)):
 
 
 @router.get('/node-instances/{node_instance_id}/manual-review')
-def detail(node_instance_id: str, teacher=Depends(get_current_teacher)):
+def detail(node_instance_id: str, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
-        result = get_manual_review(node_instance_id, int(teacher['id']))
+        result = get_manual_review(node_instance_id, flow_owner_id(teacher))
         for source in result['sources']:
             for file in source['files']:
                 storage_key = file.pop('storage_key')
@@ -66,9 +88,10 @@ class SourceApprovalRequest(ApprovalRequest):
 
 
 @router.post('/node-instances/{node_instance_id}/manual-review/approve')
-def approve(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_teacher)):
+def approve(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
-        approved = approve_manual_review(node_instance_id, int(teacher['id']), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark)
+        approved = approve_manual_review(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark)
         return {'approved': approved}
     except KeyError as exc:
         raise HTTPException(404, '审核节点不存在或预览已失效') from exc
@@ -81,9 +104,10 @@ def approve(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depen
 
 
 @router.post('/node-instances/{node_instance_id}/manual-review/reject')
-def reject(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_teacher)):
+def reject(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
-        reject_manual_source(node_instance_id, int(teacher['id']), payload.evidenceHash,
+        reject_manual_source(node_instance_id, flow_owner_id(teacher), payload.evidenceHash,
                              payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark)
         return {'rejected': True}
     except (KeyError, ValueError, RosterAccessError) as exc:
@@ -103,9 +127,10 @@ def feedback_error(exc):
 
 
 @router.post('/node-instances/{node_instance_id}/manual-review/feedback')
-def publish(node_instance_id: str, payload: ApprovalRequest, teacher=Depends(get_current_teacher)):
+def publish(node_instance_id: str, payload: ApprovalRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
-        save_feedback(node_instance_id, int(teacher['id']), payload.evidenceHash, payload.feedbackRevision, payload.remark)
+        save_feedback(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.feedbackRevision, payload.remark)
         return {'saved': True}
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
@@ -113,8 +138,8 @@ def publish(node_instance_id: str, payload: ApprovalRequest, teacher=Depends(get
 
 @router.post('/node-instances/{node_instance_id}/manual-review/files')
 def upload_feedback(node_instance_id: str, evidenceHash: str = Form(..., min_length=64, max_length=64), revision: int = Form(..., ge=0),
-                    sourceFileId: str = Form(...), file: UploadFile = File(...), teacher=Depends(get_current_teacher)):
-    teacher_id = int(teacher['id'])
+                    sourceFileId: str = Form(...), file: UploadFile = File(...), teacher=Depends(get_current_flow_actor)):
+    teacher_id = flow_owner_id(teacher)
     try:
         check_upload(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId)
         filename = PurePosixPath((file.filename or '').replace('\\', '/')).name
@@ -146,9 +171,9 @@ class RemoveRequest(BaseModel):
 
 
 @router.delete('/node-instances/{node_instance_id}/manual-review/files/{file_id}')
-def remove_file(node_instance_id: str, file_id: str, payload: RemoveRequest, teacher=Depends(get_current_teacher)):
+def remove_file(node_instance_id: str, file_id: str, payload: RemoveRequest, teacher=Depends(get_current_flow_actor)):
     try:
-        return remove_feedback_file(node_instance_id, int(teacher['id']), payload.evidenceHash, payload.revision, file_id)
+        return remove_feedback_file(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.revision, file_id)
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
 
@@ -162,12 +187,12 @@ def download_result(file_id, **identity):
 
 
 @router.get('/manual-feedback/files/{file_id}/download')
-def teacher_download(file_id: str, teacher=Depends(get_current_teacher)):
-    return download_result(file_id, teacher_id=int(teacher['id']))
+def teacher_download(file_id: str, teacher=Depends(get_current_flow_actor)):
+    return download_result(file_id, teacher_id=flow_owner_id(teacher))
 
 
 @router.get('/manual-feedback/files/{file_id}/content')
-def preview_feedback(file_id: str, teacher=Depends(get_current_teacher)):
+def preview_feedback(file_id: str, teacher=Depends(get_current_flow_actor)):
     import mimetypes
     import tempfile
     from pathlib import Path
@@ -175,7 +200,7 @@ def preview_feedback(file_id: str, teacher=Depends(get_current_teacher)):
     from starlette.background import BackgroundTask
 
     try:
-        record = feedback_download(file_id, teacher_id=int(teacher['id']))
+        record = feedback_download(file_id, teacher_id=flow_owner_id(teacher))
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
     media_type = mimetypes.guess_type(record['original_name'])[0]
@@ -199,14 +224,14 @@ def student_download(file_id: str, student=Depends(get_current_runtime_student))
 
 
 @router.get('/node-instances/{node_instance_id}/manual-review/files/{file_id}/download')
-def download_review_original(node_instance_id: str, file_id: str, preview: bool = Query(False), append_student_name: bool = Query(False), teacher=Depends(get_current_teacher)):
+def download_review_original(node_instance_id: str, file_id: str, preview: bool = Query(False), append_student_name: bool = Query(False), teacher=Depends(get_current_flow_actor)):
     import tempfile
     from pathlib import Path
     from fastapi.responses import FileResponse
     from starlette.background import BackgroundTask
 
     try:
-        review = get_manual_review(node_instance_id, int(teacher['id']))
+        review = get_manual_review(node_instance_id, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(404, '审核节点不存在或预览已失效') from exc
     except RosterAccessError as exc:
@@ -243,31 +268,31 @@ class QuickRemarkRequest(BaseModel):
 
 
 @router.get('/review-remarks')
-def list_quick_remarks(teacher=Depends(get_current_teacher)):
+def list_quick_remarks(teacher=Depends(get_current_flow_actor)):
     from app.repositories.review_remarks import list_review_remarks
-    return list_review_remarks(int(teacher['id']))
+    return list_review_remarks(flow_owner_id(teacher))
 
 
 @router.post('/review-remarks')
-def create_quick_remark(payload: QuickRemarkRequest, teacher=Depends(get_current_teacher)):
+def create_quick_remark(payload: QuickRemarkRequest, teacher=Depends(get_current_flow_actor)):
     from app.repositories.review_remarks import save_review_remark
-    return save_review_remark(int(teacher['id']), payload.content)
+    return save_review_remark(flow_owner_id(teacher), payload.content)
 
 
 @router.put('/review-remarks/{remark_id}')
-def edit_quick_remark(remark_id: int, payload: QuickRemarkRequest, teacher=Depends(get_current_teacher)):
+def edit_quick_remark(remark_id: int, payload: QuickRemarkRequest, teacher=Depends(get_current_flow_actor)):
     from app.repositories.review_remarks import save_review_remark
     try:
-        return save_review_remark(int(teacher['id']), payload.content, remark_id)
+        return save_review_remark(flow_owner_id(teacher), payload.content, remark_id)
     except KeyError as exc:
         raise HTTPException(404, '常用评语不存在') from exc
 
 
 @router.delete('/review-remarks/{remark_id}')
-def remove_quick_remark(remark_id: int, teacher=Depends(get_current_teacher)):
+def remove_quick_remark(remark_id: int, teacher=Depends(get_current_flow_actor)):
     from app.repositories.review_remarks import delete_review_remark
     try:
-        delete_review_remark(int(teacher['id']), remark_id)
+        delete_review_remark(flow_owner_id(teacher), remark_id)
         return {'deleted': True}
     except KeyError as exc:
         raise HTTPException(404, '常用评语不存在') from exc

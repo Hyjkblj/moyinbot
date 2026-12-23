@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.api.routes.flow_roster import router
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
+from app.core.private_task_migration import migrate_private_tasks
 from app.repositories import flow_roster
 from app.repositories.flow_instances import list_student_flows
 
@@ -21,6 +22,7 @@ def roster_client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "roster.db"))
     with get_connection() as db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
         db.execute("ALTER TABLE teacher_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
         for teacher_id in (1, 2):
             db.execute("""INSERT INTO teacher_accounts
@@ -32,6 +34,7 @@ def roster_client(tmp_path, monkeypatch):
         for flow_id, owner, kind in (("owned", "1", "normal"), ("other", "2", "normal"), ("template", "1", "template")):
             db.execute("INSERT INTO flows(id,name,owner_id,kind,created_at,updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (flow_id, flow_id, owner, kind, NOW, NOW))
+    migrate_private_tasks()
     captured = []
 
     def capture(flow_id, teacher_id, operation_id, changes):
@@ -178,6 +181,46 @@ def test_more_than_5000_students_is_rejected_atomically(roster_client):
     assert add_classes(client, ["大班"]).status_code == 422
     assert client.get(BASE).json()["activeCount"] == 0
     assert captured == []
+
+
+@pytest.mark.parametrize(
+    ("instance_status", "node_status", "submission_status", "submission_attempt", "expected"),
+    [
+        ("in_progress", "rejected", "rejected", 2, "rejected"),
+        ("in_progress", "draft", "rejected", 2, "rejected"),
+        ("in_progress", "reviewing", "reviewing", 2, "in_progress"),
+        ("in_progress", "approved", "approved", 2, "in_progress"),
+        ("in_progress", "draft", "rejected", 1, "in_progress"),
+        ("in_progress", "skipped", "rejected", 2, "in_progress"),
+        ("in_progress", "locked", "rejected", 2, "in_progress"),
+        ("completed", "rejected", "rejected", 2, "completed"),
+    ],
+)
+def test_student_flow_summary_tracks_current_rejection(
+    roster_client, instance_status, node_status, submission_status, submission_attempt, expected,
+):
+    client, _ = roster_client
+    account_id = student("01")
+    assert add_classes(client, ["软件一班"]).status_code == 200
+    with get_connection() as db:
+        db.execute("UPDATE flows SET status='published' WHERE id='owned'")
+        db.execute("""INSERT INTO flow_versions
+            (id,flow_id,version_no,config_snapshot,config_hash,published_by,published_at)
+            VALUES ('version','owned',1,'{}','hash','1',?)""", (NOW,))
+        db.execute("""INSERT INTO flow_instances
+            (id,flow_version_id,student_account_id,status,started_at,last_active_at)
+            VALUES ('instance','version',?,?,?,?)""", (account_id, instance_status, NOW, NOW))
+        db.execute("""INSERT INTO node_instances
+            (id,flow_instance_id,node_key,status,attempt_no) VALUES ('node','instance','form',?,2)""",
+            (node_status,))
+        db.execute("""INSERT INTO node_submissions
+            (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at)
+            VALUES ('submission','node',?,'key','{}',?,?)""",
+            (submission_attempt, submission_status, NOW))
+    assert list_student_flows(account_id)[0]["status"] == expected
+    # The summary is a read projection, not a change to the execution state.
+    with get_connection() as db:
+        assert db.execute("SELECT status FROM flow_instances WHERE id='instance'").fetchone()["status"] == instance_status
 
 
 def test_class_append_makes_published_flow_visible_without_changing_existing_progress(roster_client):

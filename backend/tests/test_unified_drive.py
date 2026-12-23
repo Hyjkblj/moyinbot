@@ -138,6 +138,20 @@ def _retry_pending(op_id=None):
     assert drive_operations.recover_one()
 
 
+def test_workspace_drive_operates_with_private_tasks_disabled(drive, monkeypatch):
+    initialize_database()
+    with _sample_users() as users:
+        student, _ = users["student"][0]
+        other_student, _ = users["student"][1]
+        monkeypatch.setattr(settings, "unified_task_private", False)
+        file = _upload(student, "oss.txt", b"workspace")["file"]
+        assert _list(student)["items"] == [file]
+        assert _list(other_student)["items"] == []
+        assert _download(student, file, source="drive").content == b"workspace"
+        assert student.get("/api/tasks").status_code == 503
+        assert student.get(f"/api/task-files/{uuid4()}/content").status_code == 503
+
+
 @pytest.mark.parametrize("result_private", [False, True])
 def test_drive_and_task_files_follow_their_own_permissions(drive, result_private):
     initialize_database()

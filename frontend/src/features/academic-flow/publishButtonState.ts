@@ -15,6 +15,7 @@ export function getPublishButtonState(input: {
   operationLocked: boolean;
   published: boolean;
   rosterActiveCount: number | null;
+  publicVisibility?: boolean;
   nodes?: AcademicFlowNode[];
 }): PublishButtonState {
   const action = input.published ? "republish" : "publish";
@@ -24,7 +25,7 @@ export function getPublishButtonState(input: {
     ? undefined
     : input.rosterActiveCount === null
       ? "正在读取学生名单"
-      : input.rosterActiveCount === 0
+      : input.rosterActiveCount === 0 && !input.publicVisibility
         ? "请先导入学生名单"
         : scanError
           ? scanError

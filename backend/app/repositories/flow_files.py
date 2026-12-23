@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from contextlib import closing
+
 from app.services.task_sequence_capture import capture_task_operation
 import json
 import uuid
@@ -20,6 +24,61 @@ class FileContextError(ValueError):
     pass
 
 
+def resolve_student_account_for_user(node_instance_id: str, user_id: str, user_generation: str) -> int:
+    """Resolve the storage FK behind an active unified assignment anchor."""
+    with closing(get_connection()) as connection:
+        row = connection.execute(
+            """SELECT i.student_account_id
+               FROM node_instances n
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN student_accounts a ON a.id=i.student_account_id
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=v.flow_id
+               WHERE n.id=? AND r.status='active' AND r.binding_state='bound'
+                 AND r.receiver_user_id=? AND r.receiver_user_generation=?
+                 AND a.status='active' AND a.account_kind='normal'
+                 AND a.user_id=? AND a.user_generation=?""",
+            (node_instance_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+    if row is None:
+        raise FileContextError("当前统一用户无权访问该文件节点")
+    return int(row["student_account_id"])
+
+
+def _assert_user_file_assignment(
+    connection: Any, node_instance_id: str, student_id: int,
+    user_id: str | None, user_generation: str | None,
+) -> None:
+    """Recheck a unified receiver anchor in the transaction that accesses files."""
+    if user_id is None and user_generation is None:
+        return
+    if not user_id or not user_generation:
+        raise FileContextError("统一用户身份不完整")
+    row = connection.execute(
+        """SELECT 1
+           FROM node_instances n
+           JOIN flow_instances i ON i.id=n.flow_instance_id
+           JOIN student_accounts a ON a.id=i.student_account_id
+           JOIN flow_versions v ON v.id=i.flow_version_id
+           JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=v.flow_id
+           WHERE n.id=? AND i.student_account_id=?
+             AND r.status='active' AND r.binding_state='bound'
+             AND r.receiver_user_id=? AND r.receiver_user_generation=?
+             AND a.status='active' AND a.account_kind='normal'
+             AND a.user_id=? AND a.user_generation=?""",
+        (node_instance_id, student_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+    if row is None:
+        raise FileContextError("流程分配已撤销或当前统一用户无权访问")
+
+
+def get_upload_context_for_user(node_instance_id: str, user_id: str, user_generation: str) -> FileUploadContext:
+    """Resolve an upload context from the unified user anchor."""
+    return get_upload_context(node_instance_id, resolve_student_account_for_user(
+        node_instance_id, user_id, user_generation
+    ), user_id=user_id, user_generation=user_generation)
+
+
 @dataclass(frozen=True)
 class FileUploadContext:
     node_instance_id: str
@@ -32,6 +91,8 @@ class FileUploadContext:
     template_asset_id: str | None
     template_original_name: str | None
     upload_mode: Literal["single", "scan_set"]
+    student_no: str
+    student_name: str
 
 
 MAX_SCAN_FILES = 10
@@ -39,16 +100,22 @@ MAX_SCAN_PAGES = 20
 MAX_SCAN_TOTAL_BYTES = 30 * 1024 * 1024
 
 
-def get_upload_context(node_instance_id: str, student_id: int) -> FileUploadContext:
+def get_upload_context(
+    node_instance_id: str, student_id: int,
+    user_id: str | None = None, user_generation: str | None = None,
+) -> FileUploadContext:
     with get_connection() as connection:
         connection.execute("BEGIN")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         row = connection.execute(
             """
             SELECT n.id, n.status, n.flow_instance_id, n.node_key,
                    i.flow_version_id, i.student_account_id,
+                   a.student_no, a.name AS student_name,
                    v.flow_id, v.config_snapshot
             FROM node_instances n
             JOIN flow_instances i ON i.id = n.flow_instance_id
+            JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             WHERE n.id = ? AND i.student_account_id = ?
               AND v.status IN ('published', 'preview')
@@ -57,7 +124,8 @@ def get_upload_context(node_instance_id: str, student_id: int) -> FileUploadCont
         ).fetchone()
         if row is None:
             raise KeyError(node_instance_id)
-        assert_student_roster_access(connection, row["flow_id"], student_id)
+        if user_id is None:
+            assert_student_roster_access(connection, row["flow_id"], student_id)
         config = version_config(connection, row["flow_version_id"])
         config_node = next(node for node in config["nodes"] if node["id"] == row["node_key"])
         is_file = config_node.get("kind") == "file"
@@ -100,6 +168,8 @@ def get_upload_context(node_instance_id: str, student_id: int) -> FileUploadCont
         template_asset_id=template["id"] if template else None,
         template_original_name=template["original_name"] if template else None,
         upload_mode="single" if config_node.get("kind") == "file" else "scan_set",
+        student_no=str(row["student_no"]),
+        student_name=str(row["student_name"]),
     )
 
 
@@ -113,11 +183,14 @@ def replace_uploaded_file(
     size_bytes: int,
     sha256: str,
     etag: str,
+    user_id: str | None = None,
+    user_generation: str | None = None,
 ) -> tuple[dict[str, object], list[str]]:
     file_id = str(uuid.uuid4())
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         old_rows = connection.execute(
             """
             SELECT storage_key FROM student_uploaded_files
@@ -206,8 +279,13 @@ def _scan_file(row: Any) -> dict[str, object]:
     }
 
 
-def list_pending_scans(node_instance_id: str, student_id: int) -> list[dict[str, object]]:
+def list_pending_scans(
+    node_instance_id: str, student_id: int,
+    user_id: str | None = None, user_generation: str | None = None,
+) -> list[dict[str, object]]:
     with get_connection() as connection:
+        connection.execute("BEGIN")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         rows = connection.execute(
             """
             SELECT * FROM student_uploaded_files
@@ -230,10 +308,13 @@ def add_pending_scan(
     sha256: str,
     etag: str,
     page_count: int,
+    user_id: str | None = None,
+    user_generation: str | None = None,
 ) -> dict[str, object]:
     file_id = str(uuid.uuid4())
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         totals = connection.execute(
             """
             SELECT COUNT(*) AS file_count, COALESCE(SUM(page_count), 0) AS pages,
@@ -268,9 +349,13 @@ def add_pending_scan(
 
 
 @capture_task_operation
-def delete_pending_scan(node_instance_id: str, student_id: int, file_id: str) -> str:
+def delete_pending_scan(
+    node_instance_id: str, student_id: int, file_id: str,
+    user_id: str | None = None, user_generation: str | None = None,
+) -> str:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         row = connection.execute(
             """SELECT storage_key FROM student_uploaded_files
                WHERE id = ? AND node_instance_id = ? AND student_account_id = ?
@@ -295,10 +380,12 @@ def delete_pending_scan(node_instance_id: str, student_id: int, file_id: str) ->
 
 @capture_task_operation
 def reorder_pending_scans(
-    node_instance_id: str, student_id: int, file_ids: list[str]
+    node_instance_id: str, student_id: int, file_ids: list[str],
+    user_id: str | None = None, user_generation: str | None = None,
 ) -> list[dict[str, object]]:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        _assert_user_file_assignment(connection, node_instance_id, student_id, user_id, user_generation)
         rows = connection.execute(
             """SELECT * FROM student_uploaded_files
                WHERE node_instance_id = ? AND student_account_id = ? AND submission_id IS NULL
@@ -355,5 +442,27 @@ def get_uploaded_file_for_download(file_id: str, student_id: int) -> dict[str, o
         if row is None:
             raise KeyError(file_id)
         assert_student_roster_access(connection, row["flow_id"], student_id)
+        from app.repositories.effective_files import effective_files
+        return effective_files(connection, [row])[0]
+
+
+def get_uploaded_file_for_user(file_id: str, user_id: str, user_generation: str) -> dict[str, object]:
+    """Read a file only when its owning instance is assigned to the user."""
+    with get_connection() as connection:
+        row = connection.execute(
+            """SELECT u.*, v.flow_id
+               FROM student_uploaded_files u
+               JOIN node_instances n ON n.id=u.node_instance_id
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN student_accounts a ON a.id=i.student_account_id
+               JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=v.flow_id
+               WHERE u.id=? AND a.user_id=? AND a.user_generation=?
+                 AND a.status='active' AND r.status='active'
+                 AND r.receiver_user_id=? AND r.receiver_user_generation=?""",
+            (file_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if row is None:
+            raise KeyError(file_id)
         from app.repositories.effective_files import effective_files
         return effective_files(connection, [row])[0]

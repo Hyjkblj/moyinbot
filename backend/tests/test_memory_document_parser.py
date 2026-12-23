@@ -183,8 +183,9 @@ def test_pagination_reassembles_long_docx_text_and_returns_bounded_json():
 
 
 def test_invalid_and_encrypted_files_are_classified_without_parsing():
+    assert parser.inspect_attachment(b"unknown", "unknown.bin")["status"] == "unsupported_format"
     assert parser.inspect_attachment(b"unknown", "legacy.xls")["status"] == "malformed"
-    assert parser.inspect_attachment(b"unknown", "legacy.doc")["status"] == "unsupported_format"
+    assert parser.inspect_attachment(b"unknown", "legacy.doc")["status"] == "malformed"
     assert parser.inspect_attachment(b"not pdf", "renamed.pdf")["status"] == "malformed"
     with pymupdf.open() as pdf:
         pdf.new_page()
@@ -197,3 +198,33 @@ def test_invalid_and_encrypted_files_are_classified_without_parsing():
     docx = office_bytes(Document())
     unsafe = replace_zip_part(docx, "word/document.xml", lambda xml: b"<!DOCTYPE x>" + xml)
     assert parser.inspect_attachment(unsafe, "unsafe.docx")["status"] == "malformed"
+
+
+def test_legacy_doc_requires_real_ole_file_and_converter(monkeypatch):
+    monkeypatch.setattr(parser.shutil, "which", lambda _name: None)
+    assert parser.inspect_attachment(b"not a Word binary", "legacy.doc")["status"] == "malformed"
+    legacy = bytes.fromhex("D0CF11E0A1B11AE1") + b"legacy-word-content"
+    result = parser.inspect_attachment(legacy, "legacy.doc")
+    assert result["status"] == "unsupported_format"
+    assert result["format"] == "doc"
+    encrypted = legacy + b"EncryptionInfo".decode().encode("utf-16-le")
+    encrypted += b"EncryptedPackage".decode().encode("utf-16-le")
+    assert parser.inspect_attachment(encrypted, "locked.doc")["status"] == "encrypted"
+
+
+def test_legacy_doc_conversion_keeps_public_format_and_locators(monkeypatch):
+    word = Document()
+    word.add_heading("Legacy title", level=1)
+    word.add_paragraph("Legacy body")
+    converted = office_bytes(word)
+    monkeypatch.setattr(parser, "_convert_doc", lambda _data: converted)
+    inspected = parser.inspect_attachment(bytes.fromhex("D0CF11E0A1B11AE1") + b"doc", "legacy.doc")
+    assert inspected["status"] == "ok" and inspected["format"] == "doc"
+    assert inspected["sections"][0]["locator"]["format"] == "doc"
+    response = parser.read_attachment(
+        bytes.fromhex("D0CF11E0A1B11AE1") + b"doc",
+        "legacy.doc",
+        {"format": "doc", "fromBlock": 1, "toBlock": 1},
+    )
+    assert response["status"] == "ok" and response["format"] == "doc"
+    assert response["fragments"][0]["locator"]["format"] == "doc"

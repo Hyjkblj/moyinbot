@@ -11,15 +11,9 @@ from app.repositories.workflow_blueprints import (
     delete_blueprint,
 )
 from app.services.object_storage import ObjectStorageError
-from app.services.security import get_current_teacher
+from app.services.security import flow_owner_id, get_current_flow_actor, get_current_super_admin, get_teacher_management_access
 
 router = APIRouter()
-
-
-def template_admin(teacher: dict = Depends(get_current_teacher)) -> dict:
-    if teacher.get("role") != "super_admin":
-        raise HTTPException(403, "仅超级管理员可以管理流程模板")
-    return teacher
 
 
 class PublishBlueprint(BaseModel):
@@ -46,12 +40,12 @@ def perform(operation):
 
 
 @router.get("")
-def get_templates(teacher: dict = Depends(get_current_teacher)):
-    return list_blueprints(teacher.get("role") == "super_admin")
+def get_templates(teacher: dict = Depends(get_teacher_management_access)):
+    return list_blueprints(bool(teacher["managementCapabilities"]))
 
 
 @router.post("", status_code=201)
-def publish(payload: PublishBlueprint, teacher: dict = Depends(template_admin)):
+def publish(payload: PublishBlueprint, teacher: dict = Depends(get_current_super_admin)):
     template_id = perform(lambda: publish_blueprint(
         payload.sourceFlowId, payload.name, payload.description, int(teacher["id"]),
     ))
@@ -59,16 +53,16 @@ def publish(payload: PublishBlueprint, teacher: dict = Depends(template_admin)):
 
 
 @router.patch("/{template_id}")
-def availability(template_id: str, payload: BlueprintAvailability, teacher: dict = Depends(template_admin)):
+def availability(template_id: str, payload: BlueprintAvailability, teacher: dict = Depends(get_current_super_admin)):
     perform(lambda: set_blueprint_active(template_id, payload.active, int(teacher["id"])))
     return {"id": template_id, "active": payload.active}
 
 
 @router.post("/{template_id}/use", status_code=201)
-def use(template_id: str, teacher: dict = Depends(get_current_teacher)):
-    return perform(lambda: use_blueprint(template_id, int(teacher["id"])))
+def use(template_id: str, teacher: dict = Depends(get_current_flow_actor)):
+    return perform(lambda: use_blueprint(template_id, flow_owner_id(teacher)))
 
 
 @router.delete("/{template_id}", status_code=204)
-def delete(template_id: str, teacher: dict = Depends(template_admin)):
+def delete(template_id: str, teacher: dict = Depends(get_current_super_admin)):
     perform(lambda: delete_blueprint(template_id, int(teacher['id'])))

@@ -1,4 +1,11 @@
 export type AuthRole = "student" | "teacher";
+export type SystemRole = "user" | "system_admin";
+
+export type AccountCandidate = {
+  choice: AuthRole;
+  displayName: string;
+  systemRole: SystemRole;
+};
 
 export type AuthIdentity = {
   employeeNo?: string;
@@ -16,6 +23,15 @@ export type RoleCredentials = {
   password: string;
 };
 
+export type AccountSession = AuthIdentity & {
+  userId?: string;
+  userGeneration?: string;
+  accountType: AuthRole;
+  systemRole: SystemRole;
+  capabilities: string[];
+  restrictedActions: string[];
+};
+
 export type StudentFlowSummary = {
   flowId: string;
   instanceId: string | null;
@@ -29,6 +45,8 @@ export class AuthApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
+    public candidates: AccountCandidate[] = [],
   ) {
     super(message);
   }
@@ -41,28 +59,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: init?.body ? { "Content-Type": "application/json", ...init.headers } : init?.headers,
   });
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { detail?: string } | null;
-    throw new AuthApiError(response.status, body?.detail ?? "请求失败");
+    const body = (await response.json().catch(() => null)) as {
+      detail?: string | { message?: string; code?: string; candidates?: AccountCandidate[] };
+    } | null;
+    const detail = body?.detail;
+    if (typeof detail === "string") throw new AuthApiError(response.status, detail);
+    throw new AuthApiError(response.status, detail?.message ?? "请求失败", detail?.code, detail?.candidates);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
-function payload(role: AuthRole, credentials: RoleCredentials) {
-  return role === "teacher"
-    ? {
-        employeeNo: credentials.identifier,
-        name: credentials.name,
-        password: credentials.password,
-      }
-    : {
-        studentNo: credentials.identifier,
-        name: credentials.name,
-        password: credentials.password,
-      };
-}
+let pendingAccountMutation: Promise<unknown> = Promise.resolve();
 
-const pendingLogouts = new Map<AuthRole, Promise<void>>();
+function changeAccount<T>(operation: () => Promise<T>): Promise<T> {
+  const next = pendingAccountMutation.then(operation);
+  pendingAccountMutation = next.catch(() => undefined);
+  return next;
+}
 
 export const authApi = {
   changeTeacherPassword(newPassword: string) {
@@ -74,31 +88,31 @@ export const authApi = {
       body: JSON.stringify({ newPassword }),
     });
   },
-  async login(role: AuthRole, credentials: RoleCredentials) {
-    await pendingLogouts.get(role);
-    return request<AuthIdentity>(`/api/auth/${role}/login`, {
+  login(credentials: RoleCredentials, credentialChoice?: AuthRole) {
+    return changeAccount(() => request<AccountSession>("/api/auth/account-login", {
       method: "POST",
-      body: JSON.stringify(payload(role, credentials)),
-    });
+      body: JSON.stringify({ ...credentials, credentialChoice }),
+    }));
   },
   registerStudent(credentials: RoleCredentials) {
-    return request<AuthIdentity>("/api/auth/student/register", {
+    return changeAccount(() => request<AuthIdentity>("/api/auth/student/register", {
       method: "POST",
-      body: JSON.stringify(payload("student", credentials)),
-    });
+      body: JSON.stringify({ studentNo: credentials.identifier, name: credentials.name, password: credentials.password }),
+    }));
   },
   me(role: AuthRole, signal?: AbortSignal) {
     return request<AuthIdentity>(`/api/auth/${role}/me`, { signal });
   },
-  logout(role: AuthRole) {
-    const pending = pendingLogouts.get(role);
-    if (pending) return pending;
-    const logout = request<void>(`/api/auth/${role}/logout`, { method: "POST" })
-      .finally(() => pendingLogouts.delete(role));
-    pendingLogouts.set(role, logout);
-    return logout;
+  currentAccount(signal?: AbortSignal) {
+    return request<AccountSession>("/api/auth/account-session", { signal });
+  },
+  logout() {
+    return changeAccount(() => request<void>("/api/auth/account-session", { method: "DELETE" }));
   },
   studentFlows() {
-    return request<StudentFlowSummary[]>("/api/student/flows");
+    return request<StudentFlowSummary[]>("/api/workflow-runtime/flows");
+  },
+  workspaceFlows() {
+    return request<StudentFlowSummary[]>("/api/workflow-runtime/flows");
   },
 };

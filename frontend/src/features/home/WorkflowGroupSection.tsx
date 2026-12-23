@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { WorkflowIcon } from "./WorkflowIcon";
 
 export type WorkflowGroupView = {
@@ -10,77 +10,29 @@ export function WorkflowGroupSection({
   children,
   collapsed,
   count,
-  draggingProcessId,
+  dropTarget,
   group,
   onCollapsedChange,
   onCreateProcess,
   onDelete,
-  onDropProcess,
   onRename,
   visibleCount,
 }: {
   children: ReactNode;
   collapsed: boolean;
   count: number;
-  draggingProcessId: string | null;
+  dropTarget: boolean;
   group: WorkflowGroupView;
   onCollapsedChange: (collapsed: boolean) => void;
   onCreateProcess: () => void;
   onDelete: () => void;
-  onDropProcess: (processId: string) => void;
   onRename: () => void;
   visibleCount: number;
 }) {
-  const [dropActive, setDropActive] = useState(false);
-  const expandTimerRef = useRef<number | null>(null);
-
-  const clearExpandTimer = () => {
-    if (expandTimerRef.current !== null) {
-      window.clearTimeout(expandTimerRef.current);
-      expandTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => clearExpandTimer, []);
-
-  useEffect(() => {
-    if (draggingProcessId !== null) return;
-    clearExpandTimer();
-    setDropActive(false);
-  }, [draggingProcessId]);
-
   return (
     <section
-      className={`workflow-group${dropActive ? " is-drop-target" : ""}`}
+      className={`workflow-group${dropTarget ? " is-drop-target" : ""}`}
       data-workflow-group-key={group.id}
-      onDragEnter={(event) => {
-        if (!draggingProcessId) return;
-        event.preventDefault();
-        setDropActive(true);
-        if (collapsed && expandTimerRef.current === null) {
-          expandTimerRef.current = window.setTimeout(() => {
-            onCollapsedChange(false);
-            expandTimerRef.current = null;
-          }, 600);
-        }
-      }}
-      onDragLeave={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-        setDropActive(false);
-        clearExpandTimer();
-      }}
-      onDragOver={(event) => {
-        if (!draggingProcessId) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }}
-      onDrop={(event) => {
-        event.preventDefault();
-        const processId = event.dataTransfer.getData("text/plain");
-        setDropActive(false);
-        clearExpandTimer();
-        if (processId) onDropProcess(processId);
-      }}
     >
       <header className="workflow-group-header">
         <button

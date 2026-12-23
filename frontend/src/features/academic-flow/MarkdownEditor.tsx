@@ -8,6 +8,7 @@ import {
 } from "./contentTemplateVariableHighlight";
 import { resolveMarkdownEditorMode } from "./markdownBlurEditorState";
 import { PromptTextarea } from "./PromptTextarea";
+import { TextArea } from "@heroui/react";
 
 type MarkdownPolicy = "standard" | "answer-sheet";
 type MarkdownPresentation = "toggle" | "click";
@@ -37,6 +38,7 @@ export function MarkdownEditor({
   value,
   variableFields,
   toolbarActions,
+  useHeroTextArea = false,
 }: {
   ariaLabel?: string;
   autoFocus?: boolean;
@@ -62,6 +64,7 @@ export function MarkdownEditor({
   value: string;
   variableFields?: readonly MemoryFieldDescriptor[];
   toolbarActions?: ReactNode;
+  useHeroTextArea?: boolean;
 }) {
   const [preview, setPreview] = useState(presentation === "click" || disabled);
   const previousEditRequest = useRef(0);
@@ -167,6 +170,28 @@ export function MarkdownEditor({
   ) : sourceInput;
 
   if (presentation === "click") {
+    if (useHeroTextArea && (!isPreview || !value.trim())) {
+      return (
+        <TextArea
+          aria-label={ariaLabel ?? "Markdown 源码"}
+          autoFocus={!isPreview}
+          className={`markdown-editor-source markdown-blur-source w-full rounded-xl border border-border bg-surface text-foreground placeholder:text-muted focus-visible:ring-2 focus-visible:ring-accent/20${className ? ` ${className}` : ""}`}
+          disabled={disabled}
+          fullWidth
+          maxLength={maxLength}
+          minLength={minLength}
+          onBlur={() => setPreview(true)}
+          onChange={(event) => onChange(event.target.value)}
+          onFocus={beginEditing}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+          }}
+          placeholder={placeholder}
+          rows={rows}
+          value={value}
+        />
+      );
+    }
     return isPreview ? (
       <div
         aria-label={disabled ? undefined : ariaLabel ?? "点击编辑 Markdown"}

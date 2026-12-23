@@ -17,6 +17,7 @@ from app.domain.workflow_runtime import validate_file_metadata, validate_templat
 from app.repositories.flow_assets import get_node_template
 from app.repositories.flow_templates import template_downloaded
 from app.services.memory_fill_workbook import apply_xlsx_cell_values
+from app.services.memory_workbook_labels import annotate_workbook, fill_annotations
 from app.services.object_storage import get_object_storage, object_key
 from app.services.security import utc_now_iso
 
@@ -166,6 +167,19 @@ def stage_workbook(
     template = target["template"]
     data = _verified_template(storage, target["templateStorageKey"], template)
     result = apply_xlsx_cell_values(data, writes)
+    label_fields = list(fields.values())
+    if any("anchor" not in field and "fixedCoordinate" not in field for field in label_fields):
+        from app.services.excel_memory_layout import _layout, locate_registered_header
+
+        layout = _layout(data)
+        label_fields = [field if "anchor" in field or "fixedCoordinate" in field
+                        else locate_registered_header(layout, field) for field in label_fields]
+    annotations = fill_annotations(label_fields, {item["fieldId"] for item in selected_items})
+    result = annotate_workbook(result, annotations)
+    from openpyxl.utils.cell import get_column_letter
+
+    header_titles = {(field["sheetName"], f"{get_column_letter(field['anchor'][1])}{field['anchor'][0]}"):
+                     field["anchorLabel"] for field in label_fields if "anchor" in field and "anchorLabel" in field}
     digest = hashlib.sha256(result).hexdigest()
     if digest == template["sha256"] or len(result) > MAX_WORKBOOK_BYTES:
         raise ValueError("生成的 Excel 副本无效或超过大小限制")
@@ -190,6 +204,11 @@ def stage_workbook(
         "requestHash": request_hash,
         "leaseToken": lease_token,
         "etag": uploaded.etag if uploaded is not None else "",
+        "memoryHeaders": [
+            {"sheet": sheet, "headerCell": header, "label": label, "detail": detail,
+             "title": header_titles.get((sheet, header), "")}
+            for sheet, headers in annotations.items() for header, (label, detail) in headers.items()
+        ],
         "createdAt": utc_now_iso(),
     }
 

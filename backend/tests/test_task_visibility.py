@@ -27,7 +27,7 @@ def visibility(drive, monkeypatch):
 def _admin():
     with closing(get_connection()) as db:
         account = db.execute("SELECT id FROM teacher_accounts WHERE role='super_admin'").fetchone()
-    client, _ = _client("teacher", create_teacher_session(account["id"]))
+    client, _ = _client("teacher", create_teacher_session(account["id"], auth_method="password"))
     with client:
         yield client
 

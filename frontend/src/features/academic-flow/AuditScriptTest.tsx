@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { AuditReportDialog } from "./AuditReportDialog";
 import { Report } from "./AuditHistory";
 import { AuditScriptParameterFields } from "./AuditScriptParameterFields";
@@ -120,7 +121,7 @@ export function AuditScriptTest({ step, disabled, configurable = false, onParame
       onKeyDown={event => event.stopPropagation()}
       onCancel={event => { event.preventDefault(); if (!running && !loading) dialogRef.current?.close(); }}>
       <header><div><h2 id={titleId}>审核测试</h2><p>{step.auditScriptName ?? "当前审核步骤"}</p></div>
-        <button type="button" aria-label="关闭审核测试" disabled={running || loading} onClick={() => dialogRef.current?.close()}>×</button>
+        <DialogCloseButton type="button" aria-label="关闭审核测试" disabled={running || loading} onClick={() => dialogRef.current?.close()} />
       </header>
       <div className="node-script-config-body audit-test-body">
         {parameterError ? <p role="alert" className="audit-script-error">{parameterError}</p> : null}

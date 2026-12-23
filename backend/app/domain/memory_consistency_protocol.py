@@ -98,6 +98,7 @@ def evaluate_pairs(groups, observations, pages, confirmations, coverage, *, conf
             alignments[row["pairRef"]] = row
         for row in page["decisions"]:
             decisions[row["pairRef"]] = row
+    field_statuses = defaultdict(set)
     confirmed = set(confirmations)
     by_fact = defaultdict(list)
     for ref, group in target_index.items():
@@ -109,6 +110,7 @@ def evaluate_pairs(groups, observations, pages, confirmations, coverage, *, conf
             if alignment["identity"] != "same_fact":
                 if alignment["identity"] == "identity_unconfirmed":
                     result["skippedPairs"].append(obligation)
+                    field_statuses[obs].add("unaligned")
                 continue
             # Group independently by the host-established semantic identity. The source
             # label is never used to combine different entities or reporting periods.
@@ -126,12 +128,14 @@ def evaluate_pairs(groups, observations, pages, confirmations, coverage, *, conf
         matches = [row["candidateRef"] for row in rows if row["status"] == "match"]
         if matches:
             result["matchedRefs"].extend(matches)
+            field_statuses[obs].add("matched")
             continue
         candidate_refs = sorted({row["candidateRef"] for row in rows})
         conflict_scope = [obs, semantic_key, candidate_refs]
         if confirmation_scope is not None:
             conflict_scope.append(confirmation_scope)
         item_ref = digest(conflict_scope)
+        field_statuses[obs].add("conflict" if item_ref not in confirmed else "confirmed")
         if item_ref not in confirmed:
             result["conflicts"].append({"itemRef": item_ref, "observationRef": obs,
                                         "locator": observation_index[obs]["locator"],
@@ -146,4 +150,12 @@ def evaluate_pairs(groups, observations, pages, confirmations, coverage, *, conf
         result["outcome"] = "passed"
         if not result["reasonCodes"]:
             result["reasonCodes"].append("confirmed_current" if by_fact else "no_comparable_memory")
+    priority = ("conflict", "confirmed", "matched", "unaligned")
+    result["fieldResults"] = [
+        {"locator": item["locator"], "label": item.get("label", ""),
+         **({"excerpt": item["context"]["excerpt"]} if item.get("context", {}).get("excerpt") else {}),
+         "status": next((status for status in priority if status in field_statuses[ref]), "no_comparable")}
+        for ref, item in observation_index.items()
+        if item.get("locator") and not item.get("context", {}).get("tableHeader")
+    ]
     return result

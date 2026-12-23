@@ -1,0 +1,340 @@
+{
+  "exampleOnly": true,
+  "schemaVersion": 1,
+  "description": "合成协议示意。接口、事件名和投影字段尚待实施，不代表真实学生数据。专业 fact 为合成的既存 active/可填写宿主资格快照，其前序状态转换省略。revision_committed 事件只示意新增两个 proposed 实体，不表示 commit 自动激活 fact。",
+  "memory": {
+    "memoryRef": "example-memory-major",
+    "memoryRevision": 1,
+    "memoryType": "fact",
+    "contentCategory": "fact",
+    "label": "专业名称",
+    "value": "软件工程",
+    "storedStatus": "active",
+    "eligibility": {
+      "selfVisible": true,
+      "formFill": true,
+      "oaConsistency": true,
+      "basis": "合成的宿主资格结果，不能由浏览器根据 storedStatus 推导"
+    },
+    "originSessionRef": "example-source-session",
+    "sourceSessionRefs": [
+      "example-source-session"
+    ],
+    "evidence": [
+      {
+        "eventRef": "example-source-submission-event",
+        "sourceVersion": 1,
+        "sessionWatermark": 8,
+        "locator": {
+          "fieldId": "example-class-field",
+          "span": [
+            2,
+            6
+          ],
+          "unit": "unicode_codepoint"
+        },
+        "sourceValue": "24软件工程3班",
+        "basis": "宿主验证的来源片段"
+      }
+    ],
+    "predicate": "major_name",
+    "subjectMemoryRef": "example-submission-anchor",
+    "graphNodeRefs": [
+      {
+        "kind": "candidateEntity",
+        "candidateRef": "example-candidate-program"
+      }
+    ]
+  },
+  "entityMemories": [
+    {
+      "memoryRef": "example-memory-class-entity",
+      "memoryRevision": 1,
+      "memoryType": "fact",
+      "contentCategory": "entity",
+      "entityKind": "group",
+      "entityType": "class_group",
+      "name": "24软件工程3班",
+      "storedStatus": "proposed",
+      "originSessionRef": "example-source-session",
+      "evidenceRefs": [
+        "example-source-submission-event"
+      ],
+      "evidenceSpans": [
+        {
+          "sourceEvidenceRef": "example-class-field-token",
+          "span": [
+            0,
+            8
+          ],
+          "unit": "unicode_codepoint"
+        }
+      ]
+    },
+    {
+      "memoryRef": "example-memory-program-entity",
+      "memoryRevision": 1,
+      "memoryType": "fact",
+      "contentCategory": "entity",
+      "entityKind": "academic_object",
+      "entityType": "academic_program",
+      "name": "软件工程",
+      "storedStatus": "proposed",
+      "originSessionRef": "example-source-session",
+      "evidenceRefs": [
+        "example-source-submission-event"
+      ],
+      "evidenceSpans": [
+        {
+          "sourceEvidenceRef": "example-class-field-token",
+          "span": [
+            2,
+            6
+          ],
+          "unit": "unicode_codepoint"
+        }
+      ]
+    }
+  ],
+  "graphProjection": {
+    "taxonomyVersion": "entity-taxonomy-v1",
+    "snapshotId": "example-snapshot-v1",
+    "entities": [],
+    "candidateEntities": [
+      {
+        "candidateRef": "example-candidate-class",
+        "entityKind": "group",
+        "entityType": "class_group",
+        "label": "24软件工程3班",
+        "memoryRefs": [
+          "example-memory-class-entity"
+        ],
+        "evidenceRefs": [
+          "example-source-submission-event"
+        ],
+        "classificationStatus": "confirmed",
+        "identityStatus": "candidate",
+        "memoryStatus": "proposed",
+        "sourceSessionRefs": [
+          "example-source-session"
+        ]
+      },
+      {
+        "candidateRef": "example-candidate-program",
+        "entityKind": "academic_object",
+        "entityType": "academic_program",
+        "label": "软件工程",
+        "memoryRefs": [
+          "example-memory-program-entity"
+        ],
+        "evidenceRefs": [
+          "example-source-submission-event"
+        ],
+        "classificationStatus": "confirmed",
+        "identityStatus": "candidate",
+        "memoryStatus": "proposed",
+        "sourceSessionRefs": [
+          "example-source-session"
+        ]
+      }
+    ],
+    "relations": [
+      {
+        "relationRef": "example-relation-class-program",
+        "fromCandidateRef": "example-candidate-class",
+        "toCandidateRef": "example-candidate-program",
+        "predicate": "belongs_to_program",
+        "relationStatus": "candidate",
+        "evidenceRefs": [
+          "example-source-submission-event"
+        ],
+        "evidenceSpan": [
+          2,
+          6
+        ],
+        "supportSummary": {
+          "distinctEvidenceCount": 1,
+          "distinctSourceEventCount": 1,
+          "distinctSessionCount": 1,
+          "lastSupportedAt": "2026-12-15T01:00:00Z"
+        },
+        "basis": "合成的宿主验证来源跨度。确认业务字段语义前保留为候选关系。",
+        "identityQualifiers": {},
+        "sourceSessionRefs": [
+          "example-source-session"
+        ]
+      }
+    ],
+    "sessionGraphs": [
+      {
+        "sessionRef": "example-source-session",
+        "entityRefs": [],
+        "candidateRefs": [
+          "example-candidate-class",
+          "example-candidate-program"
+        ],
+        "relationRefs": [
+          "example-relation-class-program"
+        ],
+        "contextRefs": [],
+        "sessionWatermark": 8,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "example-projection-source-v1",
+        "coverage": "complete"
+      },
+      {
+        "sessionRef": "example-target-session",
+        "entityRefs": [],
+        "candidateRefs": [],
+        "relationRefs": [],
+        "contextRefs": [
+          {
+            "memoryRef": "example-memory-major",
+            "sourceSessionRef": "example-source-session",
+            "eventRefs": [
+              "example-prefill-event",
+              "example-adoption-event"
+            ],
+            "useKind": "accepted",
+            "countsAsEntityOccurrence": false,
+            "countsAsEntityEvidence": false,
+            "contextRef": "example-context-major",
+            "memoryRevision": 1,
+            "nodeRefs": [
+              {
+                "kind": "candidateEntity",
+                "candidateRef": "example-candidate-program"
+              }
+            ],
+            "relationRefs": []
+          }
+        ],
+        "sessionWatermark": 5,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "example-projection-target-v1",
+        "coverage": "complete"
+      }
+    ]
+  },
+  "activity": [
+    {
+      "eventId": "example-revision-event",
+      "schemaVersion": 1,
+      "eventType": "memory.revision_committed",
+      "subjectKey": "example-subject-generation",
+      "sessionRef": "example-source-session",
+      "operationId": "example-extraction-operation",
+      "occurredAt": "2026-12-15T01:00:00Z",
+      "recordedAt": "2026-12-15T01:00:01Z",
+      "actor": "system",
+      "memoryRefs": [
+        {
+          "memoryRef": "example-memory-class-entity",
+          "memoryRevision": 1
+        },
+        {
+          "memoryRef": "example-memory-program-entity",
+          "memoryRevision": 1
+        }
+      ],
+      "changeKind": "created",
+      "evidenceRefs": [
+        "example-commit-receipt",
+        "example-source-submission-event"
+      ]
+    },
+    {
+      "eventId": "example-prefill-event",
+      "schemaVersion": 1,
+      "eventType": "memory.prefill_applied",
+      "subjectKey": "example-subject-generation",
+      "sessionRef": "example-target-session",
+      "operationId": "example-prefill-operation",
+      "occurredAt": "2026-12-15T02:00:00Z",
+      "recordedAt": "2026-12-15T02:00:01Z",
+      "actor": "system",
+      "memoryRefs": [
+        {
+          "memoryRef": "example-memory-major",
+          "memoryRevision": 1
+        }
+      ],
+      "target": {
+        "flowInstanceRef": "example-target-instance",
+        "nodeInstanceRef": "example-target-node",
+        "draftRevision": 3,
+        "locator": {
+          "fieldId": "example-major-field"
+        }
+      },
+      "evidenceRefs": [
+        "example-prefill-receipt"
+      ],
+      "countsAsAcceptedUse": false
+    },
+    {
+      "eventId": "example-adoption-event",
+      "schemaVersion": 1,
+      "eventType": "memory.reference_accepted",
+      "subjectKey": "example-subject-generation",
+      "sessionRef": "example-target-session",
+      "operationId": "example-submission-operation",
+      "occurredAt": "2026-12-15T02:05:00Z",
+      "recordedAt": "2026-12-15T02:05:01Z",
+      "actor": "student",
+      "memoryRefs": [
+        {
+          "memoryRef": "example-memory-major",
+          "memoryRevision": 1
+        }
+      ],
+      "sourceSessionRefs": [
+        "example-source-session"
+      ],
+      "target": {
+        "flowInstanceRef": "example-target-instance",
+        "nodeInstanceRef": "example-target-node",
+        "submissionRef": "example-target-submission",
+        "attemptNo": 1,
+        "locator": {
+          "fieldId": "example-major-field"
+        }
+      },
+      "basis": "宿主校验最终提交与填写来源的值哈希相同",
+      "evidenceRefs": [
+        "example-prefill-event",
+        "example-target-submission-event"
+      ],
+      "countsAsAcceptedUse": true
+    }
+  ],
+  "sessionRelatedness": {
+    "relationRef": "example-session-relation",
+    "fromSessionRef": "example-source-session",
+    "toSessionRef": "example-target-session",
+    "contentRelatedness": {
+      "status": "estimated",
+      "score": 0,
+      "components": {
+        "entityOverlap": 0,
+        "relationOverlap": null,
+        "declaredDependency": 0
+      },
+      "evidenceRefs": [],
+      "coverage": "complete"
+    },
+    "directionalUseCount": {
+      "sourceToTarget": 1,
+      "targetToSource": 0
+    },
+    "acceptedUseCount": 1,
+    "useStrength": 0.393469,
+    "policyVersion": "session-relatedness-v1",
+    "supportEventRefs": [
+      "example-adoption-event"
+    ],
+    "evaluatedAt": "2026-12-15T02:05:01Z",
+    "coverage": "complete",
+    "layoutState": "approaching"
+  }
+}

@@ -33,7 +33,7 @@ export function drawNodes(inp: DrawNodesInput): void {
   for (const idx of order) {
     const n = nodes[idx]
     const s = screen[idx]
-    if (!s) continue
+    if (!s || n.arriving) continue
     if (s.x < -30 || s.x > w + 30 || s.y < -30 || s.y > h + 30) continue
 
     const depth = (s.z + 1) / 2
@@ -46,13 +46,13 @@ export function drawNodes(inp: DrawNodesInput): void {
     const r = drawnRadius(n, s.z) * (1 + boost * 0.42) * (1 + heat * 0.9)
     let a = (0.42 + depth * 0.58) * (0.88 + 0.12 * Math.sin(time * 1.7 + (n.phase ?? 0)))
 
-    if (hovered >= 0 && idx !== hovered) a *= 0.34
+    if (hovered >= 0 && idx !== hovered && !selection) a *= 0.34
     if (activeCategory) a *= isMine ? (1 + focus * 0.18) : (1 - focus * 0.84)
     if (selection) {
       if (isSel) a *= 1 + selFade * 0.5
       else if (inSel) a *= 1 + selFade * 0.35
-      else a *= 1 - selFade * 0.88
     }
+    if (heat > 0) a = Math.max(a, (0.72 + depth * 0.28) * heat)
 
     let colorAmt = BASE_TINT
     if (activeCategory) colorAmt = isMine ? BASE_TINT + focus * 0.38 : BASE_TINT * (1 - focus * 0.82)
@@ -67,6 +67,7 @@ export function drawNodes(inp: DrawNodesInput): void {
     // 选中的节点
     if (isSel && selFade > 0.02) {
       drawSelected(ctx, n, s, r, selFade)
+      if (n.identityStatus === 'candidate') drawCandidateRing(ctx, n, s, r, a)
       continue
     }
     // 邻居
@@ -75,7 +76,7 @@ export function drawNodes(inp: DrawNodesInput): void {
     }
 
     // 前景光晕
-    if (depth > 0.55) {
+    if (depth > 0.55 || heat > 0) {
       ctx.fillStyle = rgba(n.cat.color, a * (0.10 + heat * 0.20))
       ctx.beginPath()
       ctx.arc(s.x, s.y, r * 2.8, 0, TAU)
@@ -97,7 +98,29 @@ export function drawNodes(inp: DrawNodesInput): void {
       ctx.arc(s.x - r * 0.25, s.y - r * 0.25, r * 0.42, 0, TAU)
       ctx.fill()
     }
+
+    if (n.identityStatus === 'candidate') drawCandidateRing(ctx, n, s, r, a)
   }
+}
+
+/** Candidate identity keeps the shared node renderer and adds a restrained dashed halo. */
+function drawCandidateRing(
+  ctx: CanvasRenderingContext2D,
+  n: NodeSpec,
+  s: ScreenNode,
+  r: number,
+  alpha: number
+): void {
+  ctx.save()
+  ctx.globalAlpha = Math.min(1, alpha)
+  ctx.strokeStyle = n.cat.color
+  ctx.lineWidth = 1
+  ctx.setLineDash([2, 2])
+  ctx.beginPath()
+  ctx.arc(s.x, s.y, r + 2.5, 0, TAU)
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.restore()
 }
 
 /** 根节点：带脉动光晕的大点，永远压在最前 */

@@ -121,7 +121,9 @@ def list_activity(user, cursor, session_ref, limit):
     return {
         "items": items, "nextCursor": next_cursor, "sessionRef": session_ref,
         "status": status, "coverage": "partial" if pending or partial else "complete",
-        "legacyAvailable": user["accountType"] == "student",
+        # Availability follows the active server-side account mapping. The
+        # timeline must not choose a memory path from the credential label.
+        "legacyAvailable": bool(user.get("accountId")) and user.get("accountStatus") == "active",
     }
 
 

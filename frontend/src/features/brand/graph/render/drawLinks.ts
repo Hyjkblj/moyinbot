@@ -29,8 +29,8 @@ export function drawLinks(inp: DrawLinksInput): void {
   // 收紧和扩散期间节点各自独立，不画连线
   if (linkAmount <= 0.01) return
 
-  ctx.lineWidth = 0.6
   for (const ed of links) {
+    if (nodes[ed.a]?.arriving || nodes[ed.b]?.arriving) continue
     if (!visible[ed.a] && !visible[ed.b]) continue
     const a = screen[ed.a]
     const b = screen[ed.b]
@@ -40,9 +40,10 @@ export function drawLinks(inp: DrawLinksInput): void {
     const fade = Math.max(0, (depth + 1) * 0.5)
     // 2308 条线压在 1286 个节点上，按原来的不透明度会糊成一张网。整体压淡，
     // 并让背面的线按平方衰减，只留前半球的结构。
-    let alpha = (ed.kind === 'same' ? 0.26 : 0.06) * (0.06 + fade * fade * 0.94)
+    const strength = Math.max(0, Math.min(1, ed.w ?? 1))
+    let alpha = (ed.kind === 'same' ? 0.26 : 0.06) * (0.06 + fade * fade * 0.94) * (0.3 + strength * 0.7)
 
-    if (hovered >= 0 && ed.a !== hovered && ed.b !== hovered) alpha *= 0.32
+    if (hovered >= 0 && ed.a !== hovered && ed.b !== hovered && !selection) alpha *= 0.32
 
     if (activeCategory) {
       const inCat = nodes[ed.a].cat.key === activeCategory || nodes[ed.b].cat.key === activeCategory
@@ -50,7 +51,9 @@ export function drawLinks(inp: DrawLinksInput): void {
     }
 
     const edgeInSel = selection !== null && selection.has(ed.a) && selection.has(ed.b)
-    if (selection) alpha *= edgeInSel ? (1 + selFade * 1.2) : (1 - selFade * 0.94)
+    if (selection && edgeInSel) alpha *= 1 + selFade * 1.2
+    const heat = Math.max(nodes[ed.a].heat ?? 0, nodes[ed.b].heat ?? 0)
+    if (heat > 0) alpha = Math.max(alpha, heat * (0.3 + fade * 0.45))
     alpha *= linkAmount
     if (alpha < 0.012) continue
 
@@ -64,15 +67,16 @@ export function drawLinks(inp: DrawLinksInput): void {
       ctx.strokeStyle = rgba(nodes[selected].cat.color, Math.min(1, 0.6 + selFade * 0.4))
       ctx.lineWidth = 0.72 + selFade * 2.0
     } else {
-      ctx.lineWidth = 0.6
+      ctx.lineWidth = 0.45 + strength * 0.6 + heat * 0.9
     }
 
     ctx.beginPath()
     ctx.moveTo(a.x, a.y)
     ctx.lineTo(b.x, b.y)
+    if (ed.status === 'candidate') ctx.setLineDash([3, 3])
     ctx.stroke()
+    ctx.setLineDash([])
   }
-  ctx.lineWidth = 0.6
 }
 
 export interface DrawBridgesInput {

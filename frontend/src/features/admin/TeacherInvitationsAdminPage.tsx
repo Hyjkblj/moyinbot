@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useState, type FormEvent } from "react";
 
 import type { AuthIdentity } from "../auth/authApi";
@@ -207,7 +208,7 @@ export function TeacherInvitationsAdminPage({
                 <h2>{created ? "邀请链接已生成" : "生成教师邀请"}</h2>
                 <p>{created ? "该链接仅在本次弹窗中显示，请立即复制。" : "姓名和工号将绑定到本次邀请。"}</p>
               </div>
-              <button aria-label="关闭" onClick={closeCreate} type="button">×</button>
+              <DialogCloseButton aria-label="关闭" onClick={closeCreate} type="button" />
             </header>
             {created ? (
               <div className="teacher-invitation-result">

@@ -18,6 +18,7 @@ export interface DrawInput {
   cx: number
   cy: number
   scale: number
+  showBackdrop?: boolean
   nodes: NodeSpec[]
   links: LinkSpec[]
   bridges: LinkSpec[]
@@ -49,7 +50,7 @@ export function drawFrame(inp: DrawInput): void {
       : null
 
   // 图层顺序：背景 → 漂动片段 → 边 → 桥 → 点云 → 节点 → 交互反馈
-  drawBackdrop({ ctx, cx, cy, scale, mergeMode })
+  if (inp.showBackdrop !== false) drawBackdrop({ ctx, cx, cy, scale, mergeMode })
   drawFragments({ ctx, w, h, time, fragments })
   drawLinks({ ctx, nodes, links, screen, visible, inter, selection, linkAmount })
   if (mergeMode) {

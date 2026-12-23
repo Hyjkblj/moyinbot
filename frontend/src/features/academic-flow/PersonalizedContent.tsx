@@ -25,7 +25,7 @@ export function PersonalizedContent({ instanceId, target = "_flow" }: { instance
     async function load() {
       if (document.hidden) { timer = setTimeout(() => void load(), 5000); return; }
       try {
-        const data = await request<ContentResponse>(`/api/student/flow-instances/${encodeURIComponent(instanceId)}/content?target=${encodeURIComponent(target)}&retry=${requestRetry}`, { cache: "no-store", signal: controller.signal });
+        const data = await request<ContentResponse>(`/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}/content?target=${encodeURIComponent(target)}&retry=${requestRetry}`, { cache: "no-store", signal: controller.signal });
         requestRetry = false;
         if (!active) return;
         failures = 0;

@@ -38,7 +38,7 @@ export function drawCloud(inp: DrawCloudInput): void {
   for (let i = 0; i < nodes.length; i++) {
     const s = screen[i]
     const n = nodes[i]
-    if (!s) continue
+    if (!s || n.arriving) continue
     // 背面的尘点淡一些，前面的实一些
     const depth = (s.z + 1) / 2
     const spread = (n.r * 2.2 + 8) * (0.4 + cloud * 1.4)

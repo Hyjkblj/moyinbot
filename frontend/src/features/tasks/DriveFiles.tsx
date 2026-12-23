@@ -71,7 +71,7 @@ function FileRows<T extends TaskFile>({ files, actions }: { files: T[]; actions:
   </li>)}</ul>;
 }
 
-export function DrivePanel() {
+export function DrivePanel({ title = "个人云盘" }: { title?: string }) {
   const drive = useDrivePage();
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [rename, setRename] = useState<{ file: DriveFile; name: string } | null>(null);
@@ -128,12 +128,12 @@ export function DrivePanel() {
 
   const page = drive.page;
   const pending = page?.reservedBytes ?? 0;
-  return <main className="task-board">
-    <div className="task-heading">
-      <h1>个人云盘</h1>
+  return <section className="drive-panel" aria-label={title}>
+    <div className="drive-breadcrumb"><strong>{title}</strong></div>
+    <div className="drive-tools workflow-page-tools">
       <button type="button" disabled={busy || drive.loading} onClick={() => void drive.load()}>刷新</button>
     </div>
-    <section className="task-panel">
+    <div>
       {page && <div className="task-drive-quota">
         <label>已用 {size(page.usedBytes)} / {size(page.quotaBytes)}{pending > 0 && ` · 处理中 ${size(pending)}`}
           <progress value={Math.min(page.quotaBytes, page.usedBytes + pending)} max={page.quotaBytes} />
@@ -189,8 +189,8 @@ export function DrivePanel() {
         })}>确认删除</button>
         <button type="button" disabled={busy} onClick={() => setDeleting(null)}>取消</button>
       </div>}
-    </section>
-  </main>;
+    </div>
+  </section>;
 }
 
 export function DrivePicker({ busy, onPick }: { busy: boolean; onPick: (file: DriveFile) => void }) {

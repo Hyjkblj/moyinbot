@@ -337,7 +337,7 @@ def review(import_id, owner, version, decision, comment, expected_hash):
             """UPDATE flows SET authoring_status = ?, authoring_approved_hash = ?,
                authoring_reviewed_by = ?, authoring_reviewed_at = ?, authoring_version = authoring_version + 1,
                updated_at = ? WHERE id = ?""",
-            (status, fingerprint if decision == "approve" else None, owner, utc_now_iso(), utc_now_iso(), import_id),
+            (status, fingerprint if decision == "approve" else None, owner if isinstance(owner, int) else None, utc_now_iso(), utc_now_iso(), import_id),
         )
         event(connection, import_id, owner, status, {"comment": comment, "hash": fingerprint})
     return get_import(import_id, owner)

@@ -94,7 +94,7 @@ def _nullable_column(connection, table: str, column: str, datatype: str) -> None
         for row in connection.execute(f'PRAGMA table_info("{table}")')
     )
     sequence = None
-    if table == "flow_roster_entries":
+    if "AUTOINCREMENT" in original.upper():
         sequence = connection.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone()
     connection.execute(statement)
     connection.execute(f'INSERT INTO "{temporary}" ({columns}) SELECT {columns} FROM "{table}"')

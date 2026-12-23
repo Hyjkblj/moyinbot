@@ -66,7 +66,10 @@ def users(q: str = '', kind: Literal['all', 'student', 'teacher'] = 'all', page:
         args = (kind, kind, q.strip(), q.strip())
         total = db.execute('SELECT count(*) FROM (' + source + ')' + where, args).fetchone()[0]
         rows = db.execute('SELECT * FROM (' + source + ')' + where + ' ORDER BY created_at DESC, kind, id LIMIT 30 OFFSET ?', (*args, (page - 1) * 30)).fetchall()
-        return {'items': [dict(row) for row in rows], 'total': total}
+        return {'items': [
+            {**dict(row), 'systemRole': 'system_admin' if row['role'] == 'super_admin' else 'user'}
+            for row in rows
+        ], 'total': total}
 
 
 @router.get('/registration-allowlist')

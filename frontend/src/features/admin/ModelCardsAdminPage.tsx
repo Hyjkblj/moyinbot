@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { ModelNamePicker } from "./ModelNamePicker";
 import { ModelCardTest } from "./ModelCardTest";
 import { ModelCardBalance } from "./ModelCardBalance";
@@ -91,7 +92,7 @@ export function ModelCardsAdminPage({ identity, onBack, embedded = false }: { id
         })}
       </div>
     </div>
-    {editor ? <div className="modal-backdrop model-card-backdrop"><section ref={dialogRef} className="model-card-dialog model-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="model-editor-title"><header><div><h2 id="model-editor-title">{editor.card ? "编辑模型卡" : "新增模型卡"}</h2><p>OpenAI Chat Completions</p></div><button type="button" disabled={busy} aria-label="关闭" onClick={() => setEditor(null)}>×</button></header>
+    {editor ? <div className="modal-backdrop model-card-backdrop"><section ref={dialogRef} className="model-card-dialog model-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="model-editor-title"><header><div><h2 id="model-editor-title">{editor.card ? "编辑模型卡" : "新增模型卡"}</h2><p>OpenAI Chat Completions</p></div><DialogCloseButton type="button" disabled={busy} aria-label="关闭" onClick={() => setEditor(null)} /></header>
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="model-editor-body">
         <fieldset disabled={busy}><legend>选择厂商</legend><div className="model-vendor-options">{MODEL_VENDORS.map((vendor) => <button key={vendor.id} type="button" aria-pressed={editor.draft.vendor === vendor.id} onClick={() => { if (editor.draft.vendor !== vendor.id) setEditor({ ...editor, draft: { ...editor.draft, vendor: vendor.id, apiUrl: vendor.baseUrl, billingAccessKey: "", billingSecretKey: "", billingConsoleToken: "", billingCookie: "", billingGroupId: "", clearBilling: false, thinking: { ...emptyDraft.thinking } } }); }}><VendorLogo vendor={vendor.id} /><span>{vendor.name}</span></button>)}</div></fieldset>

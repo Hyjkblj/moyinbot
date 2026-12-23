@@ -47,7 +47,8 @@ def _context(connection, job_id):
                   n.status AS node_status, i.id AS instance_id, i.student_account_id, i.flow_version_id,
                   i.status AS instance_status, v.status AS version_status, f.owner_id, f.kind,
                   f.status AS flow_status, f.name AS flow_title,
-                  a.status AS account_status, a.account_kind
+                  a.status AS account_status, a.account_kind,
+                  a.student_no, a.name AS student_name
            FROM audit_jobs j JOIN node_submissions s ON s.id=j.submission_id
            JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
@@ -98,6 +99,9 @@ def snapshot(connection, job_id):
     if policy.get("mode") in {"observe", "enforce"}:
         policy = {**policy, "mode": "enforce"}
     node = node_by_key(version_config(connection, row["flow_version_id"]), row["node_key"])
+    if node.get("kind") == "file" and node.get("fileIdentityRule"):
+        from app.domain.file_identity import normalize_file_identity_rule
+        policy = {**policy, "documentIdentityRule": normalize_file_identity_rule(node["fileIdentityRule"])}
     try:
         subject = subject_key("student", row["student_account_id"], connection)
     except ValueError:
@@ -478,6 +482,7 @@ def _v3_audit_view(connection, submission_id, status, job, state, result):
     items = (result.get("conflicts") or []) if can_confirm else []
     return {"status": status, "reason": reason, "attemptCount": job["attempt_count"], "details": None,
             "consistencyOutcome": outcome, "protocolVersion": 3, "processingState": phase,
+            "fieldResults": result.get("fieldResults", []) if job["status"] == "succeeded" else [],
             "canRetry": job["status"] == "failed",
             "confirmation": ({"submissionId": submission_id, "targetFingerprint": result.get("scopeFingerprint"),
                               "conflictFingerprint": digest(result.get("conflicts")),
@@ -501,7 +506,26 @@ def audit_view(connection, submission_id, status):
     outcome = result.get("consistency", {}).get("outcome")
     if outcome == "needs_review":
         outcome = "inconclusive"
-    if job["status"] == "succeeded" and outcome == "step_passed":
+    field_results = []
+    if job["status"] == "succeeded":
+        files = _files(connection, submission_id)
+        fields = {}
+        priority = {"unaligned": 0, "matched": 1, "conflict": 2}
+        for item in result.get("consistency", {}).get("items", []):
+            field_id = item.get("fieldId")
+            if not field_id:
+                continue
+            sheet, separator, cell = field_id.rpartition("!")
+            if separator and len(files) == 1:
+                locator = {"fileId": files[0]["id"], "sheet": sheet, "cell": cell}
+            else:
+                locator = {"fieldId": field_id}
+            field_status = {"consistent": "matched", "conflict": "conflict", "unresolved": "unaligned"}.get(item.get("status"))
+            existing = fields.get(field_id)
+            if field_status and (existing is None or priority[field_status] > priority[existing["status"]]):
+                fields[field_id] = {"locator": locator, "label": item.get("fieldLabel", ""), "status": field_status}
+        field_results = list(fields.values())
+    if job["status"] == "succeeded" and outcome == "step_passed" and not field_results:
         return None
     reason = result.get("reason")
     if job["status"] == "failed" and not reason:
@@ -510,5 +534,5 @@ def audit_view(connection, submission_id, status):
         reason = "正在核对本次填写与本人记忆"
         outcome = "pending"
     return {"status": status, "reason": reason, "attemptCount": job["attempt_count"], "details": None,
-            "consistencyOutcome": outcome,
+            "consistencyOutcome": outcome, "fieldResults": field_results,
             "canRetry": status == "audit_error" and job["status"] == "failed"}

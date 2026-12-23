@@ -9,6 +9,7 @@ export function MarkdownBlurEditor({
   onChange,
   placeholder = "点击编辑 Markdown",
   value,
+  useHeroTextArea = false,
 }: {
   clearOnEditValues?: readonly string[];
   compact?: boolean;
@@ -17,6 +18,7 @@ export function MarkdownBlurEditor({
   onChange: (value: string) => void;
   placeholder?: string;
   value: string;
+  useHeroTextArea?: boolean;
 }) {
   const editableValue = resolveMarkdownValueOnEdit(value, clearOnEditValues);
   return (
@@ -33,6 +35,7 @@ export function MarkdownBlurEditor({
       previewClassName="answer-sheet-markdown"
       rows={compact ? 1 : 3}
       value={editableValue}
+      useHeroTextArea={useHeroTextArea}
     />
   );
 }

@@ -11,6 +11,7 @@ import { MemoryReviewSettings } from "./MemoryReviewSettings";
 type ReviewMenuKind = "ai" | "score" | "manual" | "memory";
 type MemoryReview = AcademicFlowNode["consistencyReview"];
 type FileReviewStepsEditorProps = ComponentProps<typeof AuditScriptSelector> & {
+  flowId?: string;
   consistencyReview?: MemoryReview;
   memoryOnly?: boolean;
   memoryReviewAvailable?: boolean;
@@ -75,7 +76,7 @@ export function FileReviewStepsEditor(props: FileReviewStepsEditorProps) {
 function FileReviewStepsFields(props: FileReviewStepsEditorProps) {
   const {
     node, disabled = false, onChange, consistencyReview, memoryOnly = false,
-    memoryReviewAvailable = false, memoryReviewPublished = false, onConsistencyReviewChange,
+    memoryReviewAvailable = false, memoryReviewPublished = false, onConsistencyReviewChange, flowId,
   } = props;
   const [adding, setAdding] = useState(false);
   const steps = memoryOnly ? [] : fileReviewSteps(node);
@@ -95,7 +96,7 @@ function FileReviewStepsFields(props: FileReviewStepsEditorProps) {
       ...(onConsistencyReviewChange && !showMemoryCard ? [{
         kind: "memory" as const,
         title: "记忆审核",
-        description: memoryReviewAvailable ? "对照学生本人已有记忆核对填写内容" : "仅表单和固定 XLSX 模板可用",
+        description: memoryReviewAvailable ? "对照学生本人已有记忆核对填写内容" : "请选择 Excel、DOCX、PDF、PPTX、TXT、Markdown、CSV 或 TSV",
         disabled: !memoryReviewAvailable,
       }] : []),
     ];
@@ -197,7 +198,7 @@ function FileReviewStepsFields(props: FileReviewStepsEditorProps) {
       </div> : null}
     </header>
     {showMemoryCard && onConsistencyReviewChange ? <div className="file-review-step-body" ref={memoryCardRef}>
-      <MemoryReviewSettings kind={node.kind} review={consistencyReview ?? previousMemoryReview}
+      <MemoryReviewSettings kind={node.kind} templateName={node.templateAsset?.originalName} flowId={flowId} nodeKey={node.id} review={consistencyReview ?? previousMemoryReview}
         presentation="review-card" enabled={memoryReviewActive} canEnable={memoryReviewAvailable}
         published={memoryReviewPublished} disabled={disabled || memoryReviewPublished}
         onToggle={() => {

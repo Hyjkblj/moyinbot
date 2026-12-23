@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { AuditScriptTest } from "./AuditScriptTest";
 import { useEffect, useRef, useState } from "react";
 
@@ -191,7 +192,7 @@ export function AuditScriptManagementPanel() {
       {detail ? <dialog ref={editor} className="script-config-dialog is-editor" aria-labelledby="script-config-title" onCancel={(event) => { event.preventDefault(); closeDetail(); }}>
         <header>
           <div><h2 id="script-config-title">{detail.name}</h2><span>{detail.language === "py" ? "Python" : "JavaScript"} · 更新于 {formatUpdatedAt(detail.updatedAt)}</span></div>
-          <button type="button" aria-label="关闭配置" disabled={saving} onClick={closeDetail}>×</button>
+          <DialogCloseButton type="button" aria-label="关闭配置" disabled={saving} onClick={closeDetail} />
         </header>
           <form className="audit-script-metadata-form audit-script-config-form" onSubmit={(event) => {
             event.preventDefault();

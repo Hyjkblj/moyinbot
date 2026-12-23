@@ -356,6 +356,9 @@
 .flow-roster-upload-area { margin: 0 20px 16px; }
 
 .flow-roster-upload-dialog .flow-roster-upload-target {
+  --roster-upload-accent: #217346;
+  --roster-upload-accent-fill: #e8f5ec;
+
   position: relative;
   display: grid;
   justify-items: center;
@@ -373,22 +376,22 @@
 
 .flow-roster-upload-dialog .flow-roster-upload-target:enabled:hover,
 .flow-roster-upload-area.is-dragging .flow-roster-upload-target {
-  border-color: var(--ui-accent);
-  background: var(--ui-accent-fill);
+  border-color: var(--roster-upload-accent);
+  background: var(--roster-upload-accent-fill);
 }
 
-.flow-roster-upload-target:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.flow-roster-upload-target:focus-visible { outline: 2px solid var(--roster-upload-accent); outline-offset: 2px; }
 .flow-roster-upload-target:disabled { cursor: wait; }
 .flow-roster-upload-target small { color: var(--ui-secondary); }
-.flow-roster-upload-action { color: var(--ui-accent); font-weight: 600; }
+.flow-roster-upload-action { color: var(--roster-upload-accent); font-weight: 600; }
 .flow-roster-upload-icon {
   display: grid;
   place-items: center;
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--ui-accent-fill);
-  color: var(--ui-accent);
+  background: var(--roster-upload-accent-fill);
+  color: var(--roster-upload-accent);
 }
 
 .flow-roster-upload-progress {
@@ -406,7 +409,7 @@
   height: calc(100% - 2px);
   rx: var(--ui-radius-panel);
   fill: none;
-  stroke: var(--ui-accent);
+  stroke: var(--roster-upload-accent);
   stroke-width: 2px;
   stroke-linecap: round;
   stroke-dasharray: 24 76;

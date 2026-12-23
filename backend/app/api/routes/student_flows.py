@@ -20,11 +20,15 @@ from app.domain.workflow_runtime import (
     validate_file_metadata,
     validate_template_filename,
 )
+from app.domain.file_identity import normalize_file_identity_rule, validate_student_filename
 from app.repositories.flow_files import (
     FileContextError,
     add_pending_scan,
     delete_pending_scan,
     get_upload_context,
+    get_upload_context_for_user,
+    get_uploaded_file_for_user,
+    resolve_student_account_for_user,
     get_uploaded_file_for_download,
     list_pending_scans,
     reorder_pending_scans,
@@ -60,7 +64,7 @@ from app.services.object_storage import (
     timestamped_object_name,
 )
 from app.services.security import get_authenticated_student, get_current_runtime_student, get_current_student
-from app.services.user_identity import get_current_user_session
+from app.services.user_identity import get_current_user_session, legacy_mapping_state
 from app.services.scan_materials import inspect_scan_material
 
 from app.services.student_presence import record_heartbeat
@@ -86,8 +90,6 @@ def get_workflow_receiver(
         user = get_current_user_session(moyin_user_session)
         if oa_session and hashlib.sha256(oa_session.encode()).hexdigest() != user["credentialSessionRef"]:
             raise HTTPException(401, "请重新登录")
-        if user.get("accountType") == "student":
-            user = {**user, "legacyRuntime": True}
         return user
     return get_current_runtime_student(preview_token, oa_session, teacher_session)
 
@@ -96,9 +98,84 @@ def legacy_student_account_id(actor: dict[str, object]) -> int:
     """Resolve the historical student FK for unified student sessions."""
     if actor.get("accountType") == "student" and actor.get("accountId") is not None:
         return int(actor["accountId"])
+    # A unified teacher or another identity can also carry an ``accountId``.
+    # That ID belongs to a different legacy table and must never be passed to
+    # student file or memory repositories as a guessed foreign key.
+    if actor.get("userId"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "UNSUPPORTED_CAPABILITY",
+                "message": "当前统一会话尚未接入依赖历史学生账号的流程处理器",
+                "diagnostics": [{
+                    "nodeType": "legacy_student_account_route",
+                    "processor": "unified_legacy_account_adapter",
+                    "reason": "missing_processor",
+                    "mappingState": legacy_mapping_state(actor),
+                }],
+            },
+        )
     if actor.get("id") is not None:
         return int(actor["id"])
+    # These compatibility handlers still require the historical student FK.
+    # Surface that boundary as an actionable capability gap for a unified
+    # teacher or another identity without silently selecting an account.
     raise HTTPException(status_code=403, detail="当前接收账号不支持该附件操作")
+
+
+def is_unified_receiver(actor: dict[str, object]) -> bool:
+    """Use the same runtime for every server-issued unified identity."""
+    return bool(actor.get("userId") and actor.get("userGeneration"))
+
+
+def upload_context_for_actor(node_instance_id: str, actor: dict[str, object]):
+    if is_unified_receiver(actor):
+        return get_upload_context_for_user(
+            node_instance_id, str(actor["userId"]), str(actor["userGeneration"]),
+        )
+    return get_upload_context(node_instance_id, legacy_student_account_id(actor))
+
+
+def student_account_for_actor(node_instance_id: str, actor: dict[str, object]) -> int:
+    if is_unified_receiver(actor):
+        try:
+            return resolve_student_account_for_user(
+                node_instance_id, str(actor["userId"]), str(actor["userGeneration"]),
+            )
+        except FileContextError:
+            raise_legacy_capability_gap(
+                actor, "legacy_flow_assignment", "file_reference", mapping_state="unmapped",
+            )
+    return legacy_student_account_id(actor)
+
+
+def file_user_scope(actor: dict[str, object]) -> dict[str, str]:
+    """Pass unified identity facts to file mutations for an in-transaction recheck."""
+    if is_unified_receiver(actor):
+        return {
+            "user_id": str(actor["userId"]),
+            "user_generation": str(actor["userGeneration"]),
+        }
+    return {}
+
+
+def raise_legacy_capability_gap(
+    actor: dict[str, object], node_type: str, capability: str,
+    mapping_state: str | None = None,
+) -> None:
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "UNSUPPORTED_CAPABILITY",
+            "message": "该统一入口尚未接入历史账号处理器",
+            "diagnostics": [{
+                "nodeType": node_type,
+                "capability": capability,
+                "mappingState": mapping_state or legacy_mapping_state(actor),
+                "reason": "missing_processor",
+            }],
+        },
+    )
 
 
 def workspace_flows(
@@ -111,8 +188,6 @@ def workspace_flows(
         user = get_current_user_session(moyin_user_session)
         if oa_session and hashlib.sha256(oa_session.encode()).hexdigest() != user["credentialSessionRef"]:
             raise HTTPException(401, "请重新登录")
-        if False:
-            return list_student_flows(user["accountId"])
         return bound_flow_runtime.assignments(user)
     student = get_current_student(oa_session)
     return list_student_flows(legacy_student_account_id(student))
@@ -142,6 +217,8 @@ def download_memory_audit_workbook(node_id: str, file_id: str, student=Depends(g
     from app.services.memory_fill_artifacts import _verified_template
     from app.services.memory_workbook_labels import annotate_workbook, audit_annotations
 
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "memory_audit", "memory_audit_workbook")
     account_id = legacy_student_account_id(student)
     with closing(get_connection()) as connection:
         connection.execute("BEGIN")
@@ -198,9 +275,11 @@ def get_student_filling_preview(
     request: Request,
     response: Response,
     field_ids: Annotated[list[str] | None, Query(alias="fieldIds", max_length=20)] = None,
-    student: dict[str, object] = Depends(get_current_student),
+    student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "memory_fill", "filling_preview")
     if "x-flow-preview-token" in request.headers:
         raise HTTPException(403, "教师预览不提供个人历史参考", headers={"Cache-Control": "no-store"})
     try:
@@ -220,7 +299,9 @@ def get_student_filling_preview(
 
 
 @router.post("/presence/heartbeat")
-def presence_heartbeat(student: dict = Depends(get_authenticated_student)) -> dict[str, str]:
+def presence_heartbeat(student: dict = Depends(get_workflow_receiver)) -> dict[str, str]:
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "presence", "heartbeat")
     record_heartbeat(legacy_student_account_id(student))
     return {"status": "ok"}
 
@@ -275,10 +356,17 @@ def runtime_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=409, detail=str(exc))
 
 
+def workflow_task_error(exc: TaskError) -> HTTPException:
+    detail: dict[str, object] = {"code": exc.code, "message": str(exc)}
+    if exc.diagnostics:
+        detail["diagnostics"] = exc.diagnostics
+    return HTTPException(status_code=exc.status, detail=detail)
+
+
 @router.get("/node-instances/{node_instance_id}/reference/download")
 def download_node_reference(node_instance_id: str, asset_id: str | None = None, student=Depends(get_workflow_receiver)):
     try:
-        record = get_student_reference(node_instance_id, legacy_student_account_id(student), asset_id)
+        record = get_student_reference(node_instance_id, student_account_for_actor(node_instance_id, student), asset_id)
         url = get_object_storage().signed_download_url(str(record['storage_key']), str(record['original_name']))
         return {'url': url, 'originalName': record['original_name']}
     except KeyError as exc:
@@ -295,13 +383,14 @@ def download_node_template(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        record = get_student_template(node_instance_id, legacy_student_account_id(student))
+        student_id = student_account_for_actor(node_instance_id, student)
+        record = get_student_template(node_instance_id, student_id)
         if record["automatic_excel"]:
             raise HTTPException(409, "请从当前节点下载模板并完成下载回执")
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
         )
-        record_template_download(node_instance_id, str(record["asset_id"]), legacy_student_account_id(student))
+        record_template_download(node_instance_id, str(record["asset_id"]), student_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="当前节点未配置模板") from exc
     except (RosterAccessError, TemplateDownloadError) as exc:
@@ -326,7 +415,7 @@ def get_answer_sheet_asset(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = get_student_content_asset(instance_id, asset_id, legacy_student_account_id(student))
+        asset = get_student_content_asset(instance_id, asset_id, student_account_for_actor(instance_id, student))
         url = get_object_storage().signed_inline_url(str(asset["storage_key"]))
     except (KeyError, RosterAccessError) as exc:
         raise HTTPException(status_code=404, detail="图片不存在") from exc
@@ -351,7 +440,7 @@ def get_announcement_file_metadata(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = get_student_announcement_file(instance_id, node_key, asset_id, legacy_student_account_id(student))
+        asset = get_student_announcement_file(instance_id, node_key, asset_id, student_account_for_actor(instance_id, student))
     except (KeyError, RosterAccessError) as exc:
         raise HTTPException(status_code=404, detail="附件不存在") from exc
     return {
@@ -368,7 +457,7 @@ def download_announcement_file(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = get_student_announcement_file(instance_id, node_key, asset_id, legacy_student_account_id(student))
+        asset = get_student_announcement_file(instance_id, node_key, asset_id, student_account_for_actor(instance_id, student))
         url = get_object_storage().signed_download_url(
             str(asset["storage_key"]), str(asset["original_name"])
         )
@@ -387,9 +476,9 @@ def upload_node_file(
     file: UploadFile = File(...),
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
-    student_id = legacy_student_account_id(student)
     try:
-        context = get_upload_context(node_instance_id, student_id)
+        student_id = student_account_for_actor(node_instance_id, student)
+        context = upload_context_for_actor(node_instance_id, student)
     except (KeyError, RosterAccessError, FileContextError) as exc:
         raise runtime_error(exc) from exc
 
@@ -397,7 +486,21 @@ def upload_node_file(
     if not filename:
         raise HTTPException(status_code=422, detail="请选择文件后再上传")
     authoritative_filename = filename
-    if context.template_original_name:
+    filename_warnings: list[str] = []
+    identity_rule = context.config_node.get("fileIdentityRule")
+    if identity_rule is not None:
+        try:
+            rule = normalize_file_identity_rule(identity_rule)
+            required_suffix = (
+                PurePosixPath(context.template_original_name).suffix
+                if context.template_original_name else PurePosixPath(filename).suffix
+            )
+            filename_warnings = validate_student_filename(
+                filename, rule, context.student_no, context.student_name, required_suffix,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    elif context.template_original_name:
         try:
             authoritative_filename = validate_template_filename(
                 filename, context.template_original_name
@@ -442,13 +545,23 @@ def upload_node_file(
             size_bytes=size_bytes,
             sha256=sha256,
             etag=uploaded.etag,
+            **file_user_scope(student),
         )
+    except FileContextError as exc:
+        try:
+            get_object_storage().delete_object(storage_key)
+        except Exception:
+            pass
+        raise runtime_error(exc) from exc
     except Exception as exc:
         try:
             get_object_storage().delete_object(storage_key)
         except Exception:
             pass
         raise HTTPException(status_code=500, detail="文件元数据保存失败") from exc
+
+    if filename_warnings:
+        record["filenameWarnings"] = filename_warnings
 
     for old_key in old_keys:
         try:
@@ -464,9 +577,9 @@ def upload_node_scan(
     file: UploadFile = File(...),
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
-    student_id = legacy_student_account_id(student)
     try:
-        context = get_upload_context(node_instance_id, student_id)
+        student_id = student_account_for_actor(node_instance_id, student)
+        context = upload_context_for_actor(node_instance_id, student)
         if context.upload_mode != "scan_set":
             raise FileContextError("当前节点不支持扫描件")
     except (KeyError, RosterAccessError, FileContextError) as exc:
@@ -511,6 +624,7 @@ def upload_node_scan(
         return add_pending_scan(
             node_instance_id, student_id, storage_key, filename, content_type,
             size_bytes, sha256, uploaded.etag, inspection.page_count,
+            **file_user_scope(student),
         )
     except FileContextError as exc:
         try:
@@ -534,8 +648,9 @@ def get_node_scans(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
     try:
-        get_upload_context(node_instance_id, legacy_student_account_id(student))
-        return list_pending_scans(node_instance_id, legacy_student_account_id(student))
+        student_id = student_account_for_actor(node_instance_id, student)
+        upload_context_for_actor(node_instance_id, student)
+        return list_pending_scans(node_instance_id, student_id, **file_user_scope(student))
     except (KeyError, RosterAccessError, FileContextError) as exc:
         raise runtime_error(exc) from exc
 
@@ -547,8 +662,11 @@ def remove_node_scan(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, bool]:
     try:
-        get_upload_context(node_instance_id, legacy_student_account_id(student))
-        storage_key = delete_pending_scan(node_instance_id, legacy_student_account_id(student), file_id)
+        student_id = student_account_for_actor(node_instance_id, student)
+        upload_context_for_actor(node_instance_id, student)
+        storage_key = delete_pending_scan(
+            node_instance_id, student_id, file_id, **file_user_scope(student),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="扫描件不存在") from exc
     except (RosterAccessError, FileContextError) as exc:
@@ -567,8 +685,11 @@ def put_node_scan_order(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
     try:
-        get_upload_context(node_instance_id, legacy_student_account_id(student))
-        return reorder_pending_scans(node_instance_id, legacy_student_account_id(student), payload.fileIds)
+        student_id = student_account_for_actor(node_instance_id, student)
+        upload_context_for_actor(node_instance_id, student)
+        return reorder_pending_scans(
+            node_instance_id, student_id, payload.fileIds, **file_user_scope(student),
+        )
     except (KeyError, RosterAccessError, FileContextError) as exc:
         raise runtime_error(exc) from exc
 
@@ -579,7 +700,12 @@ def download_node_file(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        record = get_uploaded_file_for_download(file_id, legacy_student_account_id(student))
+        if is_unified_receiver(student):
+            record = get_uploaded_file_for_user(
+                file_id, str(student["userId"]), str(student["userGeneration"]),
+            )
+        else:
+            record = get_uploaded_file_for_download(file_id, legacy_student_account_id(student))
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
         )
@@ -600,15 +726,29 @@ def download_node_file(
 
 @router.get("/flows")
 def student_flows(
-    student: dict[str, object] = Depends(get_current_student),
+    student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
+    if is_unified_receiver(student):
+        return [
+            {
+                "flowId": item["flowId"],
+                "instanceId": item["instanceId"],
+                "publishedAt": item["publishedAt"],
+                "name": item["name"],
+                "status": item["status"],
+                "lastActiveAt": item["lastActiveAt"],
+            }
+            for item in bound_flow_runtime.assignments(student)
+        ]
     return list_student_flows(legacy_student_account_id(student))
 
 
 @router.get("/progress-summary")
 def student_progress_summary(
-    student: Annotated[dict[str, object], Depends(get_current_student)],
+    student: Annotated[dict[str, object], Depends(get_workflow_receiver)],
 ) -> dict[str, object]:
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "progress", "student_progress")
     return list_student_progress(legacy_student_account_id(student))
 
 
@@ -621,7 +761,7 @@ async def enter_student_flow(
     try:
         if "x-flow-preview-token" in request.headers:
             student = get_current_student(request.cookies.get("oa_session"))
-        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
+        if is_unified_receiver(student):
             return get_instance(bound_flow_runtime.enter(student, flow_id), receiver=student)
         account_id = legacy_student_account_id(student)
         instance = await asyncio.to_thread(enter_flow, flow_id, account_id)
@@ -629,7 +769,7 @@ async def enter_student_flow(
             return instance
         return await memory_consistency_runner.prefill_available_forms(instance["id"], account_id, instance)
     except TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
+        raise workflow_task_error(exc) from exc
     except RosterAccessError as exc:
         raise runtime_error(exc) from exc
     except KeyError as exc:
@@ -638,8 +778,20 @@ async def enter_student_flow(
 
 @router.get("/flow-instances")
 def flow_instances(
-    student: dict[str, object] = Depends(get_current_student),
+    student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
+    if is_unified_receiver(student):
+        return [
+            {
+                "id": item["instanceId"],
+                "flowId": item["flowId"],
+                "name": item["name"],
+                "status": item["status"],
+                "lastActiveAt": item["lastActiveAt"],
+            }
+            for item in bound_flow_runtime.assignments(student)
+            if item.get("instanceId")
+        ]
     return list_student_instances(legacy_student_account_id(student))
 
 
@@ -648,11 +800,11 @@ def flow_instance(
     instance_id: str, student: dict[str, object] = Depends(get_workflow_receiver)
 ) -> dict[str, object]:
     try:
-        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
+        if is_unified_receiver(student):
             return get_instance(instance_id, receiver=student)
         return get_instance(instance_id, legacy_student_account_id(student))
     except TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
+        raise workflow_task_error(exc) from exc
     except (KeyError, RosterAccessError) as exc:
         raise runtime_error(exc) from exc
 
@@ -663,11 +815,11 @@ async def prepare_flow_memory(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
+        if is_unified_receiver(student):
             return get_instance(instance_id, receiver=student)
         return await memory_consistency_runner.prefill_available_forms(instance_id, legacy_student_account_id(student))
     except TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
+        raise workflow_task_error(exc) from exc
     except (KeyError, RosterAccessError) as exc:
         raise runtime_error(exc) from exc
 
@@ -679,7 +831,7 @@ def put_draft(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
+        if is_unified_receiver(student):
             instance_id = bound_flow_runtime.write_node(student, node_instance_id, payload.payload, payload.expectedDraftRevision)
             return get_instance(instance_id, receiver=student)
         return save_node_draft(
@@ -687,7 +839,7 @@ def put_draft(
             expected_draft_revision=payload.expectedDraftRevision,
         )
     except TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
+        raise workflow_task_error(exc) from exc
     except (
         AnswerSheetSubmissionError,
         FormAnswerValidationError,
@@ -706,7 +858,7 @@ async def post_submit(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
+        if is_unified_receiver(student):
             instance_id = bound_flow_runtime.write_node(
                 student, node_instance_id, payload.payload, payload.expectedDraftRevision, operation=payload.idempotencyKey,
             )
@@ -720,7 +872,7 @@ async def post_submit(
             return instance
         return await memory_consistency_runner.prefill_available_forms(instance["id"], account_id, instance)
     except TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
+        raise workflow_task_error(exc) from exc
     except (
         AnswerSheetSubmissionError,
         KeyError,
@@ -737,6 +889,8 @@ def post_audit_retry(
     node_instance_id: str,
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "audit", "audit_retry")
     student_id = legacy_student_account_id(student)
     try:
         instance_id = retry_audit_job(node_instance_id, student_id)
@@ -752,8 +906,10 @@ def _excel_error(exc):
 
 
 @router.get("/node-instances/{node_id}/excel-memory")
-def excel_memory_state(node_id: str, response: Response, student=Depends(get_current_student)):
+def excel_memory_state(node_id: str, response: Response, student=Depends(get_workflow_receiver)):
     response.headers["Cache-Control"] = "no-store"
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "answer_sheet", "excel_memory")
     try:
         return excel_memory_jobs.read_state(node_id, legacy_student_account_id(student))
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
@@ -762,9 +918,11 @@ def excel_memory_state(node_id: str, response: Response, student=Depends(get_cur
 
 @router.post("/node-instances/{node_id}/excel-memory/retry")
 def retry_excel_memory(
-    node_id: str, response: Response, student: Annotated[dict, Depends(get_current_student)]
+    node_id: str, response: Response, student: Annotated[dict, Depends(get_workflow_receiver)]
 ):
     response.headers["Cache-Control"] = "no-store"
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "answer_sheet", "excel_memory_retry")
     try:
         return excel_memory_jobs.retry_failed(node_id, legacy_student_account_id(student))
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
@@ -772,10 +930,12 @@ def retry_excel_memory(
 
 
 @router.get("/node-instances/{node_id}/excel-memory/{kind}/file")
-def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_current_student)):
+def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_workflow_receiver)):
     from urllib.parse import quote
     from app.services.memory_fill_artifacts import _verified_template
 
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "answer_sheet", "excel_memory_download")
     try:
         file = excel_memory_jobs.prepare_download(node_id, legacy_student_account_id(student), kind)
         data = _verified_template(get_object_storage(), file["storageKey"], file)
@@ -788,7 +948,9 @@ def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_curr
 
 @router.post("/node-instances/{node_id}/excel-memory/{kind}/receipt")
 def acknowledge_excel_download(node_id: str, kind: str, payload: ExcelDownloadReceipt,
-                               student=Depends(get_current_student)):
+                               student=Depends(get_workflow_receiver)):
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "answer_sheet", "excel_memory_receipt")
     try:
         return excel_memory_jobs.acknowledge(node_id, legacy_student_account_id(student), kind, token=payload.token)
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
@@ -796,7 +958,9 @@ def acknowledge_excel_download(node_id: str, kind: str, payload: ExcelDownloadRe
 
 
 @router.post("/node-instances/{node_id}/excel-memory/confirm")
-def confirm_excel_memory_copy(node_id: str, payload: ExcelCopyConfirmation, student=Depends(get_current_student)):
+def confirm_excel_memory_copy(node_id: str, payload: ExcelCopyConfirmation, student=Depends(get_workflow_receiver)):
+    if is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "answer_sheet", "excel_memory_confirm")
     try:
         return excel_memory_jobs.acknowledge(node_id, legacy_student_account_id(student), "copy", file_id=payload.fileId)
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
@@ -812,10 +976,17 @@ def save_student_file(kind: str, resource_id: str, asset_id: str | None = None, 
     from starlette.background import BackgroundTask
     from app.repositories.manual_feedback import feedback_download
 
-    student_id = legacy_student_account_id(student)
+    if is_unified_receiver(student) and kind != "file":
+        raise_legacy_capability_gap(student, kind, "browser_download")
+    student_id = None if is_unified_receiver(student) else legacy_student_account_id(student)
     try:
         if kind == 'file':
-            record = get_uploaded_file_for_download(resource_id, student_id)
+            if is_unified_receiver(student):
+                record = get_uploaded_file_for_user(
+                    resource_id, str(student["userId"]), str(student["userGeneration"]),
+                )
+            else:
+                record = get_uploaded_file_for_download(resource_id, student_id)
         elif kind == 'template':
             record = get_student_template(resource_id, student_id)
         elif kind == 'reference':

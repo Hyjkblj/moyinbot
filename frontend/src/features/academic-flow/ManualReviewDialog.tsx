@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FeedbackDownload, ManualFeedbackList } from "./ManualFeedbackList";
 import type { AcademicFlowNode } from "../../types";
@@ -130,7 +131,7 @@ export function ManualReviewDialog({ versionId, nodeKey, onClose }: {
       if (!saving) onClose();
     }}>
     <header><div><h2 id="manual-review-title">{queue?.title ?? "正在读取审核列表"}</h2></div>
-      <button aria-label="关闭审核" disabled={saving} onClick={onClose} type="button">×</button></header>
+      <DialogCloseButton aria-label="关闭审核" disabled={saving} onClick={onClose} type="button" /></header>
     <div className="manual-review-filters">
       {(Object.keys(labels) as Array<keyof typeof labels>).map((key) => <button key={key} disabled={saving} aria-pressed={filter === key}
         onClick={() => { setFilter(key); setSelected(null); }} type="button">

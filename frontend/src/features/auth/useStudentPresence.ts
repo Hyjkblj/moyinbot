@@ -9,7 +9,7 @@ export function useStudentPresence(studentId: number | null) {
       if (pending || controller.signal.aborted) return;
       pending = true;
       try {
-        await fetch("/api/student/presence/heartbeat", {
+        await fetch("/api/workflow-runtime/presence/heartbeat", {
           method: "POST", credentials: "include",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
         });

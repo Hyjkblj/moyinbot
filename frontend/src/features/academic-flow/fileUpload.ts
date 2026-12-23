@@ -5,6 +5,7 @@ export type UploadedFile = {
   sha256?: string;
   sizeBytes: number;
   storageKey: string;
+  filenameWarnings?: string[];
 };
 
 export function createFileUploadBody(file: File): FormData {

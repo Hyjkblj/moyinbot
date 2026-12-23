@@ -343,14 +343,17 @@ def _build_migration_plan(
             version_ids,
         ).fetchall()
 
-    canonical_by_student: dict[int, Any] = {}
+    canonical_by_student: dict[tuple[str, int], Any] = {}
     duplicates: list[tuple[Any, Any]] = []
     for instance in instances:
-        canonical = canonical_by_student.setdefault(instance["student_account_id"], instance)
+        key = ("assignment", instance["assignment_id"]) if instance["assignment_id"] is not None else (
+            "student", instance["student_account_id"]
+        )
+        canonical = canonical_by_student.setdefault(key, instance)
         if canonical["id"] != instance["id"]:
             duplicates.append((instance, canonical))
 
-    canonical_students_by_version: dict[str, set[int]] = {
+    canonical_students_by_version: dict[str, set[tuple[str, int]]] = {
         version_id: set() for version_id in version_ids
     }
     for student_id, instance in canonical_by_student.items():
@@ -365,7 +368,7 @@ def _build_migration_plan(
         for version in versions
     }
     aggregate = {key: set() for key in impact_keys}
-    affected_student_ids: set[int] = set()
+    affected_student_ids: set[tuple[str, int]] = set()
     source_impacts = []
     for version in versions:
         impact = impacts_by_version[version["id"]]
@@ -1489,7 +1492,7 @@ def publish_flow(
             """,
             (flow_id,),
         ).fetchone()["count"]
-        if active_roster_count == 0:
+        if active_roster_count == 0 and flow["visibility"] != "authenticated":
             raise FlowValidationError("请先导入学生名单")
         row = connection.execute(
             """

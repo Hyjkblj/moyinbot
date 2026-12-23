@@ -40,6 +40,10 @@ class BotSsoError(BotIntegrationError):
     """Raised when an SSO token cannot be consumed."""
 
 
+class BotSsoPasswordRequired(BotSsoError):
+    """System administrators authenticate directly on the website."""
+
+
 class IssuedBindCode(TypedDict):
     codeId: str
     code: str
@@ -81,12 +85,6 @@ def _safe_redirect_path(path: str, account_role: str, *, super_admin: bool = Fal
             path in {"/academic-flow", "/profile", "/workflow-templates"}
             or re.fullmatch(r"/academic-flow/[A-Za-z0-9_-]+", path) is not None
         )
-        if super_admin and path in {
-            "/admin/models",
-            "/admin/database",
-            "/admin/teacher-invitations",
-        }:
-            valid = True
     if not valid:
         raise BotSsoError("SSO 跳转路径无效")
     return path
@@ -128,20 +126,7 @@ def write_bot_audit(
     sql = """INSERT INTO audit_logs
              (actor_id, action, entity_type, entity_id, after_data, reason, created_at)
              VALUES (?, ?, 'bot_integration', ?, ?, '企业微信集成', ?)"""
-    try:
-        tx = current_state()
-    except RuntimeError:
-        tx = None
-    if tx is not None:
-        audit = {"actorId": actor_id, "action": action, "entityId": entity_id,
-                 "details": details or {}, "at": _iso(_now())}
-        if re.fullmatch(r"(?:student|teacher):[0-9]+:[a-f0-9]{24}", entity_id):
-            audit["subjectKey"] = entity_id
-        elif re.fullmatch(r"(?:student|teacher):[0-9]+", entity_id):
-            role, number = entity_id.split(":")
-            audit["subjectKey"] = subject_key(role, int(number), allow_frozen=True, allow_inactive=True)
-        tx.put("pendingAudits/" + uuid.uuid4().hex, audit)
-    elif connection is not None:
+    if connection is not None:
         connection.execute(sql, values)
     else:
         with get_connection() as audit_connection:
@@ -365,15 +350,20 @@ def issue_sso_hash(*, token_hash, account_role, account_id, binding_id, redirect
     check_binding(binding_id, account_role, account_id)
     binding = tx.get("bindings/" + binding_id)
     with get_connection() as conn:
-        account = _account(conn, account_role, account_id)
-    redirect_path = _safe_redirect_path(redirect_path, account_role,
-        super_admin=account_role == "teacher" and account["role"] == "super_admin")
+        _require_bot_sso_account(conn, account_role, account_id)
+    redirect_path = _safe_redirect_path(redirect_path, account_role)
     ttl = settings.bot_sso_ttl_seconds if ttl_seconds is None else int(ttl_seconds)
     if ttl <= 0 or ttl > 3600:
         raise BotSsoError("SSO 有效期无效")
     expires = _iso(_now() + timedelta(seconds=ttl))
     tx.put("sso/" + token_hash, {"bindingId": binding_id, "bindingGeneration": binding["generation"],
         "redirectPath": redirect_path, "expiresAt": expires})
+    write_bot_audit(
+        "bot.sso.issued",
+        actor_id=f"binding:{binding_id}",
+        entity_id=f"{account_role}:{account_id}",
+        details={"redirectPath": redirect_path, "expiresAt": expires},
+    )
     return expires
 
 
@@ -387,11 +377,21 @@ def consume_sso_hash(token_hash, session_hash=None):
     binding = tx.get("bindings/" + value["bindingId"])
     if not binding or binding["status"] != "active" or binding["generation"] != value["bindingGeneration"]:
         raise BotSsoError("机器人账号绑定已失效")
-    response = _binding_response(value["bindingId"], binding)
-    redirect = _safe_redirect_path(value["redirectPath"], response["role"],
-        super_admin=response["role"] == "teacher" and _teacher_is_admin(response["accountId"]))
+    try:
+        response = _binding_response(value["bindingId"], binding)
+    except BotBindingError as exc:
+        raise BotSsoError("机器人账号绑定已失效") from exc
+    with get_connection() as conn:
+        _require_bot_sso_account(conn, response["role"], response["accountId"])
+    redirect = _safe_redirect_path(value["redirectPath"], response["role"])
     value["usedAt"] = _iso(_now())
     tx.put(key, value)
+    write_bot_audit(
+        "bot.sso.consumed",
+        actor_id=f"binding:{value['bindingId']}",
+        entity_id=f"{response['role']}:{response['accountId']}",
+        details={"redirectPath": redirect},
+    )
     if session_hash:
         tx.put("sessionIntents/" + session_hash, {"subjectKey": binding["subjectKey"],
             "bindingId": value["bindingId"], "bindingGeneration": binding["generation"],
@@ -402,9 +402,13 @@ def consume_sso_hash(token_hash, session_hash=None):
         if response["role"] == "student" and response["mustChangePassword"] else redirect}
 
 
-def _teacher_is_admin(account_id):
-    with get_connection() as conn:
-        return _account(conn, "teacher", account_id)["role"] == "super_admin"
+def _require_bot_sso_account(connection, role, account_id):
+    try:
+        account = _account(connection, role, account_id)
+    except BotBindingError as exc:
+        raise BotSsoError("机器人账号绑定已失效") from exc
+    if role == "teacher" and account["role"] == "super_admin":
+        raise BotSsoPasswordRequired("请在墨印网页使用账号和密码登录")
 
 
 @command
@@ -414,7 +418,12 @@ def confirm_session_intent(session_hash):
     value = tx.get(key)
     if not value or value["status"] != "pending" or value["leaseUntil"] <= _iso(_now()):
         raise BotSsoError("登录签发已中止，请重新获取链接")
-    validate_subject(value["subjectKey"])
+    try:
+        role, account_id = validate_subject(value["subjectKey"])
+    except ValueError as exc:
+        raise BotSsoError("登录期间账号代次已变更") from exc
+    with get_connection() as conn:
+        _require_bot_sso_account(conn, role, account_id)
     binding = tx.get("bindings/" + value["bindingId"])
     if not binding or binding["status"] != "active" or binding["generation"] != value["bindingGeneration"]:
         raise BotSsoError("登录期间绑定已变更，请重新获取链接")
@@ -433,11 +442,25 @@ def consume_sso_token(token):
     try:
         with get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if subject_key(role, account_id, conn) != identity["subjectKey"]:
-                raise BotSsoError("账号代次已变更")
+            _require_bot_sso_account(conn, role, account_id)
+            try:
+                if subject_key(role, account_id, conn) != identity["subjectKey"]:
+                    raise BotSsoError("账号代次已变更")
+            except ValueError as exc:
+                raise BotSsoError("账号代次已变更") from exc
             now = _now()
-            conn.execute(f"INSERT INTO {role}_sessions ({role}_account_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
-                (account_id, session_hash, _iso(now + timedelta(days=SESSION_DAYS)), _iso(now)))
+            values = (account_id, session_hash, _iso(now + timedelta(days=SESSION_DAYS)), _iso(now))
+            if role == "teacher":
+                conn.execute("""
+                    INSERT INTO teacher_sessions
+                        (teacher_account_id, token_hash, expires_at, created_at, auth_method)
+                    VALUES (?, ?, ?, ?, 'bot_sso')
+                """, values)
+            else:
+                conn.execute("""
+                    INSERT INTO student_sessions (student_account_id, token_hash, expires_at, created_at)
+                    VALUES (?, ?, ?, ?)
+                """, values)
         confirm_session_intent(session_hash)
     except Exception:
         with get_connection() as conn:

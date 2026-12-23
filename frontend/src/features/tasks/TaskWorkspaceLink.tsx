@@ -22,10 +22,6 @@ export function TaskWorkspaceLink({ account }: { account: AuthRole }) {
       <button type="button" onClick={() => window.location.assign("/drive?from=" + account)} title="个人云盘">
         <DriveNavIcon kind="cloud" /><span className="workspace-sidebar-label">个人云盘</span>
       </button>}
-    {availability.memoryEnabled &&
-      <button type="button" onClick={() => window.location.assign("/memory?from=" + account)} title="我的记忆">
-        <DriveNavIcon kind="memory" /><span className="workspace-sidebar-label">我的记忆</span>
-      </button>}
   </>;
   return account === "student" ? <nav className="drive-nav" aria-label="统一工作台入口">{links}</nav> : links;
 }

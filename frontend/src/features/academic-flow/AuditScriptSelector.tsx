@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from "react";
 
 import { AuditRuleSelect } from "./AuditRuleSelect";
@@ -90,7 +91,7 @@ export function AuditScriptSelector({
         ) : null}
       </div>
       <dialog ref={dialogRef} className="node-script-config-dialog" aria-labelledby={`node-script-config-title-${node.id}`} onKeyDown={(event) => event.stopPropagation()} onCancel={(event) => { event.preventDefault(); dialogRef.current?.close(); }}>
-        <header><div><h2 id={`node-script-config-title-${node.id}`}>审核脚本配置</h2><p>{selectedScript?.name ?? node.auditScriptName}</p></div><button type="button" aria-label="关闭脚本配置" onClick={() => dialogRef.current?.close()}>×</button></header>
+        <header><div><h2 id={`node-script-config-title-${node.id}`}>审核脚本配置</h2><p>{selectedScript?.name ?? node.auditScriptName}</p></div><DialogCloseButton type="button" aria-label="关闭脚本配置" onClick={() => dialogRef.current?.close()} /></header>
         <div className="node-script-config-body">
         <AuditScriptParameterFields key={configSession} parameters={parameterDefinitions} value={draft}
           disabled={parameterDisabled} onChange={updateParameter} />

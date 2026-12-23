@@ -3,7 +3,7 @@
  *
  * 这是唯一一处知道状态存在的地方。渲染层、布局层、连接层都不依赖 React。
  */
-import { useRef, useEffect, useCallback, useState } from 'react'
+import { useRef, useEffect, useLayoutEffect, useCallback, useState } from 'react'
 import type { NodeSpec, LinkSpec, Category, Camera, Interaction, ScreenNode, Vec3 } from '../core/types'
 import { project } from '../render/projection'
 import { drawFrame } from '../render/draw'
@@ -37,6 +37,13 @@ export interface UseGraphOptions {
     intra: (nodes: NodeSpec[]) => LinkSpec[]
     bridges: (left: NodeSpec[], right: NodeSpec[], t: number) => LinkSpec[]
   }
+  /** Restrict visible edges when a screen intentionally uses focused graph browsing. */
+  linkMode?: 'all' | 'selected'
+  /** Disable the decorative canvas halo on data-focused surfaces. */
+  showBackdrop?: boolean
+  /** Keep real entities in place across snapshot updates. */
+  preserveNodeState?: boolean
+  selectionScope?: string | null
   counts: { base: number; left: number; right: number }
   mergeSep: number
   formScale: number
@@ -68,6 +75,8 @@ export interface GraphApi {
   grow: (make: (existing: NodeSpec[]) => { nodes: NodeSpec[]; links: LinkSpec[] }) => void
   // 发射一束飞向该类别质心的粒子；第一颗落地时插入节点
   emit: (catKey: string, count?: number) => void
+  setArriving: (ids: readonly string[], arriving: boolean) => void
+  land: (id: string) => void
 }
 
 export function useGraph(
@@ -116,6 +125,9 @@ export function useGraph(
   const flashesRef = useRef<Flash[]>([])
   /** 每束粒子对应一个待插入的节点：发射时定好位置，落地时按它插入 */
   const pendingRef = useRef<Record<string, NodeSpec>>({})
+  const onSelectRef = useRef(onSelect)
+  onSelectRef.current = onSelect
+  const selectionScopeRef = useRef(opts.selectionScope)
   const [uiState, setUiState] = useState({ selected: -1, mergeOn: false, mergeT: 0, activeCategory: null as string | null })
 
   // ---- 构建场景 ----
@@ -143,11 +155,79 @@ export function useGraph(
 
   const buildBase = useCallback(() => {
     const nodes = opts.layouts.base(opts.counts.base, opts.categories)
+    const previous = new Map(nodesRef.current.map(node => [node.id, node]))
+    const selectedId = nodesRef.current[interRef.current.selected]?.id
+    if (opts.preserveNodeState) {
+      const candidates = nodes.map(node => node.base)
+      const occupied = nodes.flatMap(node => {
+        const old = previous.get(node.id)
+        return old ? [old.base] : []
+      })
+      for (const node of nodes) {
+        const old = previous.get(node.id)
+        if (old) {
+          node.base = old.base
+          node.shell = old.shell
+          node.heat = old.heat
+          node.arriving = old.arriving
+        } else if (nodes.length <= 64 && occupied.length) {
+          // Fill the largest available gap while retaining the existing sparse sphere.
+          let bestDistance = -1
+          for (const candidate of candidates) {
+            const distance = Math.min(...occupied.map(base =>
+              (base[0] - candidate[0]) ** 2 + (base[1] - candidate[1]) ** 2 + (base[2] - candidate[2]) ** 2))
+            if (distance > bestDistance) {
+              bestDistance = distance
+              node.base = candidate
+            }
+          }
+          occupied.push(node.base)
+        }
+      }
+    }
     nodesRef.current = nodes
+    screenRef.current = project(nodes, camRef.current, {
+      mergeMode: mergeRef.current.on, mergeT: mergeRef.current.t, mergeSep: mergeRef.current.sep,
+      formScale: frameScaleRef.current, rotL: rotLRef.current, rotR: rotRRef.current,
+    }).screen
     linksRef.current = opts.linkers.intra(nodes)
     bridgesRef.current = []
     rebuildAdj()
+    if (opts.preserveNodeState) {
+      const sameScope = selectionScopeRef.current === opts.selectionScope
+      const selected = selectedId && sameScope ? nodes.findIndex(node => node.id === selectedId) : -1
+      selectionScopeRef.current = opts.selectionScope
+      interRef.current.selected = selected
+      interRef.current.hovered = -1
+      setUiState(state => ({ ...state, selected }))
+      onSelectRef.current?.(nodes[selected] ?? null, adjacencyRef.current[selected]?.length ?? 0)
+    }
   }, [opts, rebuildAdj])
+
+  useLayoutEffect(() => {
+    buildBase()
+  }, [buildBase])
+
+  const setArriving = useCallback((ids: readonly string[], arriving: boolean) => {
+    const targets = new Set(ids)
+    for (const node of nodesRef.current) {
+      if (targets.has(node.id)) node.arriving = arriving
+    }
+  }, [])
+
+  const land = useCallback((id: string) => {
+    const nodes = nodesRef.current
+    const target = nodes.find(node => node.id === id)
+    if (!target) return
+    target.arriving = false
+    // A spherical cap includes every nearby entity, across categories.
+    const radiusSquared = 0.48 ** 2
+    for (const node of nodes) {
+      const distanceSquared = (node.base[0] - target.base[0]) ** 2
+        + (node.base[1] - target.base[1]) ** 2 + (node.base[2] - target.base[2]) ** 2
+      if (distanceSquared <= radiusSquared) node.heat = 1
+    }
+  }, [])
 
   const buildMerge = useCallback(() => {
     const L = opts.layouts.left(opts.categories)
@@ -169,6 +249,11 @@ export function useGraph(
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
+
+    // Clear parallax state when rebuilding a previously hidden canvas.
+    camRef.current.parX = 0
+    camRef.current.parY = 0
+    tiltRef.current = { x: 0, y: 0 }
 
     let running = true
     t0Ref.current = performance.now()
@@ -318,13 +403,14 @@ export function useGraph(
 
       // 新增节点的高亮随时间退去
       for (const n of nodesRef.current) {
-        if (n.heat && n.heat > 0) n.heat = n.heat <= 0.012 ? 0 : n.heat - 0.012
+        if (n.heat && n.heat > 0) n.heat = Math.max(0, n.heat - dt / 2)
       }
 
       // 动效期间不发射节点；悬停和点击按当前缩放算，否则收紧时命中位置会错
       effectsActiveRef.current = breathe.on
       frameScaleRef.current = opts.formScale * breatheScale
-      if (opts.centerXRef) cam.cx = canvas.width / (window.devicePixelRatio || 1) * opts.centerXRef.current
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      if (opts.centerXRef) cam.cx = canvas.width / dpr * opts.centerXRef.current
 
       const proj = project(nodesRef.current, cam, {
         mergeMode: m.on,
@@ -339,13 +425,18 @@ export function useGraph(
 
       drawFrame({
         ctx,
-        w: canvas.width / (window.devicePixelRatio || 1),
-        h: canvas.height / (window.devicePixelRatio || 1),
+        w: canvas.width / dpr,
+        h: canvas.height / dpr,
         cx: cam.cx,
         cy: cam.cy,
         scale: cam.scale,
+        showBackdrop: opts.showBackdrop,
         nodes: nodesRef.current,
-        links: linksRef.current,
+        links: opts.linkMode === 'selected'
+          ? inter.selected < 0
+            ? []
+            : linksRef.current.filter((link) => link.a === inter.selected || link.b === inter.selected)
+          : linksRef.current,
         bridges: bridgesRef.current,
         screen: proj.screen,
         visible: proj.visible,
@@ -361,8 +452,8 @@ export function useGraph(
 
       // 粒子在节点之上、同一张画布上绘制：落地那一帧的闪光正好盖住新节点
       if (particlesRef.current.length || flashesRef.current.length) {
-        const W = canvas.width / (window.devicePixelRatio || 1)
-        const H = canvas.height / (window.devicePixelRatio || 1)
+        const W = canvas.width / dpr
+        const H = canvas.height / dpr
         const nodes = nodesRef.current
         const screen = proj.screen
         // 粒子飞向「它即将插入的那个节点」此刻的屏幕位置。球体在转，所以每帧重算，
@@ -389,7 +480,6 @@ export function useGraph(
       rafRef.current = requestAnimationFrame(loop)
     }
 
-    buildBase()
     rafRef.current = requestAnimationFrame(loop)
 
     return () => {
@@ -568,7 +658,7 @@ export function useGraph(
       let best = -1
       let bestScore = Infinity
       for (let i = 0; i < nodes.length; i++) {
-        if (!proj.visible[i]) continue
+        if (nodes[i].arriving || !proj.visible[i]) continue
         const dx = proj.screen[i].x - mx
         const dy = proj.screen[i].y - my
         const d = Math.hypot(dx, dy)
@@ -624,6 +714,11 @@ export function useGraph(
     const onParallax = (e: MouseEvent) => {
       if (dragRef.current.active) return
       const rect = canvas.getBoundingClientRect()
+      // Hidden panels still receive window mousemove events.
+      if (rect.width < 1 || rect.height < 1) {
+        tiltRef.current = { x: 0, y: 0 }
+        return
+      }
       const nx = (e.clientX - rect.left) / rect.width - 0.5
       const ny = (e.clientY - rect.top) / rect.height - 0.5
       tiltRef.current = { x: ny * 0.22, y: nx * 0.5 }
@@ -680,6 +775,8 @@ export function useGraph(
     selectNode,
     grow,
     emit,
+    setArriving,
+    land,
     setCategory,
     setMerge,
     tweenMerge,

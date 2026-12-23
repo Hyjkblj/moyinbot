@@ -462,13 +462,50 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                 connection.execute(
                     """
                     UPDATE flow_roster_entries
-                    SET status = 'revoked', updated_at = ?, updated_by = ?
+                    SET status = 'revoked',
+                        assignment_revision = assignment_revision + (binding_state = 'bound'),
+                        updated_at = ?, updated_by = ?
                     WHERE id = ?
                     """,
                     (now, str(teacher_id), entry_id),
                 )
                 after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (entry_id,)).fetchone()
                 changes.append({"before": dict(existing), "after": dict(after)})
+                if (
+                    existing["binding_state"] == "bound"
+                    and existing["receiver_user_id"]
+                    and existing["receiver_user_generation"]
+                ):
+                    # Keep legacy roster editing compatible while emitting the
+                    # same revocation fence used by unified task assignments.
+                    from app.repositories.private_tasks import record_task_event
+
+                    flow = connection.execute(
+                        "UPDATE flows SET acl_revision=acl_revision+1,updated_at=? WHERE id=? RETURNING *",
+                        (now, flow_id),
+                    ).fetchone()
+                    version = connection.execute(
+                        """SELECT id FROM flow_versions
+                           WHERE flow_id=? AND status='published'
+                           ORDER BY version_no DESC LIMIT 1""",
+                        (flow_id,),
+                    ).fetchone()
+                    publisher = connection.execute(
+                        "SELECT user_id,user_generation FROM teacher_accounts WHERE id=?",
+                        (teacher_id,),
+                    ).fetchone()
+                    if flow is not None and version is not None and publisher is not None and publisher["user_id"]:
+                        record_task_event(
+                            connection,
+                            {"userId": publisher["user_id"], "userGeneration": publisher["user_generation"]},
+                            (existing["receiver_user_id"], existing["receiver_user_generation"]),
+                            flow,
+                            "task.access_revoked",
+                            operation=f"roster-revoke:{operation_id}:{entry_id}",
+                            version_id=version["id"],
+                            now=now,
+                            assignment=after,
+                        )
                 connection.execute(
                     """
                     INSERT INTO audit_logs

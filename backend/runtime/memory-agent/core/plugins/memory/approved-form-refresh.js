@@ -32,6 +32,22 @@ export async function refreshApprovedForm(request, gateway, signal) {
         || typeof eventId !== 'string' || !page.evidenceRefs?.includes(eventId) || !answers) {
         throw new Error('Approved form evidence is unavailable');
     }
+    const strictGraph = typeof scope.taxonomyVersion === 'string' || typeof scope.taxonomyHash === 'string';
+    let taxonomy;
+    if (strictGraph) {
+        if (typeof gateway.getEntityTaxonomy !== 'function')
+            throw new Error('Entity taxonomy is unavailable');
+        const taxonomyResponse = await gateway.getEntityTaxonomy({}, scope, signal);
+        taxonomy = record(taxonomyResponse?.data);
+        if (taxonomyResponse?.status !== 'ok' || taxonomy?.taxonomyVersion !== scope.taxonomyVersion
+            || taxonomy?.taxonomyHash !== scope.taxonomyHash)
+            throw new Error('Entity taxonomy is stale');
+    }
+    const sourceEvidence = new Map((Array.isArray(data?.sourceEvidence) ? data.sourceEvidence : [])
+        .filter(item => item?.evidenceRef === eventId && item?.locator?.fieldId)
+        .map(item => [item.locator.fieldId, item]));
+    if (strictGraph && fieldIds.some(fieldId => !sourceEvidence.has(fieldId)))
+        throw new Error('Approved form source spans are unavailable');
     const evidence = { evidenceRefs: [eventId], sourceSessionRefs: [sessionRef] };
     const subjectLocalRef = randomUUID();
     const patch = {
@@ -40,7 +56,8 @@ export async function refreshApprovedForm(request, gateway, signal) {
             { localRef: subjectLocalRef, memoryType: 'fact', ...evidence, content: {
                     category: 'entity', entityType: 'moyin_form_submission', name: 'Approved form submission',
                     identifiers: { submission: submissionId },
-                } },
+                }, ...(strictGraph ? { evidenceSpans: [{ sourceEvidenceRef: sourceEvidence.get(fieldIds[0]).sourceEvidenceRef,
+                    span: [0, sourceEvidence.get(fieldIds[0]).codePointLength], unit: 'unicode_codepoint' }] } : {}) },
             ...fieldIds.map(fieldId => {
                 const value = Object.hasOwn(answers, fieldId) ? answers[fieldId] : undefined;
                 if (typeof value !== 'string' || !value.trim() || [...value].length > 2000) {
@@ -48,7 +65,8 @@ export async function refreshApprovedForm(request, gateway, signal) {
                 }
                 return { localRef: randomUUID(), memoryType: 'fact', ...evidence, content: {
                         category: 'fact', subjectLocalRef, predicate: fieldId, value, qualifiers: { source: 'approved_form' },
-                    } };
+                    }, ...(strictGraph ? { evidenceSpans: [{ sourceEvidenceRef: sourceEvidence.get(fieldId).sourceEvidenceRef,
+                        span: [0, [...value].length], unit: 'unicode_codepoint' }] } : {}) };
             }),
         ],
     };

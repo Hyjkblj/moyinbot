@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, workflowApi } from "./api";
@@ -31,8 +32,8 @@ export function useExportTasks() {
   return value;
 }
 
-export function ExportTasksProvider({ teacherId, audience, visible, children, onOpenStudentFlow, onOpenTeacherFlow, pageKey, currentFlowId, currentInstanceId }: {
-  teacherId: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
+export function ExportTasksProvider({ publisherKey, audience, visible, children, onOpenStudentFlow, onOpenTeacherFlow, pageKey, currentFlowId, currentInstanceId }: {
+  publisherKey: number | string | null; audience: "teacher" | "student"; visible: boolean; children: ReactNode;
   onOpenStudentFlow?: (flowId: string) => Promise<void>;
   onOpenTeacherFlow?: (flowId: string) => void;
   pageKey: string;
@@ -125,7 +126,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     if (alive.current) setJobs(next);
   }, []);
   useEffect(() => {
-    if (teacherId === null || audience !== "teacher" || !visible) return;
+    if (publisherKey === null || !visible) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -143,9 +144,9 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     };
     void poll();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [teacherId, audience, visible]);
+  }, [publisherKey, visible]);
   const start = async (versionId: string) => {
-    if (teacherId === null || activeRequests.current.has(versionId)) return;
+    if (publisherKey === null || activeRequests.current.has(versionId)) return;
     openTasks();
     setError("");
     if (jobs.some((job) => job.versionId === versionId && ["pending", "running"].includes(job.status))) return;
@@ -168,7 +169,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
     } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : "更新提醒失败"); }
   }, []);
   const download = useCallback(async (job: ExportJob, automatic = false) => {
-    if (downloadBusy.current || teacherId === null) return;
+    if (downloadBusy.current || publisherKey === null) return;
     downloadBusy.current = true;
     attemptedDownloads.current.add(job.id);
     if (!automatic) openTasks();
@@ -188,13 +189,13 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
       downloadBusy.current = false;
       if (alive.current) setDownloading(null);
     }
-  }, [teacherId, openTasks, seen]);
+  }, [publisherKey, openTasks, seen]);
   useEffect(() => {
-    if (!visible || teacherId === null || downloading) return;
+    if (!visible || publisherKey === null || downloading) return;
     const next = jobs.find((job) => job.status === "completed" && !job.seen
       && !attemptedDownloads.current.has(job.id));
     if (next) void download(next, true);
-  }, [jobs, downloading, visible, teacherId, download]);
+  }, [jobs, downloading, visible, publisherKey, download]);
   const running = jobs.filter((job) => ["pending", "running"].includes(job.status)).length;
   const unread = jobs.filter((job) => !job.seen && ["completed", "failed"].includes(job.status));
   const notice = unread[0];
@@ -230,7 +231,7 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
       </button>
       {!open && readyCount > 0 && nudgeVisit === currentSession?.visitKey && <section className="assistant-reference-nudge" role="status">
         <button onClick={openTasks} type="button">有 {readyCount} 项历史参考 · 查看</button>
-        <button aria-label="关闭参考提示" onClick={() => setNudgeVisit("")} type="button">×</button>
+        <DialogCloseButton aria-label="关闭参考提示" onClick={() => setNudgeVisit("")} type="button" />
       </section>}
       {notice && !open && <section className="export-task-toast" role="status">
         <strong>{notice.status === "completed" ? "材料已打包" : "材料打包失败"}</strong>
@@ -268,8 +269,14 @@ export function ExportTasksProvider({ teacherId, audience, visible, children, on
           {selectedJob && teacherSession && chatScope === "task" && <button className="assistant-return-task" type="button" onClick={() => { setExportJobId(null); setQuestion(null); }}>返回当前流程问答</button>}
           <AssistantChat key={audience === "student" ? "stubuddy:student" : chatSession ? selectedJob ? chatSession.key : taskKey : `general:${audience}:${pageKey}`} session={chatSession} audience={audience} active={open && (tab === "chat" || tab === "stubuddy")} question={chatSession ? question : null} onAction={onAction} generalContext={homepageChatContext(audience, currentFlowId, currentInstanceId)} taskVersion={taskKey} businessRevision={businessRevision} />
         </div>
-        {open && tab === "notifications" && (audience === "student" ? <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
-          onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />
+        {open && tab === "notifications" && (audience === "student" ? <>
+          <StudentAssistantContent session={currentSession} preview={fillingPreview} onLocate={locate} onAsk={ask}
+            onOpenFlow={onOpenStudentFlow ? async (flowId) => { await onOpenStudentFlow(flowId); setOpen(false); } : undefined} />
+          {publisherKey !== null && (jobs.length > 0 || submitting.length > 0 || error) && <ExportTaskList
+            jobs={jobs} error={error} downloading={downloading} submitting={submitting}
+            onRefresh={() => void refresh().then(() => setError("")).catch(() => {})}
+            onDownload={(job) => void download(job)} onStart={(id) => void start(id)} onSeen={(id) => void seen(id)} />}
+          </>
           : <TeacherAssistantContent session={teacherSession ? { ...teacherSession, openProgress: () => { setOpen(false); teacherSession.openProgress(); } } : null} revision={businessRevision} onAsk={ask} onAction={(action) => onAction(action, teacherSession)}
             onOpenFlow={onOpenTeacherFlow ? (flowId) => { onOpenTeacherFlow(flowId); setOpen(false); } : undefined}>
             <ExportTaskList jobs={jobs} error={error} downloading={downloading} submitting={submitting}

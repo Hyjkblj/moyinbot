@@ -81,6 +81,31 @@ class StudentDeadlineValidationError(ValueError):
     pass
 
 
+def resolve_instance_for_user(connection: Any, instance_id: str, user_id: str, user_generation: str):
+    """Resolve a historical flow instance through the unified user anchor.
+
+    Legacy tables still store ``student_account_id``. Callers entering through
+    a unified session must resolve that foreign key from the server-owned user
+    anchor before reading an instance. Returning ``None`` keeps unmapped and
+    revoked assignments indistinguishable from an absent resource.
+    """
+    return connection.execute(
+        """SELECT i.*
+           FROM flow_instances i
+           JOIN student_accounts a ON a.id=i.student_account_id
+           WHERE i.id=? AND a.user_id=? AND a.user_generation=?
+             AND a.status='active' AND a.account_kind='normal'
+             AND EXISTS (
+                 SELECT 1 FROM flow_roster_entries r
+                 WHERE r.id=i.assignment_id
+                   AND r.flow_id=(SELECT flow_id FROM flow_versions WHERE id=i.flow_version_id)
+                   AND r.status='active'
+                   AND r.receiver_user_id=? AND r.receiver_user_generation=?
+             )""",
+        (instance_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+
+
 def _parse_student_deadline(value: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -251,8 +276,7 @@ def get_instance(instance_id: str, student_id: int | None = None, *, receiver: d
 
             recheck_user_session(connection, receiver)
             student_filter = """ AND i.receiver_user_id=? AND i.receiver_user_generation=?
-                AND r.status='active' AND v.status='published' AND f.status='published'
-                AND f.authoring_mode='legacy'"""
+                AND r.status='active' AND v.status='published' AND f.status='published'"""
             params.extend((receiver["userId"], receiver["userGeneration"]))
         elif student_id is not None:
             student_filter = " AND i.student_account_id = ?"

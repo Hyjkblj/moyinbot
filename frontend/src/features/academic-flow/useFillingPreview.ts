@@ -31,7 +31,7 @@ export function useFillingPreview(session: AssistantSession | null, panelOpen: b
     const params = new URLSearchParams();
     for (const id of JSON.parse(fieldsKey) as string[]) params.append("fieldIds", id);
     const timeout = window.setTimeout(() => abort.abort(), 8_000);
-    void request<FillingPreview>(`/api/student/node-instances/${encodeURIComponent(session.nodeInstanceId)}/filling-preview?${params}`, {
+    void request<FillingPreview>(`/api/workflow-runtime/node-instances/${encodeURIComponent(session.nodeInstanceId)}/filling-preview?${params}`, {
       signal: abort.signal, cache: "no-store",
     }).then((data) => {
       if (current !== sequence.current || abort.signal.aborted) return;

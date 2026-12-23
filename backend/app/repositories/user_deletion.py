@@ -67,6 +67,10 @@ def scope(db, kind, account_id):
     if unified_schema:
         select('flows', "authoring_mode='simple' AND publisher_user_id=? AND publisher_user_generation=?",
                (unified_user, unified_generation))
+        if kind == 'student':
+            select('flows', "authoring_mode='legacy' AND owner_id=?", (unified_user,))
+        if any(row['name'] == 'owner_user_id' for row in db.execute('PRAGMA table_info(flow_groups)')):
+            select('flow_groups', 'owner_user_id=?', (unified_user,))
         select('flow_roster_entries', "binding_state='bound' AND receiver_user_id=? AND receiver_user_generation=?",
                (unified_user, unified_generation))
         children('flow_instances', 'assignment_id', 'flow_roster_entries')

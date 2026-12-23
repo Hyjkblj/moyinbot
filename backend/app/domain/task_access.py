@@ -2,10 +2,18 @@
 
 
 class TaskError(ValueError):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        diagnostics: list[dict[str, str]] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
+        self.diagnostics = diagnostics or []
 
 
 def task_not_found() -> TaskError:

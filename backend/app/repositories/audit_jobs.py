@@ -555,6 +555,7 @@ def _persist_v3_audit(job_id, attempt, target_fingerprint, expected_epoch, candi
             return None
         receipt = {"schemaVersion": 3, "outcome": evaluation["outcome"], "reasonCodes": evaluation["reasonCodes"],
                    "conflicts": evaluation["conflicts"], "matchedRefs": evaluation["matchedRefs"],
+                   "fieldResults": evaluation.get("fieldResults", []),
                    "coverage": evaluation["coverage"], "scopeFingerprint": target_fingerprint,
                    "candidateFingerprint": candidate_fingerprint, "claimAttempt": attempt,
                    "consistency": {"schemaVersion": 3,

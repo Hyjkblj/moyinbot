@@ -4,6 +4,7 @@ import hashlib
 import secrets
 from contextlib import closing
 from datetime import datetime, timedelta
+from typing import TypedDict
 
 from fastapi import Cookie, HTTPException
 
@@ -20,6 +21,32 @@ from app.services.security import (
     utc_now,
     utc_now_iso,
 )
+
+
+class UserContext(TypedDict):
+    """Server-authoritative identity and authorization facts for one session."""
+
+    userId: str
+    userGeneration: str
+    accountType: str
+    accountId: int
+    accountGeneration: str
+    displayName: str
+    accountStatus: str
+    systemRole: str
+    capabilities: list[str]
+    organizationMemberships: list[str]
+    organizationRevision: int | None
+    restrictedActions: list[str]
+
+
+def legacy_mapping_state(context: UserContext) -> str:
+    """Report whether a unified context has an active legacy account anchor."""
+    if context.get("accountStatus") != "active":
+        return "revoked"
+    if context.get("accountType") not in {"student", "teacher"} or not context.get("accountId"):
+        return "unmapped"
+    return "resolved"
 
 
 def identity_error(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -64,7 +91,7 @@ def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> 
     return mapping
 
 
-def _context(record: dict, account_type: str, row) -> dict:
+def _context(record: dict, account_type: str, row) -> UserContext:
     restricted = []
     if row["must_change_password"]:
         restricted.append("change_password_required")
@@ -73,10 +100,18 @@ def _context(record: dict, account_type: str, row) -> dict:
     return {
         "userId": record["userId"],
         "userGeneration": record["userGeneration"],
+        # These fields identify the credential mapping for compatibility and
+        # audit purposes. Business authorization is keyed by userId and
+        # userGeneration.
+        "accountType": account_type,
+        "accountId": int(row["id"]),
+        "accountGeneration": record["subjectKey"].rsplit(":", 1)[-1],
         "displayName": row["name"],
         "accountStatus": row["status"],
         "systemRole": system_role(account_type, row),
         "capabilities": system_capabilities(account_type, row),
+        "organizationMemberships": [],
+        "organizationRevision": None,
         "restrictedActions": restricted,
     }
 
@@ -136,7 +171,7 @@ def _require_unrestricted(context: dict) -> None:
         raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
 
 
-def recheck_user_session(connection, record: dict) -> dict:
+def recheck_user_session(connection, record: dict) -> UserContext:
     """Verify the selected credential in the same SQL snapshot as a business action."""
     try:
         row = _bound_credential(connection, record)
@@ -159,27 +194,51 @@ def read_user_session(token: str | None) -> tuple[dict, dict]:
         with closing(get_connection()) as connection:
             row = _bound_credential(connection, record)
         users.resolve_mapping(record["userId"], record["userGeneration"], record["subjectKey"])
-        return record, _context(record, record["accountType"], row)
+        context = _context(record, record["accountType"], row)
+        if settings.unified_task_visibility:
+            # Membership is an authorization input for task visibility. Keep
+            # it in the server-issued context so routes do not reconstruct it
+            # from legacy account types.
+            from app.repositories import organizations
+
+            membership = organizations.scope(record["userId"], record["userGeneration"])
+            context["organizationMemberships"] = membership["directIds"]
+            context["organizationRevision"] = membership["organizationRevision"]
+        else:
+            context["organizationRevision"] = None
+        return record, context
     except StateUnavailable as exc:
         raise _unavailable() from exc
     except (StateConflict, ValueError) as exc:
         raise _session_required() from exc
 
 
-def get_authenticated_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
+def get_authenticated_user_context(moyin_user_session: str | None = Cookie(default=None)) -> UserContext:
     return read_user_session(moyin_user_session)[1]
 
 
+def get_authenticated_user(moyin_user_session: str | None = Cookie(default=None)) -> UserContext:
+    """Compatibility dependency name for the public UserContext projection."""
+    return get_authenticated_user_context(moyin_user_session)
+
+
+def get_current_user_context(moyin_user_session: str | None = Cookie(default=None)) -> UserContext:
+    """Resolve the server-authoritative context for a unified session."""
+    context = read_user_session(moyin_user_session)[1]
+    _require_unrestricted(context)
+    return context
+
+
 def get_current_user(moyin_user_session: str | None = Cookie(default=None)) -> dict:
-    user = get_authenticated_user(moyin_user_session)
-    _require_unrestricted(user)
-    return user
+    return get_current_user_context(moyin_user_session)
 
 
 def get_current_user_session(token: str | None) -> dict:
     record, context = read_user_session(token)
     _require_unrestricted(context)
-    return record
+    # Keep the private session binding fields for server-side authorization
+    # rechecks while making the common UserContext available to every caller.
+    return {**record, **context}
 
 
 def revoke_session(token: str, *, revoke_credential: bool) -> None:

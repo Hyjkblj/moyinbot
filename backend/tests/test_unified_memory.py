@@ -14,7 +14,7 @@ from app.core import unified_memory_migration
 from app.core.config import settings
 from app.core.database import get_connection, initialize_database
 from app.core.extension_state import StateUnavailable, shutdown_existing
-from app.repositories import memory_document_sources, memory_flow_sessions
+from app.repositories import flow_roster, memory_document_sources, memory_flow_sessions
 from app.services import unified_memory_delivery
 from app.services.security import utc_now_iso
 
@@ -242,6 +242,24 @@ def test_legacy_session_uses_current_owner_and_roster(memory):
         assert response.json()["events"][0]["eventRef"] == event["eventId"]
         assert teacher.get(source_url).status_code == 404
         assert other.get(source_url).status_code == 404
+        with closing(get_connection()) as db, db:
+            account = db.execute("SELECT * FROM student_accounts WHERE id=11").fetchone()
+            flow_roster.bind_legacy_student_roster(db, account)
+            roster = db.execute("SELECT * FROM flow_roster_entries WHERE flow_id='legacy'").fetchone()
+            assert roster["binding_state"] == "bound" and roster["student_no"] is None
+        assert student.get(list_url).json()["items"][0]["sessionRef"] == session_ref
+        response = student.get(source_url)
+        assert response.status_code == 200, response.text
+        assert response.json()["events"][0]["eventRef"] == event["eventId"]
+        with closing(get_connection()) as db, db:
+            db.execute("""UPDATE flow_roster_entries SET receiver_user_generation=?
+                          WHERE flow_id='legacy'""", ("wrong-generation",))
+        assert student.get(list_url).json()["items"] == []
+        assert student.get(source_url).status_code == 404
+        with closing(get_connection()) as db, db:
+            db.execute("""UPDATE flow_roster_entries SET receiver_user_generation=?
+                          WHERE flow_id='legacy'""", (account["user_generation"],))
+        assert student.get(list_url).json()["items"][0]["sessionRef"] == session_ref
         with closing(get_connection()) as db, db:
             db.execute("UPDATE flow_roster_entries SET status='revoked' WHERE flow_id='legacy'")
         assert student.get(list_url).json()["items"] == []

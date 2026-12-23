@@ -5,7 +5,7 @@ import { saveDownload } from "./download";
 export async function saveStudentFile(kind: "file" | "template" | "reference" | "feedback", id: string, filename: string, assetId?: string): Promise<boolean> {
   const headers = new Headers();
   applyPreviewHeaders(headers);
-  return saveDownloadFile(`/api/student/downloads/${kind}/${encodeURIComponent(id)}${assetId ? `?asset_id=${encodeURIComponent(assetId)}` : ""}`, filename, headers);
+  return saveDownloadFile(`/api/workflow-runtime/downloads/${kind}/${encodeURIComponent(id)}${assetId ? `?asset_id=${encodeURIComponent(assetId)}` : ""}`, filename, headers);
 }
 
 export async function saveDownloadFile(endpoint: string, filename: string, headers?: Headers): Promise<boolean> {
@@ -21,7 +21,7 @@ export async function saveDownloadFile(endpoint: string, filename: string, heade
 }
 
 export async function saveExcelMemoryFile(nodeId: string, kind: "original" | "copy", filename: string) {
-  const endpoint = `/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/file`;
+  const endpoint = `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/file`;
   const response = await fetch(endpoint, { credentials: "include", cache: "no-store" });
   if (!response.ok) {
     const error = await response.json().catch(() => null);

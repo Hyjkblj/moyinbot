@@ -54,7 +54,7 @@ export function useTaskSequenceCapture(instanceId: string, preview: boolean) {
       pending.clear(); persist();
     };
     const post = async (events: unknown[]) => {
-      const response = await fetch("/api/student/sequence-events", { method: "POST", credentials: "include",
+      const response = await fetch("/api/workflow-runtime/sequence-events", { method: "POST", credentials: "include",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subjectToken, events }) });
       if (!response.ok) {
         // Never obtain a new identity for an old stream.
@@ -135,7 +135,7 @@ export function useTaskSequenceCapture(instanceId: string, preview: boolean) {
       if (closed || subjectToken || key || sessionPending || sessionRejected) return;
       sessionPending = true;
       try {
-        const response = await fetch(`/api/student/sequence-session?instance_id=${encodeURIComponent(instanceId)}`, { credentials: "include", cache: "no-store" });
+        const response = await fetch(`/api/workflow-runtime/sequence-session?instance_id=${encodeURIComponent(instanceId)}`, { credentials: "include", cache: "no-store" });
         if (!response.ok) {
           if (response.status < 500) sessionRejected = true;
           throw new Error("填写过程采集暂未就绪；正式暂存与提交仍可使用。");

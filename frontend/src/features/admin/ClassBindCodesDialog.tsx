@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from 'react';
 import { buildClassBindCodesCsv } from '../../utils/classBindCodesCsv';
 import { randomUuid } from '../../utils/randomUuid';
@@ -229,7 +230,7 @@ export function ClassBindCodesDialog({ className, onClose }: { className: string
   return <dialog ref={dialog} className="registration-dialog class-bind-dialog" aria-labelledby="class-bind-title" aria-describedby="class-bind-description" onCancel={event => { event.preventDefault(); close(); }}>
     <header>
       <div><h2 id="class-bind-title">{result ? '班级绑定码已生成' : '按班级生成 Bot 绑定码'}</h2></div>
-      <button type="button" disabled={!!busy} aria-label="关闭绑定码窗口" onClick={close}>×</button>
+      <DialogCloseButton type="button" disabled={!!busy} aria-label="关闭绑定码窗口" onClick={close} />
     </header>
     <p id="class-bind-description" className="class-bind-description"><strong>{className || '未分班'}</strong> · 覆盖整班名单，不受搜索或分页影响。每位学生使用自己的码，在机器人私聊发送 <code>/moyin bind 绑定码</code>。</p>
     {loading && <p role="status">正在核对全班名单及账号…</p>}
@@ -271,7 +272,7 @@ export function ClassBindCodesDialog({ className, onClose }: { className: string
       {result ? <>
         <button type="button" disabled={revoked || !!busy} onClick={() => { downloadCsv(result); setNotice('已发起 CSV 下载，请确认文件已保存。'); }}>下载 CSV</button>
         <button type="button" className="danger" disabled={revoked || !!busy} onClick={() => setConfirmAction('revoke')}>{busy === 'revoke' ? '撤销中…' : '撤销本次未使用码'}</button>
-        <button type="button" disabled={!!busy} onClick={close}>关闭</button>
+        <DialogCloseButton disabled={!!busy} onClick={close} />
       </> : <>
         {!preview && !loading && <button type="button" disabled={!!busy} onClick={() => void loadPreview()}>重新预览</button>}
         <button type="button" disabled={!!busy} onClick={close}>取消</button>

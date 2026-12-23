@@ -192,8 +192,8 @@
 .flow-clone-success > strong { margin-top: 18px; color: #166534; font-size: 18px; }
 
 @media (max-width: 640px) {
-  .academic-flow-item.compact { grid-template-columns: 28px minmax(0, 1fr); padding: 4px 2px 6px; }
-  .academic-flow-open.compact { min-height: 44px; }
+  .academic-flow-item.compact { grid-template-columns: 30px minmax(0, 1fr); min-height: 80px; padding: 6px 8px; }
+  .academic-flow-open.compact { min-height: 46px; }
   .academic-flow-item.compact .academic-flow-actions { grid-column: 2; justify-content: flex-end; }
   .workflow-page-tools { flex-wrap: wrap; }
   .flow-clone-dialog { padding: 22px 18px; }

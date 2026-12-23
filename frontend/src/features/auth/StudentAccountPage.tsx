@@ -1,73 +1,69 @@
-import { useEffect, useState } from "react";
-import type { KeyboardEvent } from "react";
-import { DriveNavIcon } from "../home/DriveNavIcon";
-import { TaskWorkspaceLink } from "../tasks/TaskWorkspaceLink";
-import type { DriveNavIconKind } from "../home/DriveNavIcon";
+import { useEffect, useRef, useState } from "react";
+import { Reorder } from "motion/react";
+import { Skeleton } from "../../components/ui/Skeleton";
 import { WorkflowIcon } from "../home/WorkflowIcon";
-import { WorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
-import { getSidebarTabIndex } from "../home/workspaceSidebarLogic";
+import { WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
 
 import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
-import { StudentAccountMenu } from "./StudentAccountMenu";
-import { StudentObservations } from "./StudentObservations";
+import { StudentFlowRow } from "./StudentFlowRow";
 import { StudentMemory } from "./StudentMemory";
-import type { StudentObservationSection } from "./StudentObservations";
 import "./studentAccount.css";
 
 type StudentAccountPageProps = {
   identity: AuthIdentity;
-  onLogout: () => void;
+  section: "flows" | "memory";
   onOpenFlow: (flowId: string) => Promise<void>;
-  onPasswordChanged: () => void;
 };
-
-type StudentSection = "flows" | "memory" | StudentObservationSection;
-const sections: { id: StudentSection; label: string; icon: DriveNavIconKind }[] = [
-  { id: "flows", label: "我的流程", icon: "flow" },
-  { id: "tasks", label: "任务表现", icon: "tasks" },
-  { id: "learning", label: "学习表现分析", icon: "learning" },
-  { id: "timeline", label: "个人时间线", icon: "timeline" },
-  { id: "memory", label: "我的记忆", icon: "memory" },
-];
 
 export function StudentAccountPage(props: StudentAccountPageProps) {
   return <StudentAccountContent key={props.identity.id} {...props} />;
 }
 
-function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChanged }: StudentAccountPageProps) {
-  const [activeSection, setActiveSection] = useState<StudentSection>("flows");
+function StudentAccountContent({ identity, section: activeSection, onOpenFlow }: StudentAccountPageProps) {
   const [flows, setFlows] = useState<StudentFlowSummary[]>([]);
   const [notice, setNotice] = useState("");
   const [openingFlowId, setOpeningFlowId] = useState<string | null>(null);
   const [flowsLoading, setFlowsLoading] = useState(true);
   const [flowQuery, setFlowQuery] = useState("");
   const [flowFilter, setFlowFilter] = useState<"all" | "unfinished" | "completed">("all");
+  const orderKey = `student-flow-order:${identity.id}`;
+  const [flowOrder, setFlowOrder] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(orderKey) ?? "[]");
+      return Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === "string"))] : [];
+    } catch { return []; }
+  });
+  const listRef = useRef<HTMLDivElement>(null);
+  const [sorting, setSorting] = useState(false);
+  const [sortAnnouncement, setSortAnnouncement] = useState("");
+  const byId = new Map(flows.map(flow => [flow.flowId, flow]));
+  const orderedIds = [...flowOrder.filter(id => byId.has(id)), ...flows.filter(flow => !flowOrder.includes(flow.flowId)).map(flow => flow.flowId)];
   const completedFlows = flows.filter(flow => flow.status === "completed").length;
-  const visibleFlows = flows.filter(flow => flow.name.toLocaleLowerCase().includes(flowQuery.trim().toLocaleLowerCase())
+  const visibleFlows = orderedIds.map(id => byId.get(id)!).filter(flow => flow.name.toLocaleLowerCase().includes(flowQuery.trim().toLocaleLowerCase())
     && (flowFilter === "all" || (flowFilter === "completed" ? flow.status === "completed" : flow.status !== "completed")));
+  const reorderVisible = (next: string[]) => {
+    if (openingFlowId !== null || flowsLoading) return;
+    const visibleIds = new Set(visibleFlows.map(flow => flow.flowId));
+    if (next.length !== visibleIds.size || new Set(next).size !== next.length || next.some(id => !visibleIds.has(id))) return;
+    let index = 0;
+    setFlowOrder(orderedIds.map(id => visibleIds.has(id) ? next[index++] : id));
+  };
+  useEffect(() => {
+    if (sorting) return;
+    try { localStorage.setItem(orderKey, JSON.stringify(flowOrder)); } catch { /* Ordering still works without storage. */ }
+  }, [flowOrder, orderKey, sorting]);
 
   useEffect(() => {
+    if (activeSection !== "flows") return;
     let cancelled = false;
-    authApi.studentFlows().then(value => { if (!cancelled) setFlows(value); })
+    setFlowsLoading(true);
+    setNotice("");
+    authApi.workspaceFlows().then(value => { if (!cancelled) setFlows(value); })
       .catch((reason: Error) => { if (!cancelled) setNotice(reason.message); })
       .finally(() => { if (!cancelled) setFlowsLoading(false); });
     return () => { cancelled = true; };
-  }, []);
-
-  const navigateTabs = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let next: number;
-    switch (event.key) {
-      case "ArrowDown": next = (index + 1) % sections.length; break;
-      case "ArrowUp": next = (index - 1 + sections.length) % sections.length; break;
-      case "Home": next = 0; break;
-      case "End": next = sections.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    setActiveSection(sections[next].id);
-    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#student-tab-${sections[next].id}`)?.focus();
-  };
+  }, [activeSection]);
 
   const openFlow = async (flowId: string) => {
     setNotice("");
@@ -82,34 +78,24 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
   };
 
   return (
-    <WorkspaceSidebarProvider scope="student" className="student-account-page student-workspace">
-      <WorkspaceSidebar brandLabel="墨印" ariaLabel="学生中心导航" className="student-account-sidebar">
-        <div className="drive-nav student-account-tabs" role="tablist" aria-label="学生中心导航" aria-orientation="vertical">
-          {sections.map((section, index) => (
-            <button key={section.id} type="button" role="tab" id={`student-tab-${section.id}`}
-              aria-label={section.label} title={section.label}
-              className={activeSection === section.id ? "selected" : undefined}
-              aria-selected={activeSection === section.id} aria-controls={`student-panel-${section.id}`}
-              tabIndex={getSidebarTabIndex(activeSection, section.id)}
-              onKeyDown={event => navigateTabs(event, index)} onClick={() => setActiveSection(section.id)}>
-              <DriveNavIcon kind={section.icon} /><span className="workspace-sidebar-label">{section.label}</span>
-            </button>
-          ))}
-        </div>
-        <TaskWorkspaceLink account="student" />
-        <StudentAccountMenu identity={identity} onLogout={onLogout} onPasswordChanged={onPasswordChanged} />
-      </WorkspaceSidebar>
-      <div className="student-account-workspace">
+      <div className={`student-account-workspace${activeSection === "flows" ? " drive-main student-flows-workspace" : ""}`}>
         <section className="student-account-main">
-          <div className="student-account-heading">
+          {activeSection === "flows" ? <header className="drive-topbar">
             <WorkspaceSidebarTrigger />
-            <h1>{sections.find(section => section.id === activeSection)?.label}</h1>
-          </div>
+            <label className="drive-search">
+              <WorkflowIcon name="search" />
+              <input type="search" aria-label="搜索我的流程" placeholder="搜索我的流程" value={flowQuery} onChange={event => setFlowQuery(event.target.value)} />
+            </label>
+          </header> : <div className="student-account-heading">
+            <WorkspaceSidebarTrigger />
+            <h1>我的记忆</h1>
+          </div>}
           {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}
           <div className="student-account-content student-account-panels">
-            <section className="student-flows-panel" id="student-panel-flows" role="tabpanel"
-              aria-labelledby="student-tab-flows" tabIndex={0} hidden={activeSection !== "flows"}>
-              <div className="student-flows-toolbar">
+            <section className="student-flows-panel drive-panel academic-flow-panel" id="student-panel-flows"
+              aria-label="我的流程" tabIndex={0} hidden={activeSection !== "flows"}>
+              <div className="drive-breadcrumb"><strong>我的流程</strong></div>
+              <div className="drive-tools workflow-page-tools student-flows-toolbar">
                 <div className="student-flows-filters" role="group" aria-label="筛选流程状态">
                   {([
                     { id: "all", label: "全部", count: flows.length },
@@ -118,50 +104,49 @@ function StudentAccountContent({ identity, onLogout, onOpenFlow, onPasswordChang
                   ] as const).map(filter => <button type="button" key={filter.id} aria-pressed={flowFilter === filter.id}
                     onClick={() => setFlowFilter(filter.id)}>{filter.label}<span>{flowsLoading ? "—" : filter.count}</span></button>)}
                 </div>
-                <label className="student-flows-search">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
-                  <input type="search" aria-label="搜索流程" placeholder="搜索流程" value={flowQuery} onChange={event => setFlowQuery(event.target.value)} />
-                </label>
               </div>
-              <div className="student-account-list" aria-busy={flowsLoading}>
-                {visibleFlows.map((flow) => (
-                  <button
-                    type="button"
-                    disabled={openingFlowId !== null}
-                    key={flow.flowId}
-                    onClick={() => void openFlow(flow.flowId)}
-                  >
-                    <span className="student-flow-icon"><WorkflowIcon name="flow" /></span>
-                    <span className="student-flow-info">
-                      <strong className="student-flow-title">{flow.name}</strong>
-                      <time className="student-flow-date" dateTime={flow.publishedAt} aria-label={`发布时间 ${new Date(flow.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`}>
-                        {new Date(flow.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}
-                      </time>
-                    </span>
-                    <em className={`student-flow-status is-${flow.status}`}>
-                      {openingFlowId === flow.flowId
-                        ? "正在进入"
-                        : flow.status === "completed"
-                          ? "已完成"
-                          : flow.status === "not_started"
-                            ? "待开始"
-                            : "进行中"}
-                    </em>
-                    <span className="student-flow-chevron"><WorkflowIcon name="chevron" /></span>
-                  </button>
+              <span className="sr-only" role="status" aria-live="polite">{sortAnnouncement}</span>
+              <Reorder.Group as="div" axis="y" ref={listRef} role="list"
+                className="student-account-list academic-flow-groups"
+                aria-label="我的流程列表" aria-busy={flowsLoading}
+                values={visibleFlows.map(flow => flow.flowId)} onReorder={reorderVisible}>
+                {visibleFlows.map((flow, index) => (
+                  <StudentFlowRow key={flow.flowId} flow={flow} bounds={listRef}
+                    opening={openingFlowId === flow.flowId} disabled={openingFlowId !== null}
+                    onDraggingChange={setSorting} onOpen={() => void openFlow(flow.flowId)}
+                    onMove={direction => {
+                      const target = index + direction;
+                      if (target < 0 || target >= visibleFlows.length) return;
+                      const next = visibleFlows.map(item => item.flowId);
+                      [next[index], next[target]] = [next[target], next[index]];
+                      reorderVisible(next);
+                      setSortAnnouncement(`${flow.name}已移至第 ${target + 1} 项`);
+                    }} />
                 ))}
-                {flowsLoading ? <div className="student-account-empty" role="status">正在读取流程…</div>
+                {flowsLoading ? <>
+                  <span className="sr-only" role="status">正在读取流程…</span>
+                  {[0, 1, 2].map(index => (
+                    <div className="student-flow-skeleton-row" key={index} aria-hidden="true">
+                      <Skeleton className="student-flow-skeleton-grip" />
+                      <Skeleton className="student-flow-skeleton-icon" />
+                      <div className="student-flow-info">
+                        <Skeleton className={`student-flow-skeleton-title${index === 1 ? " is-long" : ""}`} />
+                        <Skeleton className="student-flow-skeleton-date" />
+                      </div>
+                      <Skeleton className="student-flow-skeleton-status" />
+                      <Skeleton className="student-flow-chevron student-flow-skeleton-arrow" />
+                    </div>
+                  ))}
+                </>
                   : !visibleFlows.length && !notice ? <div className="student-account-empty">
                     {flows.length ? "没有匹配的流程" : "暂无流程"}
                     {flows.length > 0 ? <button type="button" onClick={() => { setFlowQuery(""); setFlowFilter("all"); }}>清除筛选</button> : null}
                   </div> : null}
-              </div>
+              </Reorder.Group>
             </section>
-            <StudentMemory hidden={activeSection !== "memory"} />
-            <StudentObservations accountId={identity.id} activeSection={activeSection === "flows" || activeSection === "memory" ? null : activeSection} onOpenFlow={flowId => void openFlow(flowId)} opening={openingFlowId !== null} />
+            {activeSection === "memory" && <StudentMemory hidden={false} />}
           </div>
         </section>
       </div>
-    </WorkspaceSidebarProvider>
   );
 }

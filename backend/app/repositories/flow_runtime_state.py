@@ -97,7 +97,7 @@ def advance_downstream(
     instance = connection.execute(
         "SELECT student_account_id FROM flow_instances WHERE id=?", (instance_id,),
     ).fetchone()
-    if instance is not None:
+    if instance is not None and instance["student_account_id"] is not None:
         from app.repositories.memory_prefill_jobs import enqueue_available
 
         enqueue_available(connection, instance_id, int(instance["student_account_id"]), config)

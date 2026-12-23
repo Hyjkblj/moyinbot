@@ -1,0 +1,565 @@
+{
+  "taxonomyVersion": "entity-taxonomy-v1",
+  "identityKeyVersion": "identityKeyV1",
+  "classificationEvidencePredicates": {
+    "class_group": [
+      "class_name"
+    ],
+    "academic_program": [
+      "major_name"
+    ],
+    "college": [
+      "college_name"
+    ],
+    "campus": [
+      "campus_name"
+    ]
+  },
+  "relationEvidencePredicates": {
+    "belongs_to_program": [
+      "class_name"
+    ]
+  },
+  "entityTypes": [
+    {
+      "entityKind": "person",
+      "entityType": "student",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "subjectKey",
+        "accountGeneration"
+      ],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 0,
+      "displayName": "学生",
+      "status": "active"
+    },
+    {
+      "entityKind": "person",
+      "entityType": "teacher",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "teacherId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 0,
+      "displayName": "教师",
+      "status": "active"
+    },
+    {
+      "entityKind": "group",
+      "entityType": "class_group",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "officialClassId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "班级",
+      "status": "active"
+    },
+    {
+      "entityKind": "group",
+      "entityType": "cohort",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "cohortId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "届别",
+      "status": "active"
+    },
+    {
+      "entityKind": "organization",
+      "entityType": "school",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "schoolId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "学校",
+      "status": "active"
+    },
+    {
+      "entityKind": "organization",
+      "entityType": "college",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "collegeId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [
+        "parentOrganizationId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "学院",
+      "status": "active"
+    },
+    {
+      "entityKind": "organization",
+      "entityType": "department",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "departmentId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [
+        "parentOrganizationId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "院系",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "entityType": "academic_program",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "programId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "专业",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "entityType": "course",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "courseId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "课程",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "entityType": "course_offering",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "offeringId"
+      ],
+      "identifierScopeKeys": [
+        "institutionId"
+      ],
+      "requiredIdentityQualifiers": [
+        "institutionId",
+        "termId"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "课程开设",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "entityType": "exam",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "examId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "考试",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "entityType": "assessment",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "assessmentId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "评估",
+      "status": "active"
+    },
+    {
+      "entityKind": "project",
+      "entityType": "research_project",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "projectId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "研究项目",
+      "status": "active"
+    },
+    {
+      "entityKind": "project",
+      "entityType": "project_instance",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "projectInstanceId"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [
+        "projectRef"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "项目实例",
+      "status": "active"
+    },
+    {
+      "entityKind": "document",
+      "entityType": "file",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [
+        "sourceFileId",
+        "fileVersion"
+      ],
+      "identifierScopeKeys": [
+        "sourceSystem"
+      ],
+      "requiredIdentityQualifiers": [
+        "sourceSystem"
+      ],
+      "identityPolicy": "stable_identifier",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "文件",
+      "status": "active"
+    },
+    {
+      "entityKind": "concept",
+      "entityType": "discipline",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "学科",
+      "status": "active"
+    },
+    {
+      "entityKind": "place",
+      "entityType": "campus",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "校区",
+      "status": "active"
+    },
+    {
+      "entityKind": "tool",
+      "entityType": "software_tool",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "软件工具",
+      "status": "active"
+    },
+    {
+      "entityKind": "event",
+      "entityType": "decision",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "决策",
+      "status": "active"
+    },
+    {
+      "entityKind": "event",
+      "entityType": "project_milestone",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "项目里程碑",
+      "status": "active"
+    },
+    {
+      "entityKind": "event",
+      "entityType": "task_completion",
+      "projectionRole": "entity",
+      "stableIdentifierKeys": [],
+      "identifierScopeKeys": [],
+      "requiredIdentityQualifiers": [],
+      "identityPolicy": "session_candidate",
+      "allowQualifiedNameKey": false,
+      "identifierNormalization": "NFKC_trim_exact",
+      "relatednessWeight": 1,
+      "displayName": "任务完成",
+      "status": "active"
+    }
+  ],
+  "relations": [
+    {
+      "predicate": "belongs_to_program",
+      "endpoints": [
+        [
+          "class_group",
+          "academic_program"
+        ]
+      ],
+      "directed": true,
+      "identityQualifierKeys": [],
+      "displayName": "属于专业",
+      "status": "active"
+    },
+    {
+      "predicate": "enrolled_in",
+      "endpoints": [
+        [
+          "student",
+          "course"
+        ],
+        [
+          "student",
+          "course_offering"
+        ]
+      ],
+      "directed": true,
+      "identityQualifierKeys": [
+        "termId"
+      ],
+      "requiredQualifiersByTarget": {
+        "course": [
+          "termId"
+        ],
+        "course_offering": []
+      },
+      "displayName": "选修或参加课程",
+      "status": "active"
+    },
+    {
+      "predicate": "instance_of",
+      "endpoints": [
+        [
+          "course_offering",
+          "course"
+        ]
+      ],
+      "directed": true,
+      "identityQualifierKeys": [],
+      "displayName": "课程开设实例",
+      "status": "active"
+    },
+    {
+      "predicate": "part_of",
+      "endpoints": [
+        [
+          "department",
+          "college"
+        ],
+        [
+          "department",
+          "school"
+        ],
+        [
+          "college",
+          "school"
+        ]
+      ],
+      "directed": true,
+      "identityQualifierKeys": [],
+      "displayName": "隶属于",
+      "status": "active"
+    },
+    {
+      "predicate": "participates_in",
+      "endpoints": [
+        [
+          "student",
+          "research_project"
+        ],
+        [
+          "student",
+          "project_instance"
+        ]
+      ],
+      "directed": true,
+      "identityQualifierKeys": [],
+      "displayName": "参与项目",
+      "status": "active"
+    }
+  ],
+  "legacyAliases": {
+    "program": "academic_program",
+    "major": "academic_program",
+    "examination": "exam",
+    "project": "research_project"
+  },
+  "sourceAnchors": [
+    {
+      "entityType": "moyin_form_submission",
+      "projectionRole": "source_anchor",
+      "modelWritable": false,
+      "displayName": "表单提交来源锚点",
+      "status": "active"
+    }
+  ],
+  "evidenceSpan": {
+    "unit": "unicode_codepoint",
+    "maxItems": 16,
+    "minimumStart": 0
+  },
+  "normalization": "NFKC_trim_collapse_whitespace_ASCII_lower",
+  "schemaVersion": "entity-taxonomy-schema-v1",
+  "entityKinds": [
+    {
+      "entityKind": "person",
+      "displayName": "人物",
+      "status": "active"
+    },
+    {
+      "entityKind": "group",
+      "displayName": "群体",
+      "status": "active"
+    },
+    {
+      "entityKind": "organization",
+      "displayName": "组织",
+      "status": "active"
+    },
+    {
+      "entityKind": "academic_object",
+      "displayName": "教学对象",
+      "status": "active"
+    },
+    {
+      "entityKind": "project",
+      "displayName": "项目",
+      "status": "active"
+    },
+    {
+      "entityKind": "document",
+      "displayName": "文档",
+      "status": "active"
+    },
+    {
+      "entityKind": "concept",
+      "displayName": "概念",
+      "status": "active"
+    },
+    {
+      "entityKind": "place",
+      "displayName": "地点",
+      "status": "active"
+    },
+    {
+      "entityKind": "tool",
+      "displayName": "工具",
+      "status": "active"
+    },
+    {
+      "entityKind": "event",
+      "displayName": "事件",
+      "status": "active"
+    }
+  ]
+}

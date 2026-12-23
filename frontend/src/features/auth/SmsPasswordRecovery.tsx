@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { authApi, type AuthIdentity, type AuthRole } from "./authApi";
@@ -213,7 +214,7 @@ export function PhoneBindingButton({ role, label = "安全手机号", editing = 
       if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-  }}><section ref={dialogRef} tabIndex={-1} className="sms-recovery-card phone-security-dialog" role="dialog" aria-modal="true" aria-label={label}><div className="sms-dialog-heading"><span className="phone-security-icon"><BindingIcon name="shield" /></span><div><h2>{label}</h2><p>用于账户验证与密码找回</p></div><button type="button" aria-label="关闭" disabled={busy} onClick={close}>×</button></div>{loading ? <p>正在读取…</p> : error ? <p role="alert">{error}</p> : phone && !editing ? <BoundPhone role={role} phone={phone} onDone={close} onBusyChange={setBusy} /> : <SmsForm role={role} replacing={!!phone} onDone={close} onCancel={close} onBusyChange={setBusy} />}</section></div>, document.body)}</>;
+  }}><section ref={dialogRef} tabIndex={-1} className="sms-recovery-card phone-security-dialog" role="dialog" aria-modal="true" aria-label={label}><div className="sms-dialog-heading"><span className="phone-security-icon"><BindingIcon name="shield" /></span><div><h2>{label}</h2><p>用于账户验证与密码找回</p></div><DialogCloseButton type="button" aria-label="关闭" disabled={busy} onClick={close} /></div>{loading ? <p>正在读取…</p> : error ? <p role="alert">{error}</p> : phone && !editing ? <BoundPhone role={role} phone={phone} onDone={close} onBusyChange={setBusy} /> : <SmsForm role={role} replacing={!!phone} onDone={close} onCancel={close} onBusyChange={setBusy} />}</section></div>, document.body)}</>;
 }
 
 export function PasswordChangeButton({ role, onChanged, onClose, renderTrigger }: {
@@ -282,7 +283,7 @@ export function PasswordChangeButton({ role, onChanged, onClose, renderTrigger }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
   }}><section ref={dialogRef} tabIndex={-1} className="sms-recovery-card phone-security-dialog password-security-dialog" role="dialog" aria-modal="true" aria-label="修改密码">
-    <div className="sms-dialog-heading"><span className="phone-security-icon"><BindingIcon name="lock" /></span><div><h2>修改密码</h2><p>通过安全手机号验证身份</p></div><button type="button" aria-label="关闭" disabled={busy} onClick={close}>×</button></div>
+    <div className="sms-dialog-heading"><span className="phone-security-icon"><BindingIcon name="lock" /></span><div><h2>修改密码</h2><p>通过安全手机号验证身份</p></div><DialogCloseButton type="button" aria-label="关闭" disabled={busy} onClick={close} /></div>
     {loading ? <p>正在读取安全设置…</p> : error && !phone ? <p className="role-auth-error" role="alert">{error}</p> : !phone ? <><p className="sms-auth-note password-change-unbound">修改密码前，请先绑定安全手机号。</p><button type="button" className="sms-binding-button" onClick={close}>返回</button></> : <form className="sms-auth-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <div className="phone-binding-status"><div><small>验证码接收号码</small><strong>{phone}</strong></div><span><BindingIcon name="shield" />已绑定</span></div>
       <label><span className="binding-field-label"><BindingIcon name="code" />短信验证码</span><div className="sms-code-row"><BindingIcon name="message" /><input placeholder="输入 6 位验证码" required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} /><button type="button" disabled={busy || remaining > 0} onClick={() => void send()}><BindingIcon name="message" />{remaining ? `${remaining} 秒后重发` : "获取验证码"}</button></div></label>

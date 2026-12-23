@@ -44,6 +44,7 @@ export type BasicNodeKind = "answer_sheet" | "announcement" | "or_gate";
 export type FileParameters = FormParameters & {
   fileLimitMb: string;
   referenceAssets: NonNullable<AcademicFlowNode["referenceAssets"]>;
+  fileIdentityRule?: AcademicFlowNode["fileIdentityRule"];
 };
 export type FileParametersPolicy = { generation: number; params: FileParameters };
 
@@ -105,7 +106,12 @@ export type AnswerKeyPolicy = {
   updatedAt: string;
 };
 
+export type FlowVisibility = "private" | "organization" | "authenticated";
+export type RosterTeacher = { id: number; name: string; accountHint: string };
+export type DiscoverableFlow = { id: string; name: string; description: string; publishedAt: string; assigned: 0 | 1 };
+
 export type FlowRosterEntry = {
+  accountType?: "teacher";
   createdAt: string;
   id: number;
   name: string;
@@ -292,8 +298,17 @@ async function downloadRequest(
 }
 
 export const workflowApi = {
+  generateMemoryReviewRule(flowId: string, nodeKey: string, payload: { ruleText: string; modelCardId?: string }) {
+    return request<{ ruleText: string; modelCardId: string; model: string }>(
+      `/api/workflow-admin/${encodeURIComponent(flowId)}/nodes/${encodeURIComponent(nodeKey)}/memory-review/generate`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
   listWorkflowTemplates() {
     return request<WorkflowTemplate[]>("/api/workflow-templates");
+  },
+  listWorkspaceTemplates() {
+    return request<WorkflowTemplate[]>("/api/workspace/templates");
   },
   publishWorkflowTemplate(payload: { sourceFlowId: string; name: string; description: string }) {
     return request<{ id: string }>("/api/workflow-templates", {
@@ -408,6 +423,29 @@ export const workflowApi = {
   remove(serverId: string) {
     return request<void>(`/api/workflows/${serverId}`, { method: "DELETE" });
   },
+  discoverPublishedFlows(offset: number) {
+    return request<{ items: DiscoverableFlow[]; nextOffset: number | null }>(
+      `/api/workflows/discovery/published?offset=${offset}`,
+    );
+  },
+  getRosterVisibility(flowId: string) {
+    return request<{ visibility: FlowVisibility }>(`/api/workflows/${encodeURIComponent(flowId)}/roster/visibility`);
+  },
+  setRosterVisibility(flowId: string, visibility: "private" | "authenticated") {
+    return request<{ visibility: FlowVisibility }>(`/api/workflows/${encodeURIComponent(flowId)}/roster/visibility`, {
+      method: "PUT", body: JSON.stringify({ visibility }),
+    });
+  },
+  searchRosterTeachers(flowId: string, query: string) {
+    return request<{ items: RosterTeacher[] }>(
+      `/api/workflows/${encodeURIComponent(flowId)}/roster/teachers?query=${encodeURIComponent(query)}`,
+    );
+  },
+  addRosterTeachers(flowId: string, teacherIds: number[]) {
+    return request<FlowRoster>(`/api/workflows/${encodeURIComponent(flowId)}/roster/teachers`, {
+      method: "POST", body: JSON.stringify({ teacherIds }),
+    });
+  },
   getRoster(serverId: string) {
     return request<FlowRoster>(`/api/workflows/${encodeURIComponent(serverId)}/roster`);
   },
@@ -445,30 +483,30 @@ export const workflowApi = {
   },
   enterFlow(flowId: string) {
     return request<RuntimeFlowInstance>(
-      `/api/student/flows/${encodeURIComponent(flowId)}/enter`,
+      `/api/workflow-runtime/flows/${encodeURIComponent(flowId)}/enter`,
       { method: "POST" },
     );
   },
   getInstance(instanceId: string) {
     return request<RuntimeFlowInstance>(
-      `/api/student/flow-instances/${encodeURIComponent(instanceId)}`,
+      `/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}`,
     );
   },
   prepareMemoryFill(instanceId: string) {
     return request<RuntimeFlowInstance>(
-      `/api/student/flow-instances/${encodeURIComponent(instanceId)}/memory-fill/prepare`,
+      `/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}/memory-fill/prepare`,
       { method: "POST" },
     );
   },
   prefillForm(nodeInstanceId: string, signal?: AbortSignal) {
     return request<RuntimeFlowInstance>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/prefill`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/prefill`,
       { method: "POST", signal },
     );
   },
   saveNodeDraft(nodeInstanceId: string, payload: Record<string, unknown>, expectedDraftRevision?: number) {
     return request<RuntimeFlowInstance>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/draft`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/draft`,
       { method: "PUT", body: JSON.stringify({ payload, expectedDraftRevision }) },
     );
   },
@@ -479,24 +517,24 @@ export const workflowApi = {
     expectedDraftRevision?: number,
   ) {
     return request<RuntimeFlowInstance>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/submit`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/submit`,
       { method: "POST", body: JSON.stringify({ payload, idempotencyKey, expectedDraftRevision }) },
     );
   },
   createMemoryFillPreview(nodeInstanceId: string, operationId: string, fieldIds: string[], targetKind: "form" | "workbook") {
     return request<{ operationId: string; taskId?: string; status: MemoryFillPreviewResponse["status"] }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews`,
       { method: "POST", body: JSON.stringify({ operationId, fieldIds, targetKind }) },
     );
   },
   getMemoryFillPreview(nodeInstanceId: string, operationId: string) {
     return request<MemoryFillPreviewResponse>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
     );
   },
   cancelMemoryFillPreview(nodeInstanceId: string, operationId: string) {
     return request<{ operationId: string; status: MemoryFillPreviewResponse["status"] }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/previews/${encodeURIComponent(operationId)}`,
       { method: "DELETE" },
     );
   },
@@ -507,19 +545,19 @@ export const workflowApi = {
     expectedDraftRevision: number;
   }, signal?: AbortSignal) {
     return request<MemoryFillApplyReceipt>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications`,
       { method: "POST", body: JSON.stringify(payload), signal },
     );
   },
   getMemoryFillApplication(nodeInstanceId: string, operationId: string, signal?: AbortSignal) {
     return request<{ operationId: string; status: MemoryFillPreviewResponse["status"] | "processing"; receipt: MemoryFillApplyReceipt | null }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications/${encodeURIComponent(operationId)}`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-fill/applications/${encodeURIComponent(operationId)}`,
       { signal },
     );
   },
   retryAudit(nodeInstanceId: string) {
     return request<RuntimeFlowInstance>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/audit/retry`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/audit/retry`,
       { method: "POST" },
     );
   },
@@ -534,36 +572,36 @@ export const workflowApi = {
     },
   ) {
     return request<{ operationId: string; status: string; submissionId: string }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-consistency/confirm`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/memory-consistency/confirm`,
       { method: "POST", body: JSON.stringify(payload) },
     );
   },
   uploadFile(nodeInstanceId: string, file: File) {
     return request<UploadedFile>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/file`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/file`,
       { method: "POST", body: createFileUploadBody(file) },
     );
   },
   listScans(nodeInstanceId: string) {
     return request<RuntimeScanFile[]>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/scans`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/scans`,
     );
   },
   uploadScan(nodeInstanceId: string, file: File) {
     return request<RuntimeScanFile>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/scans`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/scans`,
       { method: "POST", body: createFileUploadBody(file) },
     );
   },
   deleteScan(nodeInstanceId: string, fileId: string) {
     return request<{ deleted: boolean }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/scans/${encodeURIComponent(fileId)}`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/scans/${encodeURIComponent(fileId)}`,
       { method: "DELETE" },
     );
   },
   reorderScans(nodeInstanceId: string, fileIds: string[]) {
     return request<RuntimeScanFile[]>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/scans/order`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/scans/order`,
       { method: "PUT", body: JSON.stringify({ fileIds }) },
     );
   },
@@ -574,7 +612,7 @@ export const workflowApi = {
       originalName: string;
       sizeBytes: number;
       url: string;
-    }>(`/api/student/files/${encodeURIComponent(fileId)}/download`);
+    }>(`/api/workflow-runtime/files/${encodeURIComponent(fileId)}/download`);
   },
   uploadNodeReference(flowId: string, nodeKey: string, file: File, replaceAssetId?: string) {
     const body = new FormData(); body.append("file", file);
@@ -606,12 +644,12 @@ export const workflowApi = {
   },
   getStudentAnnouncementFile(instanceId: string, nodeKey: string, assetId: string) {
     return request<{ assetId: string; originalName: string; contentType: string; sizeBytes: number }>(
-      `/api/student/flow-instances/${encodeURIComponent(instanceId)}/nodes/${encodeURIComponent(nodeKey)}/announcement-files/${encodeURIComponent(assetId)}`,
+      `/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}/nodes/${encodeURIComponent(nodeKey)}/announcement-files/${encodeURIComponent(assetId)}`,
     );
   },
   downloadStudentAnnouncementFile(instanceId: string, nodeKey: string, assetId: string) {
     return request<{ url: string; originalName: string }>(
-      `/api/student/flow-instances/${encodeURIComponent(instanceId)}/nodes/${encodeURIComponent(nodeKey)}/announcement-files/${encodeURIComponent(assetId)}/download`,
+      `/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}/nodes/${encodeURIComponent(nodeKey)}/announcement-files/${encodeURIComponent(assetId)}/download`,
     );
   },
   getTeacherContentImage(flowId: string, assetId: string) {
@@ -621,14 +659,14 @@ export const workflowApi = {
   },
   getStudentContentImage(instanceId: string, assetId: string) {
     return request<{ url: string }>(
-      `/api/student/flow-instances/${encodeURIComponent(instanceId)}/content-assets/${encodeURIComponent(assetId)}`,
+      `/api/workflow-runtime/flow-instances/${encodeURIComponent(instanceId)}/content-assets/${encodeURIComponent(assetId)}`,
     );
   },
   deleteNodeReference(flowId: string, nodeKey: string, assetId: string) {
     return request<{ referenceAsset: null }>(`/api/workflows/${encodeURIComponent(flowId)}/nodes/${encodeURIComponent(nodeKey)}/reference?asset_id=${encodeURIComponent(assetId)}`, { method: "DELETE" });
   },
   downloadNodeReference(nodeInstanceId: string) {
-    return request<{ url: string; originalName: string }>(`/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/reference/download`);
+    return request<{ url: string; originalName: string }>(`/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/reference/download`);
   },
   uploadNodeTemplate(flowId: string, nodeKey: string, file: File) {
     const body = new FormData();
@@ -646,25 +684,25 @@ export const workflowApi = {
   },
   downloadNodeTemplate(nodeInstanceId: string) {
     return request<{ originalName: string; sizeBytes: number; url: string }>(
-      `/api/student/node-instances/${encodeURIComponent(nodeInstanceId)}/template/download`,
+      `/api/workflow-runtime/node-instances/${encodeURIComponent(nodeInstanceId)}/template/download`,
       { method: "POST" },
     );
   },
   excelMemoryState(nodeId: string) {
-    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory`);
+    return request<ExcelMemoryState>(`/api/workflow-runtime/node-instances/${encodeURIComponent(nodeId)}/excel-memory`);
   },
   retryExcelMemory(nodeId: string) {
-    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/retry`, {
+    return request<ExcelMemoryState>(`/api/workflow-runtime/node-instances/${encodeURIComponent(nodeId)}/excel-memory/retry`, {
       method: "POST",
     });
   },
   acknowledgeExcelDownload(nodeId: string, kind: "original" | "copy", token: string) {
-    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/receipt`, {
+    return request<ExcelMemoryState>(`/api/workflow-runtime/node-instances/${encodeURIComponent(nodeId)}/excel-memory/${kind}/receipt`, {
       method: "POST", body: JSON.stringify({ token }),
     });
   },
   confirmExcelCopy(nodeId: string, fileId: string) {
-    return request<ExcelMemoryState>(`/api/student/node-instances/${encodeURIComponent(nodeId)}/excel-memory/confirm`, {
+    return request<ExcelMemoryState>(`/api/workflow-runtime/node-instances/${encodeURIComponent(nodeId)}/excel-memory/confirm`, {
       method: "POST", body: JSON.stringify({ fileId }),
     });
   },

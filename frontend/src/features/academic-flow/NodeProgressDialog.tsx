@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from "react";
 import { workflowApi, type NodeProgressData, type NodeProgressStudent, type NodeResetImpact } from "./api";
 
@@ -90,7 +91,7 @@ export function NodeProgressDialog({ versionId, nodeKey, onClose }: { versionId:
   }
   return <>
     <dialog className="node-progress-dialog" ref={dialog} onCancel={e => { e.preventDefault(); onClose(); }}>
-      <header><div><h2>节点进度管理</h2><p>{data?.title ?? "正在读取节点…"}</p></div><button type="button" aria-label="关闭进度管理" onClick={onClose}>×</button></header>
+      <header><div><h2>节点进度管理</h2><p>{data?.title ?? "正在读取节点…"}</p></div><DialogCloseButton type="button" aria-label="关闭进度管理" onClick={onClose} /></header>
       <nav><button type="button" className={!history ? "active" : ""} onClick={() => setHistory(false)}>学生进度</button><button type="button" className={history ? "active" : ""} onClick={() => setHistory(true)}>操作记录</button></nav>
       <section className="np-body">
         {error && <p className="np-error" role="alert">{error} <button type="button" onClick={() => void refresh()}>重新加载</button></p>}
@@ -102,10 +103,10 @@ export function NodeProgressDialog({ versionId, nodeKey, onClose }: { versionId:
           {!visible.length && <p className="np-empty">{loading ? "正在读取…" : "暂无匹配学生"}</p>}
           <p className="np-hint">仅显示已进入流程的学生。撤销会重置所选学生的当前节点及下游进度。</p>
         </>}
-      </section><footer><span role="status">{!history && copyStatus ? copyStatus : `仅管理当前节点 · ${students.length} 位学生`}</span><button type="button" onClick={onClose}>关闭</button></footer>
+      </section><footer><span role="status">{!history && copyStatus ? copyStatus : `仅管理当前节点 · ${students.length} 位学生`}</span><DialogCloseButton onClick={onClose} /></footer>
     </dialog>
     <dialog ref={actionDialog} className="node-progress-dialog np-confirm" onCancel={e => { e.preventDefault(); closeAction(); }}>
-      <header><div><h2>撤销节点通过</h2><p>{action?.student.name} · {action?.student.studentNo}</p></div><button type="button" disabled={busy} aria-label="关闭确认" onClick={closeAction}>×</button></header>
+      <header><div><h2>撤销节点通过</h2><p>{action?.student.name} · {action?.student.studentNo}</p></div><DialogCloseButton type="button" disabled={busy} aria-label="关闭确认" onClick={closeAction} /></header>
       <section className="np-body">
         {actionError && <p className="np-error" role="alert">{actionError}</p>}
         {action?.kind === "reset" ? <>

@@ -25,11 +25,11 @@ TABLE_POLICIES: dict[str, TablePolicy] = {
     "flow_assets": TablePolicy(),
     "flow_versions": TablePolicy(deletable=True),
     "flows": TablePolicy(
-        frozenset({"name", "description", "owner_id", "status", "draft_config"}),
+        frozenset({"name", "description", "status"}),
         deletable=True,
     ),
     "flow_groups": TablePolicy(deletable=True),
-    "node_drafts": TablePolicy(frozenset({"payload"}), deletable=True),
+    "node_drafts": TablePolicy(deletable=True),
     "node_instances": TablePolicy(
         frozenset({"status", "opened_at", "submitted_at", "approved_at", "attempt_no"}),
         deletable=True,
@@ -46,6 +46,7 @@ TABLE_POLICIES: dict[str, TablePolicy] = {
         frozenset({"employee_no", "name", "status"})
     ),
     "teacher_sessions": TablePolicy(deletable=True),
+    "schema_migrations": TablePolicy(),
 }
 
 # Unified task records use the same tables as legacy workflows. Keep the raw
@@ -56,6 +57,7 @@ _LEGACY_TASK_ROWS = {
     "flows": "authoring_mode = 'legacy'",
     "flow_roster_entries": "binding_state = 'legacy'",
     "flow_versions": "flow_id IN (SELECT id FROM flows WHERE authoring_mode = 'legacy')",
+    "flow_assets": "flow_id IN (SELECT id FROM flows WHERE authoring_mode = 'legacy')",
     "flow_instances": "assignment_id IS NULL",
     "node_instances": f"flow_instance_id IN ({_LEGACY_INSTANCE_IDS})",
     "node_deadline_overrides": f"flow_instance_id IN ({_LEGACY_INSTANCE_IDS})",
@@ -71,9 +73,11 @@ SENSITIVE_COLUMNS = frozenset({
     "token_hash",
     "token_value",
     "keys_json",
+    "draft_config", "source_documents_json", "authoring_meta_json", "config_snapshot",
+    "payload", "payload_snapshot", "memory_fill_json", "storage_key",
+    "before_data", "after_data", "reason", "idempotency_key",
 })
 REDACTED_VALUE = "******"
-PRIVATE_FILE_TABLES = {"teacher_drive_files", "task_file_snapshots", "user_file_operations"}
 
 
 class DatabaseAdminError(ValueError):
@@ -183,17 +187,14 @@ def update_admin_row(
         ).fetchone()
         if before is None:
             raise KeyError(table)
+        if table == "teacher_accounts" and before["role"] == "super_admin":
+            raise DatabaseAdminError("系统管理员账号受保护")
         if table == 'flows' and before['kind'] == 'template':
             raise DatabaseAdminError('固定模板不可在数据库编辑器中修改，请使用模板库管理上下架')
         connection.execute(
             f"UPDATE {_quoted_identifier(table)} SET {set_clause} WHERE {where_clause}",
             [*changes.values(), *key_values],
         )
-        if table == "node_drafts" and "payload" in changes:
-            connection.execute(
-                "UPDATE node_drafts SET memory_fill_json='{}', revision=revision+1 WHERE " + where_clause,
-                key_values,
-            )
         after = connection.execute(
             f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
         ).fetchone()
@@ -370,7 +371,7 @@ def _table_names(connection: sqlite3.Connection) -> list[str]:
     rows = connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
     ).fetchall()
-    return [str(row["name"]) for row in rows if row["name"] not in PRIVATE_FILE_TABLES]
+    return [str(row["name"]) for row in rows if row["name"] in TABLE_POLICIES]
 
 
 def _policy(connection: sqlite3.Connection, table: str) -> TablePolicy:

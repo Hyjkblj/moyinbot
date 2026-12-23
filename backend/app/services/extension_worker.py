@@ -6,6 +6,7 @@ from app.services.unified_memory_delivery import dispatch_unified_memory
 from app.repositories.bot_outbox import ingest_business_events
 from app.repositories.sequence_sources import reconcile_task_sources, ingest_task_audits, reconcile_private_state
 from app.repositories.memory_flow_sessions import drain_flow_session_outbox
+from app.repositories.memory_flow_event_outbox import dispatch_pending as dispatch_memory_flow_events
 from app.repositories.memory_document_sources import reconcile_source_memories
 from app.repositories.cognitive_sequence import maintain_archive
 from app.repositories.student_assessment import (
@@ -48,6 +49,7 @@ def _discover_history_backfill():
 
 async def run_extension_worker(stop: asyncio.Event):
     from app.services.memory_agent_worker import run_memory_agent_worker
+    from app.services.student_memory_graph_worker import run_student_memory_graph_worker
     from app.services.memory_agent_fill_worker import run_memory_fill_worker
     from app.services.memory_fill_application_worker import run_memory_fill_application_worker
     from app.services.memory_prefill_worker import run_memory_prefill_worker
@@ -78,11 +80,16 @@ async def run_extension_worker(stop: asyncio.Event):
         run_content_template_worker(stop), name="content-template-worker",
     )
     excel_memory_task = asyncio.create_task(run_excel_memory_worker(stop), name="excel-memory-worker")
+    graph_projection_task = asyncio.create_task(
+        run_student_memory_graph_worker(stop), name="student-memory-graph-worker",
+    )
     try:
         while not stop.is_set():
             for operation in (dispatch_unified_memory, ingest_business_events, maintenance, ingest_task_audits,
                               reconcile_task_sources, reconcile_private_state,
-                              drain_flow_session_outbox, reconcile_source_memories, maintain_archive,
+                              drain_flow_session_outbox, dispatch_memory_flow_events,
+                              drain_flow_session_outbox,
+                              reconcile_source_memories, maintain_archive,
                               _discover_history_backfill):
                 try:
                     await asyncio.to_thread(operation)
@@ -93,6 +100,11 @@ async def run_extension_worker(stop: asyncio.Event):
             except TimeoutError:
                 pass
     finally:
+        graph_projection_task.cancel()
+        try:
+            await graph_projection_task
+        except asyncio.CancelledError:
+            pass
         excel_memory_task.cancel()
         await asyncio.gather(excel_memory_task, return_exceptions=True)
         memory_task.cancel()

@@ -10,7 +10,7 @@ from app.core.database import get_connection, initialize_database
 from app.main import app
 from app.repositories import database_admin
 from app.services.security import create_session, create_teacher_session, hash_password, utc_now, utc_now_iso
-from tests.teacher_auth_helpers import provision_teacher
+from tests.teacher_auth_helpers import login_teacher, provision_teacher
 
 
 @pytest.fixture
@@ -214,6 +214,77 @@ def test_student_unified_account_can_own_academic_flows(client, monkeypatch):
         assert receiver.get(f"/api/workflow-runtime/flow-instances/{instance_id}").status_code == 404
         assert receiver.post(submit_url, json=submit).status_code == 404
         assert client.get(f"/api/workflow-admin/node-instances/{node_id}/submission-detail").status_code == 404
+
+
+def test_unified_user_context_contains_identity_generation_and_membership(client, monkeypatch):
+    from app.repositories import organizations
+
+    monkeypatch.setattr(settings, "unified_identity_read", True)
+    monkeypatch.setattr(settings, "unified_identity_write", True)
+    monkeypatch.setattr(settings, "unified_task_visibility", True)
+    with get_connection() as db:
+        db.execute("UPDATE student_accounts SET must_change_password=0, phone='13800000000'")
+    login_response = login(client, "同名用户", "00017", "123")
+    assert login_response.status_code == 200
+    expected_membership = {
+        "organizationRevision": 7,
+        "directIds": ["org-test"],
+        "ancestorIds": ["org-root", "org-test"],
+    }
+    monkeypatch.setattr(organizations, "scope", lambda user_id, generation: expected_membership)
+
+    response = client.get("/api/me")
+
+    assert response.status_code == 200, response.text
+    context = response.json()
+    assert context["userId"].startswith("u_")
+    assert context["userGeneration"].startswith("g_")
+    assert context["accountType"] == "student"
+    assert context["accountId"] > 0
+    assert len(context["accountGeneration"]) == 24
+    assert context["organizationMemberships"] == ["org-test"]
+    assert context["organizationRevision"] == 7
+    assert isinstance(context["capabilities"], list)
+
+
+def test_unified_workflow_runtime_runs_a_form_for_a_teacher_receiver(client, monkeypatch):
+    monkeypatch.setattr(settings, "unified_identity_read", True)
+    monkeypatch.setattr(settings, "unified_identity_write", True)
+    login_teacher(client, employee_no="00017", name="同名用户", password="TeacherPass1")
+
+    flow = client.post("/api/workflows", json={"name": "统一表单流程"}).json()
+    config = {
+        "nodes": [{
+            "id": "form-1", "kind": "form", "title": "基本信息",
+            "requirement": "请填写姓名", "infoFields": ["姓名"], "autoApprove": True,
+        }],
+        "edges": [],
+    }
+    assert client.put(f"/api/workflows/{flow['id']}/draft", json={"config": config}).status_code == 200
+    candidates = client.get(f"/api/workflows/{flow['id']}/roster/teachers", params={"query": "00017"})
+    assert candidates.status_code == 200, candidates.text
+    assigned = client.post(f"/api/workflows/{flow['id']}/roster/teachers", json={
+        "teacherIds": [candidates.json()["items"][0]["id"]],
+    })
+    assert assigned.status_code == 200, assigned.text
+    published = client.post(f"/api/workflows/{flow['id']}/publish")
+    assert published.status_code == 201, published.text
+
+    entered = client.post(f"/api/workflow-runtime/flows/{flow['id']}/enter")
+
+    assert entered.status_code == 200, entered.text
+    node = entered.json()["nodeInstances"][0]
+    submitted = client.post(f"/api/workflow-runtime/node-instances/{node['id']}/submit", json={
+        "payload": {"姓名": "统一用户"}, "idempotencyKey": "unified-form-submit",
+    })
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["nodeInstances"][0]["submission"] == {"姓名": "统一用户"}
+    assert submitted.json()["status"] == "completed"
+    with get_connection() as db:
+        events = [row[0] for row in db.execute(
+            "SELECT action FROM audit_logs WHERE entity_type='unified_task_event' ORDER BY id"
+        )]
+    assert events[-2:] == ["task.submitted", "task.completed"]
 
 
 def test_historical_flow_publisher_is_backfilled_without_changing_its_id(client, monkeypatch):

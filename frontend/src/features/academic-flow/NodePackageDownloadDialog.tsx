@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -168,7 +169,7 @@ export function NodePackageDownloadDialog({
             <h2 id="node-package-dialog-title">{options?.nodeTitle ?? "加载中…"}</h2>
             <p>{options ? `节点资料下载 · ${options.flowName} · 当前发布版本` : "正在读取下载范围"}</p>
           </div>
-          <button aria-label="关闭下载弹窗" disabled={downloading} onClick={onClose} type="button">×</button>
+          <DialogCloseButton aria-label="关闭下载弹窗" disabled={downloading} onClick={onClose} type="button" />
         </header>
 
         <div className="node-package-dialog-body">

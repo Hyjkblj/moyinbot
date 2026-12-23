@@ -64,7 +64,7 @@ def set_blueprint_active(blueprint_id: str, active: bool, actor_id: int) -> None
         )
 
 
-def use_blueprint(blueprint_id: str, teacher_id: int) -> dict[str, object]:
+def use_blueprint(blueprint_id: str, teacher_id: int | str) -> dict[str, object]:
     with get_connection() as connection:
         template = connection.execute(
             "SELECT * FROM flows WHERE id = ? AND kind = 'template' AND is_shared = 1 AND status != 'archived'",

@@ -194,6 +194,9 @@ def freeze_subject(role, account_id, deletion_spec=None):
     tx = current_state()
     subject = subject_key(role, account_id, allow_frozen=True, allow_inactive=True)
     intent = tx.get("deletions/" + subject, {"status": "deleting", "at": datetime.now(UTC).isoformat()})
+    if role == "student":
+        from app.repositories.student_memory_graph_cache import remove_snapshot
+        remove_snapshot(subject)
     if deletion_spec is not None:
         intent["deleteSpec"] = deletion_spec
     tx.put("deletions/" + subject, intent)
@@ -252,6 +255,9 @@ def purge_subject(subject):
                     })
             tx.delete(key)
     tx.put("deletions/" + subject, {"status": "purged", "at": datetime.now(UTC).isoformat()})
+    if subject.startswith("student:"):
+        from app.repositories.student_memory_graph_cache import remove_snapshot
+        remove_snapshot(subject)
     # The command dispatcher checkpoints after committing this entire JSON
     # transaction; compaction must never precede the deletion's durable commit.
     tx.checkpoint_requested = True

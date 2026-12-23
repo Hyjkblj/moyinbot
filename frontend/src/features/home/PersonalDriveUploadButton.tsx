@@ -2,7 +2,10 @@ import { useRef, useState } from "react";
 import { workflowApi } from "../academic-flow/api";
 import { SidebarActionIcon } from "./SidebarActionIcon";
 
-export function PersonalDriveUploadButton({ onUploaded }: { onUploaded: () => void }) {
+export function PersonalDriveUploadButton({ onUploaded, uploadFile = workflowApi.uploadPersonalFile }: {
+  onUploaded: () => void;
+  uploadFile?: (file: File) => Promise<unknown>;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -15,7 +18,7 @@ export function PersonalDriveUploadButton({ onUploaded }: { onUploaded: () => vo
     }
     setUploading(true);
     try {
-      await workflowApi.uploadPersonalFile(file);
+      await uploadFile(file);
       onUploaded();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "上传失败，请重试");

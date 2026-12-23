@@ -3,15 +3,16 @@ import json
 from uuid import uuid4
 
 from app.domain.content_templates import enabled
+from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
 from app.domain.node_assets import node_asset_references
-from app.domain.task_access import TaskError
-from app.domain.workflow import confirmation_requires_scans
+from app.domain.task_access import TaskError, may_show_publisher_result
+from app.domain.workflow_capabilities import capability_diagnostics
 from app.domain.workflow_runtime import pending_node_status
 from app.repositories.branch_state import resolve_routes, sync_branch_states
 from app.repositories.flow_runtime_state import (
     advance_downstream, complete_flow_if_ready, effective_deadline, initialize_node_instances, version_config,
 )
-from app.repositories.private_tasks import task_transaction
+from app.repositories.private_tasks import record_task_event, task_transaction
 from app.services.security import utc_now_iso
 
 ASSIGNMENTS = """
@@ -20,7 +21,7 @@ ASSIGNMENTS = """
     JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
     LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.assignment_id=r.id
         AND i.receiver_user_id=r.receiver_user_id AND i.receiver_user_generation=r.receiver_user_generation
-    WHERE f.kind='normal' AND f.authoring_mode='legacy' AND f.status='published'
+    WHERE f.kind='normal' AND f.status='published'
       AND r.binding_state='bound' AND r.status='active'
       AND r.receiver_user_id=? AND r.receiver_user_generation=?
 """
@@ -41,35 +42,65 @@ def assignments(user):
             ORDER BY v.published_at DESC, f.id""", pair(user))]
 
 
-def unsupported_capabilities(config):
-    capabilities = []
+def unsupported_capability_diagnostics(config):
+    """Return actionable gaps in the current unified executor's handlers."""
+    diagnostics = capability_diagnostics(config)
+    if not isinstance(config, dict) or not isinstance(config.get("nodes"), list):
+        return diagnostics
+
+    def add_feature(node_id, node_type, feature, processor):
+        diagnostics.append({
+            "nodeId": str(node_id),
+            "nodeType": str(node_type),
+            "feature": feature,
+            "processor": processor,
+            "reason": "missing_processor",
+        })
+
     if enabled(config, "description"):
-        capabilities.append("flow.description")
+        add_feature("workflow", "workflow", "description", "flow_description")
     for node in config["nodes"]:
+        if not isinstance(node, dict):
+            continue
         node_id = str(node.get("id", "unknown"))
         kind = node.get("kind")
-        if kind not in {"confirmation", "announcement"}:
-            capabilities.append(f"node:{node_id}:{kind}")
-        if confirmation_requires_scans(node):
-            capabilities.append(f"node:{node_id}:scan_audit")
+        if node.get("scanAuditEnabled") is True:
+            add_feature(node_id, kind, "scan_audit", "scan_audit")
         if node_asset_references(node):
-            capabilities.append(f"node:{node_id}:assets")
+            add_feature(node_id, kind, "assets", "task_asset_snapshot")
         if enabled(node, "requirement"):
-            capabilities.append(f"node:{node_id}:requirement")
+            add_feature(node_id, kind, "requirement", "node_requirement")
+        if node.get("autoApprove") is False or node.get("manualReview") is True:
+            add_feature(node_id, kind, "manual_review", "review_assignment")
         if node.get("auditScriptId"):
-            capabilities.append(f"node:{node_id}:audit_script")
+            add_feature(node_id, kind, "audit_script", "audit_script")
         if node.get("fileReviewSteps"):
-            capabilities.append(f"node:{node_id}:file_review")
-    return capabilities
+            add_feature(node_id, kind, "file_review", "file_review")
+        if node.get("memoryFill") is not None:
+            add_feature(node_id, kind, "memory_prefill", "memory_prefill")
+    return diagnostics
+
+
+def unsupported_capabilities(config):
+    """Return a compact list for callers that need a readable summary."""
+    return [
+        f"node:{item['nodeId']}:{item['nodeType']}:{item.get('feature') or item['reason']}"
+        for item in unsupported_capability_diagnostics(config)
+    ]
 
 
 def require_supported(config):
-    unsupported = unsupported_capabilities(config)
-    if unsupported:
+    diagnostics = unsupported_capability_diagnostics(config)
+    if diagnostics:
+        summary = ",".join(
+            f"{item['nodeId']}({item['nodeType']})/{item.get('processor') or item['reason']}"
+            for item in diagnostics[:20]
+        )
         raise TaskError(
             422,
             "UNSUPPORTED_CAPABILITY",
-            "统一办理能力尚未覆盖：" + ",".join(unsupported[:20]),
+            "统一办理缺少节点处理器：" + summary,
+            diagnostics=diagnostics,
         )
 
 
@@ -82,6 +113,7 @@ def enter(user, flow_id):
         if target is None:
             raise KeyError(flow_id)
         config = version_config(db, target["version_id"])
+        require_supported(config)
         if target["instance_id"]:
             return target["instance_id"]
         instance_id, now = str(uuid4()), utc_now_iso()
@@ -118,23 +150,99 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         deadline = effective_deadline(db, instance_id, row["version_id"], state["node_key"])
         _, _, ready = resolve_routes(db, instance_id, config)
         status = pending_node_status(state["node_key"] in ready, node.get("startAt"), deadline, kind=node["kind"])
-        confirmed = payload.get("confirmed")
-        if set(payload) - {"confirmed"} or (confirmed is not None and type(confirmed) is not bool):
-            raise TaskError(422, "INVALID_SUBMISSION", "当前节点只接受确认操作")
+        try:
+            if node["kind"] == "form":
+                payload = normalize_form_answers(node, payload, strict=operation is not None)
+            elif node["kind"] == "branch":
+                from app.domain.workflow_runtime import validate_submission
+
+                if operation is not None:
+                    validate_submission(node, payload)
+                else:
+                    branch_id = payload.get("branchId")
+                    valid_ids = {option["id"] for option in node.get("branches", [])}
+                    if set(payload) - {"branchId"} or (branch_id is not None and branch_id not in valid_ids):
+                        raise ValueError("请选择一个有效分支后再提交")
+            elif node["kind"] == "file":
+                file_value = payload.get("file")
+                if file_value is not None and not isinstance(file_value, dict):
+                    raise ValueError("文件信息无效")
+            elif node["kind"] == "or_gate":
+                from app.domain.workflow_runtime import validate_submission
+
+                validate_submission(node, payload)
+            elif node["kind"] == "announcement":
+                if set(payload) - {"confirmed"} or (
+                    "confirmed" in payload and type(payload["confirmed"]) is not bool
+                ):
+                    raise ValueError("公告节点只接受阅读确认")
+            else:
+                confirmed = payload.get("confirmed")
+                if set(payload) - {"confirmed"} or (confirmed is not None and type(confirmed) is not bool):
+                    raise ValueError("当前节点只接受确认操作")
+        except FormAnswerValidationError as exc:
+            raise TaskError(422, "INVALID_SUBMISSION", "表单内容未通过校验", diagnostics=[
+                {"fieldId": field, "reason": message} for field, message in exc.field_errors.items()
+            ]) from exc
+        except ValueError as exc:
+            raise TaskError(422, "INVALID_SUBMISSION", str(exc)) from exc
         if operation is not None:
-            if confirmed is False:
+            if node["kind"] in {"confirmation", "announcement"} and payload.get("confirmed") is False:
                 raise TaskError(422, "INVALID_SUBMISSION", "请确认后再提交")
-            payload = {"confirmed": True}
+            if node["kind"] in {"confirmation", "announcement"}:
+                payload = {"confirmed": True}
+            if node["kind"] == "file":
+                file_value = payload.get("file")
+                file_id = file_value.get("fileId") if isinstance(file_value, dict) else None
+                if not file_id:
+                    raise TaskError(422, "FILE_REQUIRED", "请先上传文件再提交")
+                duplicate = db.execute(
+                    "SELECT payload_snapshot FROM node_submissions WHERE node_instance_id=? AND idempotency_key=?",
+                    (node_id, operation),
+                ).fetchone()
+                if duplicate:
+                    previous = json.loads(duplicate["payload_snapshot"])
+                    previous_file = previous.get("file") if isinstance(previous, dict) else None
+                    if isinstance(previous_file, dict) and previous_file.get("fileId") == str(file_id):
+                        return instance_id
+                    raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
+                owned_file = db.execute(
+                    """SELECT id, original_name, content_type, size_bytes, sha256, etag
+                       FROM student_uploaded_files
+                       WHERE id=? AND node_instance_id=? AND submission_id IS NULL
+                         AND student_account_id=(SELECT student_account_id FROM flow_instances WHERE id=?)""",
+                    (str(file_id), node_id, instance_id),
+                ).fetchone()
+                if owned_file is None:
+                    raise TaskError(409, "FILE_NOT_AVAILABLE", "文件不存在、已提交或已失效")
+                from app.domain.workflow_runtime import validate_file_metadata
+
+                try:
+                    validate_file_metadata(node, owned_file["original_name"], owned_file["size_bytes"])
+                except ValueError as exc:
+                    raise TaskError(422, "INVALID_SUBMISSION", str(exc)) from exc
+                # Freeze server-owned metadata into the submission. Client
+                # supplied names, sizes and hashes are never trusted as the
+                # attachment snapshot.
+                payload["file"] = {
+                    "fileId": owned_file["id"],
+                    "name": owned_file["original_name"],
+                    "contentType": owned_file["content_type"],
+                    "size": owned_file["size_bytes"],
+                    "sha256": owned_file["sha256"],
+                    "etag": owned_file["etag"],
+                }
         snapshot = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         if operation is not None:
-            duplicate = db.execute(
-                "SELECT payload_snapshot FROM node_submissions WHERE node_instance_id=? AND idempotency_key=?",
-                (node_id, operation),
-            ).fetchone()
-            if duplicate:
-                if json.loads(duplicate["payload_snapshot"]) != payload:
-                    raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
-                return instance_id
+            if node["kind"] != "file":
+                duplicate = db.execute(
+                    "SELECT payload_snapshot FROM node_submissions WHERE node_instance_id=? AND idempotency_key=?",
+                    (node_id, operation),
+                ).fetchone()
+                if duplicate:
+                    if json.loads(duplicate["payload_snapshot"]) != payload:
+                        raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
+                    return instance_id
         if status != "available" or state["status"] not in {"available", "draft", "locked", "scheduled", "expired"}:
             raise TaskError(409, "NODE_NOT_EDITABLE", "当前节点不可提交或保存")
         draft = db.execute("SELECT revision FROM node_drafts WHERE node_instance_id=?", (node_id,)).fetchone()
@@ -152,18 +260,67 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
             db.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
         else:
             attempt = state["attempt_no"] + 1
+            submission_id = str(uuid4())
             db.execute(
                 """INSERT INTO node_submissions
-                   (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at,acceptance_kind)
-                   VALUES (?,?,?,?,?,'approved',?,'self_submitted')""",
-                (str(uuid4()), node_id, attempt, operation, snapshot, now),
+                   (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at,
+                    acceptance_kind,result_disclosure_json)
+                   VALUES (?,?,?,?,?,'approved',?,'self_submitted',?)""",
+                (
+                    submission_id, node_id, attempt, operation, snapshot, now,
+                    json.dumps({
+                        "resultVisibility": node.get("resultVisibility"),
+                        "taskVersionId": row["version_id"],
+                    }, ensure_ascii=False, sort_keys=True),
+                ),
             )
             db.execute("DELETE FROM node_drafts WHERE node_instance_id=?", (node_id,))
             db.execute(
                 "UPDATE node_instances SET status='approved',attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",
                 (attempt, now, now, node_id),
             )
+            if node["kind"] == "file":
+                db.execute(
+                    "UPDATE student_uploaded_files SET submission_id=? WHERE id=? AND submission_id IS NULL",
+                    (submission_id, str(payload["file"]["fileId"])),
+                )
             advance_downstream(db, instance_id, row["version_id"], config)
             complete_flow_if_ready(db, instance_id, now)
+            task = db.execute("SELECT * FROM flows WHERE id=(SELECT flow_id FROM flow_versions WHERE id=?)",
+                              (row["version_id"],)).fetchone()
+            assignment = db.execute("SELECT * FROM flow_roster_entries WHERE id=(SELECT assignment_id FROM flow_instances WHERE id=?)",
+                                    (instance_id,)).fetchone()
+            references = {
+                "instanceId": instance_id,
+                "nodeInstanceId": node_id,
+                "submissionId": submission_id,
+                "attemptNo": attempt,
+                "sourceRevision": attempt,
+                "acceptanceKind": "self_submitted",
+            }
+            if task is not None and assignment is not None:
+                record_task_event(
+                    db, user, pair(user), task, "task.submitted", operation=operation,
+                    version_id=row["version_id"], now=now, assignment=assignment, **references,
+                )
+                status_row = db.execute("SELECT status FROM flow_instances WHERE id=?", (instance_id,)).fetchone()
+                if status_row is not None and status_row["status"] == "completed":
+                    record_task_event(
+                        db, user, pair(user), task, "task.completed", operation=operation,
+                        version_id=row["version_id"], now=now, assignment=assignment, **references,
+                    )
+                publisher = (task["publisher_user_id"], task["publisher_user_generation"])
+                if publisher[0] and publisher[1]:
+                    publisher_refs = {
+                        "operation": operation,
+                        "version_id": row["version_id"],
+                        "now": now,
+                        "assignment": assignment,
+                    }
+                    if may_show_publisher_result(node):
+                        publisher_refs.update(references)
+                    record_task_event(
+                        db, user, publisher, task, "task.submission_received", **publisher_refs,
+                    )
         db.execute("UPDATE flow_instances SET last_active_at=? WHERE id=?", (now, instance_id))
         return instance_id

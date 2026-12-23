@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { DocxPreview } from "./DocxPreview";
 import { PdfPreview } from "./PdfPreview";
 import { saveDownload } from "./download";
@@ -195,7 +196,7 @@ export function FileReviewDialog({ versionId, nodeKey, onClose, initialStudentNo
       event.preventDefault();
       if (!actionInFlight.current && !downloading) onClose();
     }}>
-    <header><div><h2>人工审核</h2><p>{queue?.title ?? "材料节点"}</p></div><button type="button" disabled={busy || downloading} aria-label="关闭人工审核" onClick={onClose}>×</button></header>
+    <header><div><h2>人工审核</h2><p>{queue?.title ?? "材料节点"}</p></div><DialogCloseButton type="button" disabled={busy || downloading} aria-label="关闭人工审核" onClick={onClose} /></header>
     {error ? <p className="dialog-error" role="alert">{error}</p> : null}
     <div className="manual-review-layout">
       <aside className="file-review-sidebar">

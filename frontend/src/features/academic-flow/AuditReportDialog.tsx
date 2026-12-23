@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
@@ -23,7 +24,7 @@ export function AuditReportDialog({ dialogRef, title, subtitle, passed, reviewed
     <header>
       <span className="audit-report-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 12h8M8 16h6" /></svg></span>
       <div className="audit-report-heading"><h3>{title}</h3><p>{subtitle}</p></div>
-      <button type="button" className="audit-report-close" aria-label="关闭报告" onClick={close}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M16 4 4 16" /></svg></button>
+      <DialogCloseButton type="button" className="audit-report-close" aria-label="关闭报告" onClick={close} />
     </header>
     <div className="audit-report-meta">
       <span className={`audit-report-status ${passed === true ? "is-passed" : passed === false ? "is-rejected" : ""}`}>{passed === true ? "通过" : passed === false ? "未通过" : "未记录结论"}</span>

@@ -1,8 +1,21 @@
 import type { FormFieldConfig } from "../../types";
+import { memoryAuditLabels, type MemoryAuditField } from "./runtimeTypes";
 import {
   formatFormAnswer,
   normalizeFormFields,
 } from "./formFields";
+
+type MemoryFillField = { fieldId: string; status: "active" | "proposed"; sourceDescription: string };
+
+function MemoryFieldLabels({ memory, audit }: {
+  memory?: MemoryFillField;
+  audit?: MemoryAuditField["status"];
+}) {
+  return <>
+    {memory ? <span className={`runtime-memory-fill-tag ${memory.status}`}>记忆填写</span> : null}
+    {audit === "conflict" ? <span className="runtime-memory-fill-tag memory-audit-tag conflict">与历史记忆冲突</span> : null}
+  </>;
+}
 
 export function RuntimeFormFields({
   disabled = false,
@@ -12,6 +25,7 @@ export function RuntimeFormFields({
   onUpdate,
   payload,
   memoryFill = [],
+  memoryAudit = [],
 }: {
   disabled?: boolean;
   errors: Record<string, string>;
@@ -19,14 +33,17 @@ export function RuntimeFormFields({
   onBlur: (fieldId: string) => void;
   onUpdate: (answerKey: string, value: unknown, fieldId: string) => void;
   payload: Record<string, unknown>;
-  memoryFill?: { fieldId: string; status: "active" | "proposed"; sourceDescription: string }[];
+  memoryAudit?: MemoryAuditField[];
+  memoryFill?: MemoryFillField[];
 }) {
+  const auditByField = new Map(memoryAudit.map((item) => [item.locator.fieldId, item.status]));
   const memoryFillByField = new Map(memoryFill.map((item) => [item.fieldId, item]));
   return (
     <div className="runtime-form-fields">
       {normalizeFormFields(fields).map((field) => {
         const error = errors[field.id];
         const memory = memoryFillByField.get(field.id);
+        const audit = auditByField.get(field.id);
         const errorId = `runtime-field-error-${field.id}`;
         const rawValue = payload[field.answerKey];
         const answer = asRecord(rawValue);
@@ -48,9 +65,7 @@ export function RuntimeFormFields({
           >
             <div className="runtime-form-field-label">
               <strong>{field.label}</strong>
-              {memory ? (
-                <span className={`runtime-memory-fill-tag ${memory.status}`}>记忆填写</span>
-              ) : null}
+              <MemoryFieldLabels memory={memory} audit={audit} />
             </div>
             {memory ? (
               <small className="runtime-memory-fill-source">
@@ -144,15 +159,24 @@ export function RuntimeFormFields({
 export function ReadonlyFormFields({
   fields,
   payload,
+  memoryFill = [],
+  memoryAudit = [],
 }: {
   fields: FormFieldConfig[];
   payload: Record<string, unknown>;
+  memoryFill?: MemoryFillField[];
+  memoryAudit?: MemoryAuditField[];
 }) {
+  const auditByField = new Map(memoryAudit.map((item) => [item.locator.fieldId, item.status]));
+  const memoryFillByField = new Map(memoryFill.map((item) => [item.fieldId, item]));
   return (
     <section className="runtime-readonly-submission">
       {normalizeFormFields(fields).map((field) => (
         <div className={`runtime-readonly-field${field.type === "textarea" || formatFormAnswer(field, payload[field.answerKey]).length > 60 ? " is-long" : ""}`} key={field.id}>
-          <small>{field.label}</small>
+          <div className="runtime-form-field-label">
+            <small>{field.label}</small>
+            <MemoryFieldLabels memory={memoryFillByField.get(field.id)} audit={auditByField.get(field.id)} />
+          </div>
           <strong>{formatFormAnswer(field, payload[field.answerKey])}</strong>
         </div>
       ))}

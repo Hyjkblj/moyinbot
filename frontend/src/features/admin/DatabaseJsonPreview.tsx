@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef } from "react";
 
 export function formatJsonContainer(value: string): string | null {
@@ -43,7 +44,7 @@ export function DatabaseJsonPreview({
           <h2 id="database-json-preview-title">{field}</h2>
           <p>JSON 只读预览</p>
         </div>
-        <button type="button" aria-label="关闭 JSON 预览" onClick={onClose} autoFocus>×</button>
+        <DialogCloseButton type="button" aria-label="关闭 JSON 预览" onClick={onClose} autoFocus />
       </header>
       <pre tabIndex={0} aria-label={`${field} JSON 内容`}><code>{tokens.map((token, index) => {
         if (index % 2 === 0) return token;

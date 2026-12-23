@@ -101,6 +101,7 @@ def _private_source_scope(subject: str, account_id: int, fields: list[dict],
 def _target_snapshot(connection, node_instance_id: str, account_id: int, field_ids: list[str] | None,
                      target_kind: str, *, default_prefill: bool = False):
     identity = personal_filling._web_identity(connection, node_instance_id, account_id)
+    identity["student_account_id"] = account_id
     instance_id, version_id, node_key = (identity[key] for key in ("instance_id", "version_id", "node_key"))
     config = version_config(connection, version_id)
     node = node_by_key(config, node_key)
@@ -532,6 +533,16 @@ def _fill_lineage(field: dict, resolution: dict) -> dict:
     }
 
 
+def _flow_event_field(item: dict) -> dict:
+    field = {"fieldId": item["fieldId"], "valueHash": item["valueHash"],
+             "memoryRef": item["memoryRef"],
+             "memoryRevision": item.get("revision", item.get("memoryRevision", 1))}
+    source_refs = item.get("sourceRefs", [])
+    if isinstance(source_refs, list) and len(source_refs) == 1:
+        field["sourceSessionRef"] = source_refs[0]
+    return field
+
+
 @command
 def finish_memory_fill_preview(task_id: str, operation_id: str, status: str,
                                fill_plan_ref: str | None = None) -> dict:
@@ -860,6 +871,26 @@ def _save_prefilled_fields(connection, target, options):
     identity = target["identity"]
     node_id = identity["node_instance_id"]
     _write_filled_draft(connection, node_id, payload, metadata, target["draftRevision"] + 1, now)
+    from app.repositories.memory_flow_event_outbox import enqueue_event
+    identity = target["identity"]
+    selected = [options[field["fieldId"]] for field in target["fields"]
+                if field["fieldId"] in options]
+    from app.repositories.memory_flow_sessions import graph_relation_refs_for_memories
+    relation_refs = graph_relation_refs_for_memories(
+        identity["student_account_id"], sorted({item["memoryRef"] for item in selected}))
+    enqueue_event(connection, account_id=identity["student_account_id"],
+        flow_instance_id=identity["instance_id"], node_instance_id=node_id,
+        event_type="memory.prefill_applied", operation_id=operation_id, occurred_at=now,
+        payload={
+            "operationId": operation_id, "useKind": "prefill", "countsAsAcceptedUse": False,
+            "memoryRefs": sorted({item["memoryRef"] for item in selected}),
+            "memoryRevisions": {item["memoryRef"]: item["revision"] for item in selected},
+            "sourceSessionRefs": sorted({ref for item in selected for ref in item.get("sourceRefs", [])}),
+            "relationRefs": relation_refs,
+            "fields": [_flow_event_field(item) for item in selected],
+            "target": {"kind": "draft", "flowInstanceId": identity["instance_id"],
+                       "nodeInstanceId": node_id, "draftRevision": target["draftRevision"] + 1},
+        })
     if identity["node_status"] != "rejected":
         connection.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
 
@@ -958,6 +989,7 @@ def apply_mapped_form_prefill(
                 continue
             options[item["fieldId"]] = {
                 **item["resolution"],
+                "fieldId": item["fieldId"],
                 "value": value,
                 "valueHash": _draft_value_hash(value),
             }
@@ -1062,7 +1094,8 @@ def apply_default_form_prefill(node_instance_id: str, account_id: int, fingerpri
             if not _fits_text_field(value, field["formField"]):
                 continue
             options[field["fieldId"]] = {
-                **item, "value": value, "valueHash": _draft_value_hash(value),
+                **item, "fieldId": field["fieldId"], "value": value,
+                "valueHash": _draft_value_hash(value),
                 "sourceDescription": _form_source_description(item["flowTitle"], item["label"], item["submittedAt"])
                     + (" · " + item["documentSource"] if item.get("documentSource") else ""),
             }
@@ -1096,6 +1129,11 @@ def _commit_application(
                    "fieldIds": sorted(item["fieldId"] for item in selected)}
         lineage = [{key: value for key, value in item.items() if key not in {"value", "targetItemRef"}}
                    | {"operationId": operation_id, "filledAt": now} for item in selected]
+        from app.repositories.memory_flow_sessions import graph_relation_refs_for_memories
+        relation_refs = graph_relation_refs_for_memories(
+            account_id, sorted({item["memoryRef"] for item in selected}))
+        for item in lineage:
+            item["relationRefs"] = relation_refs
         if kind == "form":
             for item in selected:
                 payload[item["answerKey"]] = item["value"]
@@ -1116,6 +1154,23 @@ def _commit_application(
                                 "fileSha256": staged["sha256"], "items": lineage}
             receipt.update(fileId=staged["fileId"], artifactRef=staged["fileId"], sha256=staged["sha256"])
         _write_filled_draft(connection, node_id, payload, metadata, revision, now)
+        from app.repositories.memory_flow_event_outbox import enqueue_event
+        identity = current["identity"]
+        enqueue_event(connection, account_id=account_id,
+            flow_instance_id=identity["instance_id"], node_instance_id=node_id,
+            event_type="memory.prefill_applied", operation_id=operation_id, occurred_at=now,
+            payload={
+                "operationId": operation_id, "useKind": "prefill", "countsAsAcceptedUse": False,
+                "memoryRefs": sorted({item["memoryRef"] for item in selected}),
+                "memoryRevisions": {item["memoryRef"]: item["memoryRevision"] for item in selected},
+                "sourceSessionRefs": sorted({ref for item in selected for ref in item.get("sourceRefs", [])}),
+                "relationRefs": relation_refs,
+                "fields": [_flow_event_field(item) for item in selected],
+                "target": {"kind": "draft" if kind == "form" else "workbook",
+                           "flowInstanceId": identity["instance_id"], "nodeInstanceId": node_id,
+                           "draftRevision": revision,
+                           **({"fileSha256": staged["sha256"]} if kind == "workbook" else {})},
+            })
         connection.execute(
             """UPDATE memory_fill_operations SET status='applied',preview_json=NULL,receipt_json=?,
                updated_at=?,lease_token=NULL,lease_until=NULL WHERE id=?""",

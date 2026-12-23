@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { defaultUrlTransform } from "react-markdown";
 
@@ -195,7 +196,7 @@ export function AnnouncementMarkdown({
         onClose={() => setExpanded(null)}
         ref={imageDialogRef}
       >
-        <button aria-label="关闭图片预览" onClick={() => imageDialogRef.current?.close()} type="button">×</button>
+        <DialogCloseButton aria-label="关闭图片预览" onClick={() => imageDialogRef.current?.close()} type="button" />
         {expanded ? <img alt={expanded.alt} src={expanded.url} /> : null}
       </dialog>
     </>

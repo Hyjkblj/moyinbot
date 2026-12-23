@@ -1,13 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AcademicProcess } from "../../types";
-import type { ServerFlow, WorkflowGroup } from "../academic-flow/api";
+import { workflowApi, type ServerFlow, type WorkflowGroup } from "../academic-flow/api";
 import { createFlowCloneName, getFlowCloneNameError } from "../academic-flow/flowClone";
-import type { AuthIdentity } from "../auth/authApi";
+import type { AccountSession } from "../auth/authApi";
 import { CompactWorkflowRow } from "./CompactWorkflowRow";
+import { getAcademicFlowStatus } from "../academic-flow/academicFlowStatus";
 import { FlowCloneDialog, type FlowCloneResult } from "./FlowCloneDialog";
 import { CreateMethodDialog, FlowDeleteDialog, NameDialog } from "./HomeDialogs";
-import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
+import { WorkspaceSidebarTrigger } from "./WorkspaceSidebar";
 import { WorkflowGroupDialog } from "./WorkflowGroupDialog";
 import { WorkflowIcon } from "./WorkflowIcon";
 import { PublishWorkflowDialog } from "./PublishWorkflowDialog";
@@ -28,34 +29,32 @@ export function AcademicFlowView({
   onDeleteProcess,
   onMoveProcess,
   onOpenProcess,
-  onOssCloud,
-  onProfile,
   onRenameGroup,
   onRenameProcess,
-  onWorkflowTemplates,
   processes,
-  teacherIdentity,
+  account,
   workflowGroups,
+  canManageGroups = true,
 }: {
   initiallyCreate?: boolean;
   onCloneProcess: (source: AcademicProcess, name: string) => Promise<AcademicProcess>;
   onCreateGroup: (name: string) => Promise<WorkflowGroup>;
-  onCreateProcess: (name: string, groupId: string | null) => Promise<void> | void;
+  onCreateProcess: (name: string, groupId: string | null) => Promise<AcademicProcess> | AcademicProcess;
   onImportedProcess: (flow: ServerFlow) => void;
   onDeleteGroup: (groupId: string) => Promise<void>;
   onDeleteProcess: (process: AcademicProcess) => Promise<void>;
   onMoveProcess: (processId: string, groupId: string | null) => Promise<void>;
   onOpenProcess: (processId: string) => void;
-  onOssCloud: () => void;
-  onProfile: () => void;
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
   onRenameProcess: (process: AcademicProcess, name: string) => Promise<AcademicProcess>;
-  onWorkflowTemplates: (sourceId?: string) => void;
   processes: AcademicProcess[];
-  teacherIdentity: AuthIdentity;
+  account: AccountSession;
   workflowGroups: WorkflowGroup[];
+  canManageGroups?: boolean;
 }) {
-  const storageKey = `academic-flow-collapsed-groups:${teacherIdentity.id}`;
+  const accountKey = account.userId ?? `${account.accountType}:${account.id}`;
+  const storageKey = `academic-flow-collapsed-groups:${accountKey}`;
+  const orderStorageKey = `academic-flow-order:${accountKey}`;
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
@@ -65,6 +64,17 @@ export function AcademicFlowView({
     }
   });
   const [searchValue, setSearchValue] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "draft" | "published" | "changed">("all");
+  const [sortMode, setSortMode] = useState<"manual" | "newest" | "oldest" | "name">("newest");
+  const [openListMenu, setOpenListMenu] = useState<"status" | "sort" | null>(null);
+  const [processOrderByGroup, setProcessOrderByGroup] = useState<Record<string, string[]>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(orderStorageKey) ?? "{}");
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    } catch {
+      return {};
+    }
+  });
   const [processDialogOpen, setProcessDialogOpen] = useState(initiallyCreate);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [createMethodOpen, setCreateMethodOpen] = useState(false);
@@ -93,6 +103,8 @@ export function AcademicFlowView({
   const [deleteGroupError, setDeleteGroupError] = useState("");
   const [deleteGroupSubmitting, setDeleteGroupSubmitting] = useState(false);
   const [draggingProcessId, setDraggingProcessId] = useState<string | null>(null);
+  const [hoveredProcessId, setHoveredProcessId] = useState<string | null>(null);
+  const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [rootDropActive, setRootDropActive] = useState(false);
   const [movingProcessIds, setMovingProcessIds] = useState<Set<string>>(new Set());
   const [pageError, setPageError] = useState("");
@@ -100,16 +112,25 @@ export function AcademicFlowView({
   const [publishNotice, setPublishNotice] = useState("");
   const cloneTriggerRef = useRef<HTMLButtonElement | null>(null);
   const movingProcessIdsRef = useRef<Set<string>>(new Set());
+  const lastDragOverProcessRef = useRef<string | null>(null);
 
   const groupViews = useMemo<WorkflowGroupView[]>(() =>
     [...workflowGroups]
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
       .map((group) => ({ id: group.id, name: group.name })), [workflowGroups]);
   const groupOptions = groupViews.map(({ id, name }) => ({ id, name }));
+  const listMenuOptions = [
+    { key: "status" as const, label: "状态", value: statusFilter, options: [{ value: "all", label: "全部流程" }, { value: "draft", label: "草稿" }, { value: "published", label: "已发布" }, { value: "changed", label: "有更新" }] },
+    { key: "sort" as const, label: "排序", value: sortMode, options: [{ value: "newest", label: "最新创建" }, { value: "oldest", label: "最早创建" }, { value: "name", label: "名称" }, { value: "manual", label: "手动排序" }] },
+  ];
   const visibleProcesses = useMemo(() => {
     const query = searchValue.trim().toLocaleLowerCase();
-    return query ? processes.filter((process) => process.name.toLocaleLowerCase().includes(query)) : processes;
-  }, [processes, searchValue]);
+    return processes.filter((process) => {
+      const matchesQuery = !query || process.name.toLocaleLowerCase().includes(query);
+      const matchesStatus = statusFilter === "all" || getAcademicFlowStatus(process).tone === statusFilter;
+      return matchesQuery && matchesStatus;
+    });
+  }, [processes, searchValue, statusFilter]);
   const rootProcesses = visibleProcesses.filter((process) => process.groupId === null);
   const draggingGroupedProcess = processes.some((process) =>
     process.id === draggingProcessId && process.groupId !== null);
@@ -117,6 +138,10 @@ export function AcademicFlowView({
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify([...collapsedGroupKeys]));
   }, [collapsedGroupKeys, storageKey]);
+
+  useEffect(() => {
+    localStorage.setItem(orderStorageKey, JSON.stringify(processOrderByGroup));
+  }, [orderStorageKey, processOrderByGroup]);
 
   useEffect(() => {
     const existing = new Set(workflowGroups.map((group) => group.id));
@@ -162,10 +187,11 @@ export function AcademicFlowView({
     setProcessCreating(true);
     setProcessCreateError("");
     try {
-      await onCreateProcess(nextName, createTargetGroupId);
+      const created = await onCreateProcess(nextName, createTargetGroupId);
       if (createTargetGroupId) setGroupCollapsed(createTargetGroupId, false);
       setProcessDialogOpen(false);
       setProcessNameValue("");
+      onOpenProcess(created.id);
     } catch (error) {
       setProcessCreateError(error instanceof Error ? error.message : "创建失败，请稍后重试");
     } finally {
@@ -194,6 +220,114 @@ export function AcademicFlowView({
       setDraggingProcessId(null);
       setRootDropActive(false);
     }
+  };
+
+  const reorderProcesses = (sourceId: string, targetId: string, allowGroupMove = true) => {
+    if (sourceId === targetId) return;
+    const source = processes.find((process) => process.id === sourceId);
+    const target = processes.find((process) => process.id === targetId);
+    if (!source || !target) return;
+
+    if (source.groupId !== target.groupId) {
+      if (!allowGroupMove) return;
+      void moveProcess(sourceId, target.groupId);
+      return;
+    }
+
+    const groupKey = source.groupId ?? "root";
+    const siblings = processes
+      .filter((process) => process.groupId === source.groupId)
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+    const savedOrder = processOrderByGroup[groupKey] ?? [];
+    const byId = new Map(siblings.map((process) => [process.id, process]));
+    const ordered = [
+      ...savedOrder.map((id) => byId.get(id)).filter((process): process is AcademicProcess => Boolean(process)),
+      ...siblings.filter((process) => !savedOrder.includes(process.id)),
+    ];
+    const sourceIndex = ordered.findIndex((process) => process.id === sourceId);
+    const targetIndex = ordered.findIndex((process) => process.id === targetId);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    const [moved] = ordered.splice(sourceIndex, 1);
+    const adjustedTargetIndex = ordered.findIndex((process) => process.id === targetId);
+    const insertionIndex = sourceIndex < targetIndex ? adjustedTargetIndex + 1 : adjustedTargetIndex;
+    ordered.splice(insertionIndex, 0, moved);
+    setProcessOrderByGroup((current) => ({ ...current, [groupKey]: ordered.map((process) => process.id) }));
+  };
+
+  const orderProcesses = (items: AcademicProcess[]) => {
+    if (items.length < 2) return items;
+    if (sortMode === "newest" || sortMode === "oldest" || sortMode === "name") {
+      return [...items].sort((left, right) => {
+        if (sortMode === "name") return left.name.localeCompare(right.name, "zh-CN") || left.id.localeCompare(right.id);
+        const result = left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+        return sortMode === "newest" ? -result : result;
+      });
+    }
+    const groupKey = items[0].groupId ?? "root";
+    const savedOrder = processOrderByGroup[groupKey] ?? [];
+    const indexById = new Map(savedOrder.map((id, index) => [id, index]));
+    return [...items].sort((left, right) => {
+      const leftIndex = indexById.get(left.id);
+      const rightIndex = indexById.get(right.id);
+      if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex;
+      if (leftIndex !== undefined) return -1;
+      if (rightIndex !== undefined) return 1;
+      return right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id);
+    });
+  };
+
+  const updatePointerDropTarget = (x: number, y: number) => {
+    if (!draggingProcessId) return;
+    const element = document.elementFromPoint(x, y);
+    const targetRow = element?.closest<HTMLElement>("[data-workflow-process-id]");
+    const targetProcessId = targetRow?.dataset.workflowProcessId;
+    if (targetProcessId) {
+      setHoveredProcessId(targetProcessId);
+      setHoveredGroupId(null);
+      setRootDropActive(false);
+      if (lastDragOverProcessRef.current !== targetProcessId) {
+        lastDragOverProcessRef.current = targetProcessId;
+        const source = processes.find((process) => process.id === draggingProcessId);
+        const target = processes.find((process) => process.id === targetProcessId);
+        if (source && target && source.groupId === target.groupId) {
+          reorderProcesses(draggingProcessId, targetProcessId, false);
+        }
+      }
+      return;
+    }
+
+    setHoveredProcessId(null);
+    if (element?.closest(".workflow-root-dropzone")) {
+      setHoveredGroupId(null);
+      setRootDropActive(true);
+      return;
+    }
+
+    const groupId = element?.closest<HTMLElement>("[data-workflow-group-key]")?.dataset.workflowGroupKey;
+    setHoveredGroupId(groupId ?? null);
+    setRootDropActive(false);
+  };
+
+  const finishPointerDrag = (processId: string, x: number, y: number, cancelled = false) => {
+    const element = document.elementFromPoint(x, y);
+    if (!cancelled) {
+      const source = processes.find((process) => process.id === processId);
+      const targetProcessId = element?.closest<HTMLElement>("[data-workflow-process-id]")?.dataset.workflowProcessId;
+      const target = targetProcessId ? processes.find((process) => process.id === targetProcessId) : null;
+      if (source && target && source.groupId !== target.groupId) {
+        void moveProcess(processId, target.groupId);
+      } else if (source && !target && element?.closest(".workflow-root-dropzone")) {
+        void moveProcess(processId, null);
+      } else if (source && !target) {
+        const groupId = element?.closest<HTMLElement>("[data-workflow-group-key]")?.dataset.workflowGroupKey;
+        if (groupId !== undefined && groupId !== source.groupId) void moveProcess(processId, groupId ?? null);
+      }
+    }
+    setDraggingProcessId(null);
+    setHoveredProcessId(null);
+    setHoveredGroupId(null);
+    setRootDropActive(false);
+    lastDragOverProcessRef.current = null;
   };
 
   const confirmDeleteProcess = async () => {
@@ -307,30 +441,37 @@ export function AcademicFlowView({
     }
   };
 
-  const renderProcessRow = (process: AcademicProcess) => (
+  const renderProcessRow = (process: AcademicProcess, sortIndex: number) => (
     <CompactWorkflowRow
       groups={groupOptions}
+      dragging={draggingProcessId === process.id}
+      dropTarget={hoveredProcessId === process.id && draggingProcessId !== process.id}
       highlighted={highlightedProcessId === process.id}
       key={process.id}
       moving={movingProcessIds.has(process.id)}
       onClone={(trigger) => { cloneTriggerRef.current = trigger; setCloneSource(process); setCloneName(createFlowCloneName(process.name)); setCloneError(""); setCloneResult(null); }}
       onDelete={() => { setDeleteError(""); setDeleteProcess(process); }}
-      onDragEnd={() => { setDraggingProcessId(null); setRootDropActive(false); }}
-      onDragStart={setDraggingProcessId}
+      onPointerEnd={finishPointerDrag}
+      onPointerMove={updatePointerDropTarget}
+      onPointerStart={(processId) => {
+        lastDragOverProcessRef.current = null;
+        setHoveredProcessId(null);
+        setHoveredGroupId(null);
+        setRootDropActive(false);
+        setDraggingProcessId(processId);
+      }}
       onMove={(groupId) => moveProcess(process.id, groupId)}
       onOpen={() => onOpenProcess(process.id)}
       onPublishTemplate={() => { setPublishNotice(""); setPublishSource(process); }}
       onRename={() => { setRenameProcess(process); setRenameName(process.name); setRenameError(""); }}
       process={process}
-      teacherIdentity={teacherIdentity}
+      sortIndex={sortIndex}
+      canPublishTemplate={account.capabilities.includes("account.manage")}
     />
   );
 
   return (
-    <WorkspaceSidebarProvider scope="teacher" className="home-page">
-      <TeacherWorkspaceSidebar active="flows" onAcademicFlow={() => {}} onWorkflowTemplates={() => onWorkflowTemplates()}
-        onOssCloud={onOssCloud} onCreateFlow={() => startCreateProcess(null)} showUpload={!importDialogOpen} disabled={importDialogOpen}
-        identity={teacherIdentity} onProfile={onProfile} />
+    <>
 
       <section className="drive-main">
         <header className="drive-topbar">
@@ -338,9 +479,21 @@ export function AcademicFlowView({
           <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索教务流程" disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
         </header>
         {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="教务流程">
-          <div className="drive-breadcrumb"><span>首页</span><span>›</span><strong>教务流程</strong></div>
+          <div className="drive-breadcrumb"><strong>教务流程</strong></div>
           <div className="drive-tools workflow-page-tools">
-            <button className="workflow-new-group" onClick={() => { setGroupDialog({ mode: "create", groupId: null }); setGroupNameValue(""); setGroupError(""); }} type="button"><WorkflowIcon name="folderPlus" />新建组</button>
+            <div className="workflow-list-controls" aria-label="流程筛选和排序">
+              {listMenuOptions.map(({ key, label, value, options }) => <div className="workflow-control-field" key={key}>
+                <span>{label}</span>
+                <div className={`workflow-menu${openListMenu === key ? " is-open" : ""}`}>
+                  <button aria-expanded={openListMenu === key} aria-haspopup="listbox" className="workflow-menu-trigger" type="button" onClick={() => setOpenListMenu((current) => current === key ? null : key)}>{options.find((option) => option.value === value)?.label}<span aria-hidden="true">⌄</span></button>
+                  {openListMenu === key ? <div className="workflow-menu-popover" role="listbox" aria-label={label}>
+                    {options.map((option) => <button className={option.value === value ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === value} type="button" onClick={() => { if (key === "status") setStatusFilter(option.value as typeof statusFilter); else setSortMode(option.value as typeof sortMode); setOpenListMenu(null); }}>{option.label}<span aria-hidden="true">{option.value === value ? "✓" : ""}</span></button>)}
+                  </div> : null}
+                </div>
+              </div>)}
+              {(statusFilter !== "all" || sortMode !== "newest" || searchValue) ? <button className="workflow-clear-filters" type="button" onClick={() => { setSearchValue(""); setStatusFilter("all"); setSortMode("newest"); }}>重置</button> : null}
+            </div>
+            {canManageGroups && <button className="workflow-new-group" onClick={() => { setGroupDialog({ mode: "create", groupId: null }); setGroupNameValue(""); setGroupError(""); }} type="button"><WorkflowIcon name="folderPlus" />新建组</button>}
             <button className="ai-create" onClick={() => setCreateMethodOpen(true)} type="button">创建流程</button>
           </div>
           {pageError ? <p className="workflow-page-error" role="alert">{pageError}</p> : null}
@@ -353,40 +506,25 @@ export function AcademicFlowView({
                 <WorkflowGroupSection
                   collapsed={collapsedGroupKeys.has(group.id)}
                   count={allGroupProcesses.length}
-                  draggingProcessId={draggingProcessId}
+                  dropTarget={hoveredGroupId === group.id}
                   group={group}
                   key={group.id}
                   onCollapsedChange={(collapsed) => setGroupCollapsed(group.id, collapsed)}
                   onCreateProcess={() => startCreateProcess(group.id)}
                   onDelete={() => { setDeleteGroup(group); setDeleteGroupError(""); }}
-                  onDropProcess={(processId) => void moveProcess(processId, group.id)}
                   onRename={() => { setGroupDialog({ mode: "rename", groupId: group.id }); setGroupNameValue(group.name); setGroupError(""); }}
                   visibleCount={groupProcesses.length}
                 >
-                  {groupProcesses.map(renderProcessRow)}
+                  {orderProcesses(groupProcesses).map(renderProcessRow)}
                 </WorkflowGroupSection>
               );
             })}
             {draggingGroupedProcess ? (
               <div
                 className={`workflow-root-dropzone${rootDropActive ? " is-drop-target" : ""}`}
-                onDragLeave={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setRootDropActive(false);
-                }}
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  setRootDropActive(true);
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setRootDropActive(false);
-                  const processId = event.dataTransfer.getData("text/plain");
-                  if (processId) void moveProcess(processId, null);
-                }}
               >松开后移到顶层</div>
             ) : null}
-            {rootProcesses.map(renderProcessRow)}
+            {orderProcesses(rootProcesses).map(renderProcessRow)}
           </div>
         </section>}
       </section>
@@ -415,6 +553,6 @@ export function AcademicFlowView({
       {deleteProcess ? <FlowDeleteDialog error={deleteError} name={deleteProcess.name} onCancel={() => setDeleteProcess(null)} onConfirm={() => void confirmDeleteProcess()} submitting={deleting} /> : null}
       {renameProcess ? <NameDialog error={renameError} onCancel={() => { setRenameProcess(null); setRenameError(""); }} onConfirm={() => void confirmRenameProcess()} onValueChange={(value) => { setRenameName(value); setRenameError(""); }} placeholder="请输入新的流程名称" selectOnFocus submitting={renameSubmitting} submittingLabel="保存中" title="重命名流程" value={renameName} /> : null}
       {cloneSource ? <FlowCloneDialog error={cloneError} name={cloneName} onCancel={() => closeCloneDialog()} onConfirm={() => void confirmCloneProcess()} onEdit={() => { if (!cloneResult) return; const processId = cloneResult.id; closeCloneDialog(false); onOpenProcess(processId); }} onNameChange={(value) => { setCloneName(value); setCloneError(""); }} onStay={() => { if (cloneResult) setHighlightedProcessId(cloneResult.id); closeCloneDialog(); }} result={cloneResult} source={cloneSource} submitting={cloneSubmitting} /> : null}
-    </WorkspaceSidebarProvider>
+    </>
   );
 }

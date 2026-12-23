@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect } from "react";
 
 export function UnsavedChangesDialog({
@@ -34,14 +35,11 @@ export function UnsavedChangesDialog({
             <span>未暂存修改</span>
             <h2 id="unsaved-changes-title">当前修改尚未暂存</h2>
           </div>
-          <button
+          <DialogCloseButton
             aria-label="继续编辑"
             disabled={saving}
             onClick={onCancel}
-            type="button"
-          >
-            ×
-          </button>
+            type="button" />
         </header>
 
         <p className="unsaved-changes-warning">

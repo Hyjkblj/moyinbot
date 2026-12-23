@@ -26,6 +26,7 @@ export type ComparisonBatch = {
   batchRef: string;
   pairs: ComparisonPair[];
   alignmentContextVersion?: 1;
+  ruleText?: string;
 };
 
 type Alignment = Pick<ComparisonPair, 'pairRef' | 'observationRef'> & {

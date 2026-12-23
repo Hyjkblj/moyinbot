@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useState, type DragEvent, type KeyboardEvent } from "react";
 
 import type {
@@ -58,6 +59,23 @@ const questionTypeLabels: Record<AnswerSheetQuestionType, string> = {
   multiple_choice: "多选",
   single_choice: "单选",
 };
+
+function teacherFacingAnswerSheetMessage(message: string, questions: AnswerSheetQuestion[], formSources: AnswerSheetFormConditionSource[] = []) {
+  const labels = questions.flatMap((question, index) => [
+    [question.id, `第 ${index + 1} 题`] as [string, string],
+    ...(question.type === "fill_blank" && "blanks" in question ? question.blanks.map((blank, blankIndex) =>
+      [blank.id, `第 ${index + 1} 题的填空 ${blankIndex + 1}`] as [string, string]) : []),
+    ...(question.type === "fill_blank" ? [] : question.options.map((option, optionIndex) =>
+      [option.id, `第 ${index + 1} 题的选项 ${optionIndex + 1}`] as [string, string])),
+  ]);
+  labels.push(...formSources.flatMap(field => [
+    [field.nodeId, field.nodeTitle || "上游表单"] as [string, string],
+    [field.fieldId, field.fieldLabel || "表单字段"] as [string, string],
+  ]));
+  return labels.sort((a, b) => b[0].length - a[0].length)
+    .reduce((text, [id, label]) => text.split(id).join(label), message)
+    .replace(/(?:[a-z]+-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "关联项目");
+}
 
 export function AnswerSheetEditor({
   answerDisabled,
@@ -239,9 +257,6 @@ export function AnswerSheetEditor({
         <button type="button" aria-pressed={mode === "structured"} onClick={() => setMode("structured")}>结构化模式</button>
         <button type="button" aria-pressed={mode === "text"} onClick={() => setMode("text")}>题稿模式</button>
       </nav>
-      <AnswerSheetWorkbench mode={mode} flowId={flowId} nodeId={nodeId} flowConfig={flowConfig}
-        config={activeConfig} gradingKey={activeKey} authoring={authoring} formSources={formConditionSources}
-        disabled={structureDisabled || answerDisabled} onApply={onChange} />
       {mode === "structured" ? <>
       <header className="answer-sheet-editor-heading">
         <div className="answer-sheet-heading-summary">
@@ -293,7 +308,7 @@ export function AnswerSheetEditor({
           </select>
         </label>
       </div>
-      {errors._policy?.map((message) => <p className="answer-sheet-editor-error" key={message}>{message}</p>)}
+      {errors._policy?.map((message) => <p className="answer-sheet-editor-error" key={message}>{teacherFacingAnswerSheetMessage(message, activeConfig.questions, formConditionSources)}</p>)}
       {activeConfig.gradingPolicy.feedback === "full_after_deadline" && !deadlineAt ? (
         <p className="answer-sheet-editor-error">“截止后显示标准答案”需要先在节点定时设置中填写截止时间。</p>
       ) : null}
@@ -373,16 +388,19 @@ export function AnswerSheetEditor({
           );
         })}
       </div>
-      {errors._questions?.map((message) => <p className="answer-sheet-editor-error" key={message}>{message}</p>)}
+      {errors._questions?.map((message) => <p className="answer-sheet-editor-error" key={message}>{teacherFacingAnswerSheetMessage(message, activeConfig.questions, formConditionSources)}</p>)}
       {activeConfig.questions.length === 0 ? <p className="muted-line">该答题卡暂无题目。</p> : null}
       </> : null}
+      <AnswerSheetWorkbench mode={mode} flowId={flowId} nodeId={nodeId} flowConfig={flowConfig}
+        config={activeConfig} gradingKey={activeKey} authoring={authoring} formSources={formConditionSources}
+        disabled={structureDisabled || answerDisabled} onApply={onChange} />
       {questionDraft ? (
         <AnswerSheetQuestionDialog
           key={questionDraft.question.id}
           answer={questionDraft.answer}
           answerDisabled={answerDisabled}
           showLegacyConditions={!activeConfig.displayRules}
-          errors={draftErrors}
+          errors={draftErrors.map(message => teacherFacingAnswerSheetMessage(message, activeConfig.questions, formConditionSources))}
           formConditionSources={formConditionSources}
           index={questionDraft.isNew
             ? activeConfig.questions.length
@@ -467,12 +485,13 @@ function AnswerSheetQuestionDialog({
               </label>
             </div>
           </div>
-          <button aria-label="退出题目编辑" onClick={onCancel} type="button">×</button>
+          <DialogCloseButton aria-label="退出题目编辑" onClick={onCancel} type="button" />
         </header>
         <div className="answer-sheet-question-dialog-body">
           <div className="answer-sheet-question-markdown">
             <MarkdownBlurEditor
               clearOnEditValues={question.type === "fill_blank" ? [] : LEGACY_QUESTION_PLACEHOLDERS}
+              useHeroTextArea
               disabled={structureDisabled}
               onChange={(content) => onQuestionChange({ ...question, content })}
               placeholder={singleMarkdownFill
@@ -903,7 +922,7 @@ function FillBlankEditor({
           && openMenu.blankId === blank.id;
         return (
           <div className="answer-sheet-blank-row" key={blank.id}>
-            <code title="在题干 Markdown 中移动此标记">{`[[blank:${blank.id}]]`}</code>
+            <code title="在题干 Markdown 中移动此标记">填空 {index + 1}</code>
             <label className="answer-sheet-accepted-answers">
               可接受答案（每行一个）
               <textarea

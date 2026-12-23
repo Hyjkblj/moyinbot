@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import type { RevisionImpact } from "./runtimeTypes";
 
 export function RevisionImpactDialog({
@@ -33,9 +34,7 @@ export function RevisionImpactDialog({
             <span>重新发布影响确认</span>
             <h2 id="revision-impact-title">确认发布流程修订</h2>
           </div>
-          <button aria-label="关闭影响确认" disabled={confirming} onClick={onCancel} type="button">
-            ×
-          </button>
+          <DialogCloseButton aria-label="关闭影响确认" disabled={confirming} onClick={onCancel} type="button" />
         </header>
 
         <div className="revision-version-change">

@@ -32,7 +32,6 @@
 .task-workspace-nav button { width: 100%; text-align: start; border-color: transparent; }
 .task-workspace-nav button[aria-pressed="true"] { background: var(--ui-accent-fill); color: var(--ui-accent); }
 
-.task-board { max-width: 1280px; margin: 0 auto; padding: clamp(16px, 4vw, 40px); }
 .task-auth { max-width: 580px; margin: 36px auto; padding: 16px; }
 .task-heading { display: flex; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 20px; }
 .task-heading h1 { margin: 0; font-size: clamp(23px, 4vw, 32px); }
@@ -117,12 +116,6 @@
 }
 .task-drive-files small { margin-inline-start: 8px; color: var(--ui-secondary); }
 .task-drive-picker { margin: 10px 0; }
-.task-memory-events { list-style: none; margin: 0 0 12px; padding: 0; }
-.task-memory-events > li { padding: 12px 0; border-bottom: 1px solid var(--ui-divider); }
-.task-memory-row { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: start; }
-.task-memory-row small { display: block; color: var(--ui-secondary); margin-top: 4px; }
-.task-memory-row p { margin: 6px 0 0; }
-.task-memory-source { margin-top: 10px; padding: 12px; background: var(--ui-page); border-radius: var(--ui-radius-control); }
 .task-submission-files { margin-bottom: 16px; }
 .task-submission-files h4 { font-size: 14px; margin: 0 0 8px; }
 

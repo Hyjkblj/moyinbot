@@ -8,36 +8,51 @@ from app.repositories.export_jobs import (
     queue_safe_export_rebuild, version_has_private_submissions,
 )
 from app.services.export_job_worker import SAFE_PRIVATE_EXPORT_MARKER, export_job_directory
-from app.services.security import get_current_teacher
+from app.services.security import flow_owner_id, get_current_flow_actor
+from app.services.user_identity import legacy_mapping_state
 
 router = APIRouter()
 
 
+def require_export_capability(actor: dict[str, object]) -> None:
+    # Export jobs already persist owner_user_id. Unified sessions can use the
+    # same queue once the owner key is normalized below.
+    return None
+
+
+def export_owner_key(actor: dict[str, object]) -> int | str:
+    return str(actor["userId"]) if actor.get("userId") else flow_owner_id(actor)
+
+
 @router.post("/versions/{version_id}/export-jobs")
-def create_job(version_id: str, teacher=Depends(get_current_teacher)):
+def create_job(version_id: str, teacher=Depends(get_current_flow_actor)):
+    require_export_capability(teacher)
     try:
-        return create_export_job(version_id, int(teacher["id"]))
+        return create_export_job(version_id, export_owner_key(teacher))
     except KeyError as exc:
         raise HTTPException(404, "流程版本不存在或无权访问") from exc
 
 
 @router.get("/export-jobs")
-def list_jobs(teacher=Depends(get_current_teacher)):
-    return list_export_jobs(int(teacher["id"]))
+def list_jobs(teacher=Depends(get_current_flow_actor)):
+    require_export_capability(teacher)
+    return list_export_jobs(export_owner_key(teacher))
 
 
 @router.post("/export-jobs/{job_id}/seen")
-def mark_seen(job_id: str, teacher=Depends(get_current_teacher)):
+def mark_seen(job_id: str, teacher=Depends(get_current_flow_actor)):
+    require_export_capability(teacher)
     try:
-        mark_export_seen(job_id, int(teacher["id"]))
+        mark_export_seen(job_id, export_owner_key(teacher))
         return {"ok": True}
     except KeyError as exc:
         raise HTTPException(404, "导出任务不存在") from exc
 
 
 @router.get("/export-jobs/{job_id}/download")
-def download_job(job_id: str, teacher=Depends(get_current_teacher)):
-    teacher_id = int(teacher["id"])
+def download_job(job_id: str, teacher=Depends(get_current_flow_actor)):
+    require_export_capability(teacher)
+    teacher_id = export_owner_key(teacher)
     try:
         job = owned_export_job(job_id, teacher_id)
         if (job["status"] == "completed"

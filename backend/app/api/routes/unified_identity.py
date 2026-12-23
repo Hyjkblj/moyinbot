@@ -1,18 +1,20 @@
 from typing import Literal
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
-from app.api.routes.auth import set_unified_user_cookie, session_cookie_secure
+from app.api.routes.auth import COOKIES, current_account, set_unified_user_cookie, session_cookie_secure
+from app.api.routes.student_memory_graph import _read
 from app.core.config import settings
 from app.core.extension_state import StateConflict, StateUnavailable
 from app.repositories import organizations
-from app.repositories.users import resolve_user_subject
+from app.repositories.workflow_blueprints import list_blueprints
+from app.services.security import get_teacher_management_access
 from app.services.user_identity import (
     USER_SESSION_COOKIE,
     exchange_session,
     get_authenticated_user,
-    get_current_user,
+    get_current_user_session,
     identity_error,
     revoke_session,
 )
@@ -22,6 +24,23 @@ router = APIRouter()
 
 class SessionSelection(BaseModel):
     credentialChoice: Literal["student", "teacher"] | None = None
+
+
+@router.get("/workspace/templates")
+def workspace_templates(request: Request, response: Response) -> list[dict]:
+    """List active templates for either authenticated account type."""
+    account = current_account(request)
+    response.headers["Cache-Control"] = "no-store"
+    if account["mustChangePassword"] or (account["accountType"] == "student" and not account["phoneBound"]):
+        raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号安全设置")
+    if account["accountType"] == "student":
+        return list_blueprints(False)
+    management = get_teacher_management_access(
+        account, teacher_session=request.cookies.get(COOKIES["teacher"]),
+        oa_session=request.cookies.get(COOKIES["student"]),
+        moyin_user_session=request.cookies.get(USER_SESSION_COOKIE),
+    )
+    return list_blueprints(bool(management["managementCapabilities"]))
 
 
 @router.post("/auth/user-session")
@@ -56,7 +75,7 @@ def sign_out(moyin_user_session: str | None = Cookie(default=None)) -> Response:
 @router.get("/me")
 def current_user(response: Response, user: dict = Depends(get_authenticated_user)) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    if settings.unified_task_visibility:
+    if settings.unified_task_visibility and user.get("organizationRevision") is None:
         try:
             user["organizationRevision"] = organizations.revision()
         except StateUnavailable as exc:
@@ -67,28 +86,17 @@ def current_user(response: Response, user: dict = Depends(get_authenticated_user
 @router.get("/me/memory/graph")
 def current_user_graph(
     response: Response,
-    user: dict = Depends(get_current_user),
+    moyin_user_session: str | None = Cookie(default=None),
     snapshot_id: str | None = Query(default=None, alias="snapshotId"),
     cursor: str | None = Query(default=None, max_length=4096),
     limit: int = Query(default=100, ge=1, le=200),
 ):
     try:
-        subject = resolve_user_subject(user["userId"], user["userGeneration"])
-        kind, account_id, _ = subject["subjectKey"].split(":", 2)
-        if kind != "student":
-            raise identity_error(501, "MEMORY_GRAPH_NOT_AVAILABLE", "当前账号的任务记忆图谱尚未接入")
-        try:
-            from app.api.routes.student_memory_graph import _read
-        except ModuleNotFoundError as exc:
-            if exc.name != "app.api.routes.student_memory_graph":
-                raise
-            raise identity_error(501, "MEMORY_GRAPH_NOT_AVAILABLE", "此版本可在我的记忆查看历史流程记录") from exc
-        result = _read(
-            {"id": int(account_id)}, "overview", response,
+        user = get_current_user_session(moyin_user_session)
+        return _read(
+            user, "overview", response,
             snapshot_id=snapshot_id, cursor=cursor, limit=limit,
         )
-        resolve_user_subject(user["userId"], user["userGeneration"])
-        return result
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise

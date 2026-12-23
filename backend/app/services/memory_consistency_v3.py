@@ -29,8 +29,9 @@ logger = logging.getLogger(__name__)
 def _observation_pages(data, context_version=0):
     cursor = None
     rows = []
+    projection_cache = {}
     while True:
-        page = project_submission(data, cursor, context_version=context_version)
+        page = project_submission(data, cursor, context_version=context_version, projection_cache=projection_cache)
         if page["coverage"] != "complete" or not page["applicable"]:
             raise ValueError("Submission projection incomplete")
         rows.extend(page["observations"])
@@ -93,11 +94,15 @@ def _pairs(groups, observations, alignments=None):
                            "candidateRef": candidate_ref, "candidateValue": candidate["value"]}
 
 
-def _batch(phase, pairs, snapshot, context_version=0):
+def _batch(phase, pairs, snapshot, context_version=0, rule_text=None):
     batch = {"protocolVersion": 3, "phase": phase, "snapshotRef": snapshot, "batchRef": "", "pairs": []}
     if context_version == 1:
         batch["alignmentContextVersion"] = 1
-    size = 0
+    if rule_text is not None:
+        if not isinstance(rule_text, str) or not 1 <= len(rule_text.strip()) <= 3000:
+            raise ValueError("Invalid published consistency rule")
+        batch["ruleText"] = rule_text
+    size = len(encode(batch))
     for pair in islice(pairs, BATCH_PAIRS):
         length = len(encode(pair))
         if size + length > BATCH_BYTES:
@@ -196,6 +201,45 @@ async def run_comparison(job, cancelled, run_matching, model_config):
                                    {"snapshot": snapshot, "pages": pages}):
         await asyncio.to_thread(audits.resume_v3_claim, job.id, attempt)
         return
+    identity_result = None
+    identity_rule = data["policy"].get("documentIdentityRule")
+    if data["node"].get("kind") == "file" and isinstance(identity_rule, dict) \
+            and identity_rule.get("verifyDocumentIdentity"):
+        from app.services.memory_review_documents import check_document_identity
+        identity_result = check_document_identity(
+            observations, str(data["row"]["student_name"]), str(data["row"]["student_no"]),
+            identity_rule.get("documentIdentityFields") or ["studentNo", "name"],
+        )
+        if identity_result["status"] == "missing":
+            raise ValueError(
+                "文件缺少明确的身份字段：" + "、".join(identity_result["missingFields"])
+                + "，无法自动通过"
+            )
+        if identity_result["status"] == "mismatch":
+            identity_conflicts = []
+            identity_fields = []
+            for check in identity_result["checks"]:
+                locator = check["locator"]
+                field_status = "conflict" if check["status"] == "mismatch" else "matched"
+                identity_fields.append({"locator": locator, "label": check["field"], "status": field_status,
+                                        "excerpt": str(check["observed"])})
+                if field_status == "conflict":
+                    item_ref = digest(["document_identity", check["field"], locator, check["observed"]])
+                    identity_conflicts.append({"itemRef": item_ref,
+                                               "observationRef": digest(["identity", locator]),
+                                               "locator": locator, "candidateRefs": []})
+            evaluation = {
+                "outcome": "conflict", "reasonCodes": ["document_identity_mismatch"],
+                "conflicts": identity_conflicts, "matchedRefs": [], "skippedPairs": [],
+                "coverage": {"status": "complete"}, "fieldResults": identity_fields,
+            }
+            capture = await asyncio.to_thread(
+                audits.finish_v3_audit, job.id, attempt, data["fingerprint"], epoch,
+                candidates_fingerprint, evaluation, context_version=context_version,
+            )
+            if capture:
+                await asyncio.to_thread(audits.capture_v3_result, capture)
+            return
     deadline = monotonic() + CLAIM_SECONDS
     for _ in range(CLAIM_BATCHES + 1):
         if await asyncio.to_thread(cancelled):
@@ -203,10 +247,10 @@ async def run_comparison(job, cancelled, run_matching, model_config):
         alignments = {row["pairRef"]: row for page in pages for row in page["alignments"]}
         decisions = {row["pairRef"]: row for page in pages for row in page["decisions"]}
         batch = _batch("align", (p for p in _pairs(groups, observations) if p["pairRef"] not in alignments),
-                       snapshot, context_version)
+                       snapshot, context_version, data["policy"].get("ruleText"))
         if batch is None:
             batch = _batch("compare", (p for p in _pairs(groups, observations, alignments)
-                                       if p["pairRef"] not in decisions), snapshot, context_version)
+                                       if p["pairRef"] not in decisions), snapshot, context_version, data["policy"].get("ruleText"))
         if batch is None:
             evaluation = evaluate_pairs(
                 groups, observations, pages, data.get("confirmations", []), {"status": "complete"},
@@ -214,6 +258,15 @@ async def run_comparison(job, cancelled, run_matching, model_config):
             )
             if evaluation["outcome"] == "incomplete":
                 raise ValueError("Comparison unfinished")
+            if identity_result is not None:
+                evaluation["fieldResults"] = [
+                    *evaluation.get("fieldResults", []),
+                    *[
+                        {"locator": check["locator"], "label": check["field"],
+                         "status": "matched", "excerpt": str(check["observed"])}
+                        for check in identity_result["checks"]
+                    ],
+                ]
             if context_version == 1:
                 logger.info(
                     "Consistency v3 context result job=%s context_version=1 outcome=%s "

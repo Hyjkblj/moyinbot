@@ -1,28 +1,23 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { DriveNavIcon } from "../home/DriveNavIcon";
-import { TeacherWorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
+import { WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
 import { WorkflowIcon } from "../home/WorkflowIcon";
 import { useEffect, useRef, useState } from "react";
 
 import type { AcademicProcess } from "../../types";
-import type { AuthIdentity } from "../auth/authApi";
 import { workflowApi, type ServerFlow, type WorkflowTemplate } from "./api";
 
 type TemplateDraft = { sourceFlowId: string; name: string; description: string };
 
 export function WorkflowTemplatesPage({
-  onProfile, processes, sourceFlowId, teacherIdentity, onAcademicFlow, onOssCloud,
-  onCreated, onCreateFlow,
+  processes, sourceFlowId, canPublish, onCreated,
 }: {
   processes: AcademicProcess[];
   sourceFlowId: string | null;
-  onProfile: () => void;
-  teacherIdentity: AuthIdentity;
-  onAcademicFlow: () => void;
-  onCreateFlow: () => void;
-  onOssCloud: () => void;
-  onCreated: (flow: ServerFlow) => void;
+  canPublish: boolean;
+  onCreated?: (flow: ServerFlow) => void;
 }) {
-  const admin = teacherIdentity.role === "super_admin";
+  const admin = canPublish;
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -40,7 +35,7 @@ export function WorkflowTemplatesPage({
   const load = async () => {
     setLoading(true);
     setLoadError("");
-    try { setTemplates(await workflowApi.listWorkflowTemplates()); }
+    try { setTemplates(await workflowApi.listWorkspaceTemplates()); }
     catch (reason) { setLoadError(reason instanceof Error ? reason.message : "读取模板失败"); }
     finally { setLoading(false); }
   };
@@ -49,7 +44,7 @@ export function WorkflowTemplatesPage({
   const useTemplate = async (template: WorkflowTemplate) => {
     setBusy(template.id);
     setError("");
-    try { onCreated(await workflowApi.useWorkflowTemplate(template.id)); }
+    try { onCreated?.(await workflowApi.useWorkflowTemplate(template.id)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "创建流程失败，请重试"); }
     finally { setBusy(null); }
   };
@@ -90,9 +85,7 @@ export function WorkflowTemplatesPage({
   const visible = templates.filter((template) =>
     `${template.name} ${template.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
 
-  return <WorkspaceSidebarProvider scope="teacher" className="home-page">
-    <TeacherWorkspaceSidebar active="templates" onAcademicFlow={onAcademicFlow} onWorkflowTemplates={() => {}}
-      onOssCloud={onOssCloud} onCreateFlow={onCreateFlow} identity={teacherIdentity} onProfile={onProfile} />
+  return <>
     <section className="drive-main">
       <header className="drive-topbar">
         <WorkspaceSidebarTrigger />
@@ -100,7 +93,7 @@ export function WorkflowTemplatesPage({
       </header>
       <section className="drive-panel workflow-template-panel" aria-label="流程模板">
         <header className="workflow-template-heading">
-          <div><h2>流程模板</h2><p>选用模板，在教务流程中创建自己的草稿。</p></div>
+          <div><h2>流程模板</h2>{onCreated && <p>选用模板，在教务流程中创建自己的草稿。</p>}</div>
           {admin ? <button className="primary-action" disabled={busy !== null} onClick={() => {
             setFormError(""); setDraft({ sourceFlowId: "", name: "", description: "" });
           }}>发布模板</button> : null}
@@ -123,7 +116,7 @@ export function WorkflowTemplatesPage({
                 <button aria-label={`${template.active ? "下架" : "上架"}模板 ${template.name}`} className="workflow-template-icon-action" disabled={busy !== null} title={template.active ? "下架模板" : "上架模板"} type="button" onClick={() => void changeAvailability(template)}><WorkflowIcon name={template.active ? "eyeOff" : "eye"} /></button>
                 <button aria-label={`删除模板 ${template.name}`} className="workflow-template-icon-action danger" disabled={busy !== null} title="删除模板" type="button" onClick={() => { setDeleteError(""); setDeleteTarget(template); }}><WorkflowIcon name="trash" /></button>
               </> : null}
-              <button className="primary-action" disabled={busy !== null || !template.active} onClick={() => void useTemplate(template)} type="button">{busy === template.id ? "处理中…" : "使用模板"}</button>
+              {onCreated && <button className="primary-action" disabled={busy !== null || !template.active} onClick={() => void useTemplate(template)} type="button">{busy === template.id ? "处理中…" : "使用模板"}</button>}
             </div>
           </article>)}</div>}
       </section>
@@ -132,7 +125,7 @@ export function WorkflowTemplatesPage({
       onCancel={() => setDeleteTarget(null)} onConfirm={() => void deleteTemplate(deleteTarget)} /> : null}
     {draft ? <div className="modal-backdrop">
       <section className="workflow-template-editor" onKeyDown={(event) => { if (event.key === "Escape" && busy === null) setDraft(null); }} role="dialog" aria-modal="true" aria-labelledby="workflow-template-editor-title">
-        <header><h2 id="workflow-template-editor-title">发布流程模板</h2><button aria-label="关闭" disabled={busy !== null} onClick={() => setDraft(null)}>×</button></header>
+        <header><h2 id="workflow-template-editor-title">发布流程模板</h2><DialogCloseButton aria-label="关闭" disabled={busy !== null} onClick={() => setDraft(null)} /></header>
         <form onSubmit={(event) => { event.preventDefault(); void publish(); }}>
           <label>来源流程<select autoFocus required disabled={busy !== null} value={draft.sourceFlowId} onChange={(event) => {
             const source = processes.find((process) => process.id === event.target.value);
@@ -146,7 +139,7 @@ export function WorkflowTemplatesPage({
         </form>
       </section>
     </div> : null}
-  </WorkspaceSidebarProvider>;
+  </>;
 }
 
 function TemplateDeleteDialog({ template, busy, error, onCancel, onConfirm }: {
@@ -173,7 +166,7 @@ function TemplateDeleteDialog({ template, busy, error, onCancel, onConfirm }: {
     <header>
       <span className="template-delete-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg></span>
       <h2 id="template-delete-title">删除模板</h2>
-      <button className="template-delete-close" aria-label="关闭" disabled={busy} onClick={onCancel}>×</button>
+      <DialogCloseButton className="template-delete-close" aria-label="关闭" disabled={busy} onClick={onCancel} />
     </header>
     <div className="template-delete-body">
       <div className="template-delete-target"><DriveNavIcon kind="template" /><strong>{template.name}</strong></div>

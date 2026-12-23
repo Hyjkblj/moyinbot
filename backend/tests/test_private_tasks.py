@@ -267,7 +267,7 @@ def test_recipients_and_database_admin_cannot_read_private_task_content(storage,
                 receipt_id = connection.execute(
                     "SELECT id FROM audit_logs WHERE entity_type='user_operation' ORDER BY id LIMIT 1",
                 ).fetchone()[0]
-            admin.cookies.set("teacher_session", create_teacher_session(admin_id))
+            admin.cookies.set("teacher_session", create_teacher_session(admin_id, auth_method="password"))
             endpoint = "/api/admin/database/tables/"
             for table in ("flows", "flow_roster_entries", "flow_instances", "node_instances", "node_submissions"):
                 rows = admin.get(endpoint + table + "/rows")

@@ -31,10 +31,12 @@ export async function runMemoryExtractionJob(options) {
     const tools = new ToolRegistry();
     let prepareAgentPatch;
     registerMemoryTools(tools, {
+        ...(gateway.getEntityTaxonomy ? { getEntityTaxonomy: gateway.getEntityTaxonomy.bind(gateway) } : {}),
         ...(gateway.documentEvidence ? { documentEvidence: gateway.documentEvidence.bind(gateway) } : {}),
         getSessionEvents: (input, trusted, signal) => gateway.getSessionEvents(input, trusted, signal),
         searchSessions: (input, trusted, signal) => gateway.searchSessions(input, trusted, signal),
         searchMemories: (input, trusted, signal) => gateway.searchMemories(input, trusted, signal),
+        ...(gateway.searchEntities ? { searchEntities: (input, trusted, signal) => gateway.searchEntities(input, trusted, signal) } : {}),
         getMemoryDetails: (input, trusted, signal) => gateway.getMemoryDetails(input, trusted, signal),
         validateMemoryPatch: (input, trusted, signal) => gateway.validateMemoryPatch(input, trusted, signal),
         commitMemoryPatch: async (input, trusted, signal) => {

@@ -30,7 +30,6 @@ const fieldTypeLabels: Record<FormFieldType, string> = {
   text: "单行文本",
   textarea: "多行文本",
 };
-const fieldTypeOrder: FormFieldType[] = ["text", "textarea", "radio", "checkbox"];
 
 type ActionMenuTarget =
   | { kind: "field"; fieldId: string }
@@ -68,12 +67,16 @@ function sameDragList(left: DragList, right: DragList): boolean {
 }
 
 export function FormFieldEditor({
+  description,
   disabled,
   fields,
+  title,
   onChange,
 }: {
+  description: string;
   disabled: boolean;
   fields: FormFieldConfig[];
+  title: string;
   onChange: (fields: FormField[]) => void;
 }) {
   const displayedFields = normalizeFormFields(fields);
@@ -339,13 +342,6 @@ export function FormFieldEditor({
     return ` drop-${dragState.placement}`;
   };
 
-  const addField = (type: FormFieldType) => {
-    const field = createFormField(type);
-    onChange([...upgradeFormFields(fields), field]);
-    setExpandedFieldId(hasFormFieldSettings(type) ? field.id : null);
-    setOpenActionMenu(null);
-  };
-
   const deleteField = (fieldIndex: number, fieldId: string) => {
     onChange(upgradeFormFields(fields).filter((_, index) => index !== fieldIndex));
     setExpandedFieldId((current) => (current === fieldId ? null : current));
@@ -372,23 +368,12 @@ export function FormFieldEditor({
   };
 
   return (
-    <div className="form-field-editor">
-      <div className="section-heading">
-        <h3>采集用户信息</h3>
-        <div className="form-field-add-actions">
-          {fieldTypeOrder.map((type) => (
-            <button
-              disabled={disabled}
-              key={type}
-              onClick={() => addField(type)}
-              type="button"
-            >
-              + {fieldTypeLabels[type]}
-            </button>
-          ))}
-        </div>
-      </div>
-
+    <main className="form-field-canvas">
+        <header className="form-field-canvas-heading">
+          <div><span>表单编辑</span><h3>{title.trim() || "请添加标题"}</h3><p>{description.trim() || "添加说明，让学生了解本表单的填写要求。"}</p></div>
+          <span className="form-field-count">{displayedFields.length} 道题</span>
+        </header>
+        <div className="form-field-canvas-list">
       {displayedFields.map((field, fieldIndex) => {
         const fieldDragList: DragList = { kind: "field" };
         const selectionField = field.type === "radio" || field.type === "checkbox";
@@ -556,6 +541,7 @@ export function FormFieldEditor({
             }${getDragClassName(fieldDragList, fieldIndex)}`}
             data-reorder-index={fieldIndex}
             data-reorder-kind="field"
+            id={`form-field-card-${field.id}`}
             key={field.id}
           >
             <div className="form-field-summary">
@@ -584,16 +570,9 @@ export function FormFieldEditor({
                   onPointerUp={finishPointerReorder}
                 />
                 <span className="form-field-title-control">
+                  <span className="form-field-question-index">{String(fieldIndex + 1).padStart(2, "0")}</span>
                   {selectionField && expanded ? (
-                    <input
-                      aria-label="字段标题"
-                      disabled={disabled}
-                      onChange={(event) => updateField(fieldIndex, {
-                        label: event.target.value,
-                      })}
-                      placeholder="请输入问题"
-                      value={field.label}
-                    />
+                    <input aria-label="字段标题" disabled={disabled} placeholder="新增字段" value={field.label} onChange={(event) => updateField(fieldIndex, { label: event.target.value })} />
                   ) : editingTitleFieldId === field.id ? (
                     <input
                       aria-label="字段标题"
@@ -610,6 +589,7 @@ export function FormFieldEditor({
                           cancelTitleEditing();
                         }
                       }}
+                      placeholder="新增字段"
                       value={editingTitleValue}
                     />
                   ) : (
@@ -619,7 +599,7 @@ export function FormFieldEditor({
                       onClick={() => beginTitleEditing(field)}
                       title="点击修改字段标题"
                       type="button"
-                    >{field.label.trim() || "未命名字段"}</button>
+                    >{field.label.trim() || <span className="form-field-title-placeholder">新增字段</span>}</button>
                   )}
                 </span>
                 {hasSettings ? <div
@@ -668,6 +648,11 @@ export function FormFieldEditor({
               />
             </div>
 
+            <div className="form-field-student-preview" aria-label={`第 ${fieldIndex + 1} 题作答预览`}>
+              {selectionField ? (field.options ?? []).map((option) => <div className="form-field-preview-option" key={option.id}><span className={`form-field-preview-marker is-${field.type}`} aria-hidden="true" />{option.label.trim() || "选项内容"}</div>) : <div className={`form-field-preview-answer${field.type === "textarea" ? " is-multiline" : ""}`}><span>{field.type === "textarea" ? "学生将在这里输入回答" : "学生将在这里输入内容"}</span></div>}
+            </div>
+            <footer className="form-field-card-footer"><span className={`form-field-type-chip is-${field.type}`}>{fieldTypeLabels[field.type]}</span><span className="form-field-required-chip">必填</span><span className="form-field-footer-spacer" /><button className="form-field-edit-settings" type="button" disabled={disabled} onClick={() => hasSettings ? toggleField() : beginTitleEditing(field)} aria-expanded={hasSettings ? expanded : undefined}>{hasSettings && expanded ? "收起设置" : hasSettings ? "编辑题目设置" : "编辑题目"}</button></footer>
+
             {expanded && fieldSettings ? (
               <div
                 className="form-field-content"
@@ -679,8 +664,9 @@ export function FormFieldEditor({
           </section>
         );
       })}
-      {displayedFields.length === 0 ? <p className="muted-line">该节点暂无用户信息字段。</p> : null}
-    </div>
+          {displayedFields.length === 0 ? <div className="form-field-empty"><span aria-hidden="true">＋</span><strong>从左侧选择题型开始</strong><small>问题将按照这里的顺序呈现给学生。</small></div> : null}
+        </div>
+    </main>
   );
 }
 

@@ -63,7 +63,10 @@ def _write_event(tx, subject, raw, related):
     record = {**event, "sessionRef": session_ref, "allowedUses": ["personal_timeline"]}
     existing = tx.get(event_key)
     if existing is not None:
-        if any(existing.get(key) != value for key, value in record.items()):
+        # Preserve delivery replays for records written by the interim build.
+        comparable = {key: value for key, value in record.items()
+                      if key not in {"allowedUses", "storageSubject"}}
+        if any(existing.get(key) != value for key, value in comparable.items()):
             raise StateConflict("统一记忆事件编号与原记录不一致")
         return session_ref
     tx.put(event_key, {**record, "subjects": related})
@@ -144,21 +147,33 @@ _LEGACY_SESSIONS = """
     WHERE a.id=? AND f.authoring_mode='legacy' AND f.status='published' AND f.kind='normal'
       AND v.status='published' AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
       AND EXISTS(SELECT 1 FROM flow_roster_entries r WHERE r.flow_id=f.id AND r.status='active'
-                 AND r.student_no=a.student_no AND r.name=a.name)
+                 AND ((r.binding_state='legacy' AND r.student_no=a.student_no AND r.name=a.name)
+                   OR (r.binding_state='bound' AND r.receiver_user_id=a.user_id
+                       AND r.receiver_user_generation=a.user_generation)))
 """
 
 
 def _legacy_subject(session_hash, user_id, generation, db):
     session, subject = _view_subject(current_state(), session_hash, user_id, generation)
-    if session["accountType"] != "student":
-        raise LegacySourceNotFound("历史流程记忆不存在")
     # An owner read can happen after the HTTP dependency's original SQL check.
     from fastapi import HTTPException
     try:
         recheck_user_session(db, session)
     except HTTPException as exc:
         raise StateConflict("当前记忆会话已变化，请重新登录") from exc
-    return session["accountId"], subject
+    # Legacy workflow rows are keyed by a student FK. Resolve that FK from the
+    # unified subject anchor so a mapped teacher session can read the same
+    # historical receiver history without using accountType as a capability
+    # switch. An absent or inactive mapping remains a clean source miss.
+    row = db.execute(
+        """SELECT id FROM student_accounts
+           WHERE user_id=? AND user_generation=? AND status='active'
+             AND account_kind='normal' ORDER BY id LIMIT 1""",
+        (user_id, generation),
+    ).fetchone()
+    if row is None:
+        raise LegacySourceNotFound("历史流程记忆不存在")
+    return row["id"], subject
 
 
 @command(read_only=True)

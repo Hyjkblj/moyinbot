@@ -1,0 +1,323 @@
+{
+  "exampleOnly": true,
+  "schemaVersion": 1,
+  "description": "合成 API 示例。源 Session 只有班名字段而无权威身份 ID，两个实体均为局部候选。目标 Session 用 context 引用源专业节点，全局不复制节点，也不增加独立证据。仅含主要响应，详情和证据页省略。R 的完整输入无 canonical 共用特征，按首版规则为 0，不代表候选语义完全无关。",
+  "overviewResponse": {
+    "schemaVersion": 1,
+    "snapshotId": "example-snapshot-v1",
+    "asOf": "2026-12-15T02:05:01Z",
+    "taxonomyVersion": "entity-taxonomy-v1",
+    "coverage": {
+      "status": "complete",
+      "sources": [
+        {
+          "kind": "moyin_flow",
+          "status": "complete",
+          "through": "opaque-watermark-1"
+        }
+      ]
+    },
+    "stats": {
+      "sessionCount": 2,
+      "entityCount": 0,
+      "candidateEntityCount": 2,
+      "relationCount": 0,
+      "candidateRelationCount": 1,
+      "contextReferenceCount": 1
+    },
+    "data": {
+      "sessions": [
+        {
+          "sessionRef": "example-source-session",
+          "sessionType": "moyin_flow_task",
+          "displayName": "班级信息来源",
+          "status": "completed",
+          "entityCount": 0,
+          "candidateEntityCount": 2,
+          "relationCount": 0,
+          "candidateRelationCount": 1,
+          "contextReferenceCount": 0,
+          "coverage": "complete",
+          "sessionWatermark": 8
+        },
+        {
+          "sessionRef": "example-target-session",
+          "sessionType": "moyin_flow_task",
+          "displayName": "专业信息复用",
+          "status": "completed",
+          "entityCount": 0,
+          "candidateEntityCount": 0,
+          "relationCount": 0,
+          "candidateRelationCount": 0,
+          "contextReferenceCount": 1,
+          "coverage": "complete",
+          "sessionWatermark": 5
+        }
+      ],
+      "sessionRelations": [
+        {
+          "relationRef": "example-session-relation",
+          "fromSessionRef": "example-source-session",
+          "toSessionRef": "example-target-session",
+          "contentRelatedness": {
+            "status": "estimated",
+            "score": 0,
+            "components": {
+              "entityOverlap": 0,
+              "relationOverlap": null,
+              "declaredDependency": 0
+            },
+            "evidenceRefs": [],
+            "coverage": "complete"
+          },
+          "directionalUseCount": {
+            "sourceToTarget": 1,
+            "targetToSource": 0
+          },
+          "acceptedUseCount": 1,
+          "useStrength": 0.393469,
+          "policyVersion": "session-relatedness-v1",
+          "supportEventRefs": [
+            "example-adoption-event"
+          ],
+          "evaluatedAt": "2026-12-15T02:05:01Z",
+          "coverage": "complete",
+          "layoutState": "approaching"
+        }
+      ]
+    },
+    "nextCursor": null
+  },
+  "sessionGraphResponse": {
+    "schemaVersion": 1,
+    "snapshotId": "example-snapshot-v1",
+    "asOf": "2026-12-15T02:05:01Z",
+    "taxonomyVersion": "entity-taxonomy-v1",
+    "coverage": {
+      "status": "complete",
+      "sessionWatermark": 8
+    },
+    "stats": {
+      "entityCount": 0,
+      "candidateEntityCount": 2,
+      "relationCount": 0,
+      "candidateRelationCount": 1,
+      "contextReferenceCount": 0
+    },
+    "data": {
+      "sessionGraph": {
+        "sessionRef": "example-source-session",
+        "entityRefs": [],
+        "candidateRefs": [
+          "example-class-candidate",
+          "example-program-candidate"
+        ],
+        "relationRefs": [
+          "example-class-program-relation"
+        ],
+        "contextRefs": [],
+        "sessionWatermark": 8,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "example-projection-source-v1",
+        "coverage": "complete"
+      },
+      "items": [
+        {
+          "kind": "candidateEntity",
+          "candidateRef": "example-class-candidate",
+          "entityKind": "group",
+          "entityType": "class_group",
+          "label": "24软件工程3班",
+          "classificationStatus": "confirmed",
+          "identityStatus": "candidate",
+          "memoryStatus": "proposed",
+          "sourceSessionRefs": [
+            "example-source-session"
+          ],
+          "evidenceRefs": [
+            "example-class-field-ref"
+          ]
+        },
+        {
+          "kind": "candidateEntity",
+          "candidateRef": "example-program-candidate",
+          "entityKind": "academic_object",
+          "entityType": "academic_program",
+          "label": "软件工程",
+          "classificationStatus": "confirmed",
+          "identityStatus": "candidate",
+          "memoryStatus": "proposed",
+          "sourceSessionRefs": [
+            "example-source-session"
+          ],
+          "evidenceRefs": [
+            "example-major-span-ref"
+          ]
+        },
+        {
+          "kind": "relation",
+          "relationRef": "example-class-program-relation",
+          "fromCandidateRef": "example-class-candidate",
+          "toCandidateRef": "example-program-candidate",
+          "predicate": "belongs_to_program",
+          "relationStatus": "candidate",
+          "sourceSessionRefs": [
+            "example-source-session"
+          ],
+          "evidenceRefs": [
+            "example-class-field-ref"
+          ],
+          "supportSummary": {
+            "distinctEvidenceCount": 1,
+            "distinctSourceEventCount": 1,
+            "distinctSessionCount": 1,
+            "lastSupportedAt": "2026-12-15T01:00:00Z"
+          },
+          "identityQualifiers": {}
+        }
+      ]
+    },
+    "nextCursor": null
+  },
+  "targetSessionGraphResponse": {
+    "schemaVersion": 1,
+    "snapshotId": "example-snapshot-v1",
+    "asOf": "2026-12-15T02:05:01Z",
+    "taxonomyVersion": "entity-taxonomy-v1",
+    "coverage": {
+      "status": "complete",
+      "sessionWatermark": 5
+    },
+    "stats": {
+      "entityCount": 0,
+      "candidateEntityCount": 0,
+      "relationCount": 0,
+      "candidateRelationCount": 0,
+      "contextReferenceCount": 1
+    },
+    "data": {
+      "sessionGraph": {
+        "sessionRef": "example-target-session",
+        "entityRefs": [],
+        "candidateRefs": [],
+        "relationRefs": [],
+        "contextRefs": [
+          {
+            "memoryRef": "example-memory-major",
+            "sourceSessionRef": "example-source-session",
+            "eventRefs": [
+              "example-prefill-event",
+              "example-adoption-event"
+            ],
+            "useKind": "accepted",
+            "countsAsEntityOccurrence": false,
+            "countsAsEntityEvidence": false,
+            "contextRef": "example-context-major",
+            "memoryRevision": 1,
+            "nodeRefs": [
+              {
+                "kind": "candidateEntity",
+                "candidateRef": "example-program-candidate"
+              }
+            ],
+            "relationRefs": []
+          }
+        ],
+        "sessionWatermark": 5,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "example-projection-target-v1",
+        "coverage": "complete"
+      },
+      "items": [
+        {
+          "kind": "candidateEntity",
+          "candidateRef": "example-program-candidate",
+          "entityKind": "academic_object",
+          "entityType": "academic_program",
+          "label": "软件工程",
+          "classificationStatus": "confirmed",
+          "identityStatus": "candidate",
+          "memoryStatus": "proposed",
+          "sourceSessionRefs": [
+            "example-source-session"
+          ],
+          "evidenceRefs": [
+            "example-major-span-ref"
+          ]
+        }
+      ]
+    },
+    "nextCursor": null
+  },
+  "canonicalIdentityVariant": {
+    "exampleOnly": true,
+    "description": "独立的合成身份场景，不与前面的候选场景合并。两个 Session 的可信学校/班号相同，host 将两份原始观察链接到一个规范节点，保留各自证据。",
+    "hostTrustedIdentity": {
+      "entityType": "class_group",
+      "institutionId": "example-institution",
+      "officialClassId": "example-official-class-id"
+    },
+    "node": {
+      "kind": "entity",
+      "entityRef": "example-canonical-class",
+      "entityKind": "group",
+      "entityType": "class_group",
+      "label": "24软件工程3班",
+      "classificationStatus": "confirmed",
+      "identityStatus": "confirmed",
+      "memoryStatus": "proposed",
+      "sourceSessionRefs": [
+        "variant-session-a",
+        "variant-session-b"
+      ],
+      "evidenceRefs": [
+        "variant-evidence-a",
+        "variant-evidence-b"
+      ]
+    },
+    "sessionGraphs": [
+      {
+        "sessionRef": "variant-session-a",
+        "entityRefs": [
+          "example-canonical-class"
+        ],
+        "candidateRefs": [],
+        "relationRefs": [],
+        "contextRefs": [],
+        "sessionWatermark": 1,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "variant-projection-variant-session-a",
+        "coverage": "complete"
+      },
+      {
+        "sessionRef": "variant-session-b",
+        "entityRefs": [
+          "example-canonical-class"
+        ],
+        "candidateRefs": [],
+        "relationRefs": [],
+        "contextRefs": [],
+        "sessionWatermark": 1,
+        "taxonomyVersion": "entity-taxonomy-v1",
+        "projectionRevision": "variant-projection-variant-session-b",
+        "coverage": "complete"
+      }
+    ],
+    "localEvidenceBySession": {
+      "variant-session-a": [
+        "variant-evidence-a"
+      ],
+      "variant-session-b": [
+        "variant-evidence-b"
+      ]
+    },
+    "stats": {
+      "sessionCount": 2,
+      "entityCount": 1,
+      "candidateEntityCount": 0,
+      "relationCount": 0,
+      "candidateRelationCount": 0,
+      "contextReferenceCount": 0
+    }
+  }
+}

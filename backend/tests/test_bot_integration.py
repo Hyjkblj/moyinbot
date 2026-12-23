@@ -744,3 +744,28 @@ def test_teacher_sso_preserves_password_reset_gate_and_admin_role(bot_client: Te
         ).status_code
         == 403
     )
+
+
+def test_bound_system_admin_receives_password_login_link(bot_client: TestClient) -> None:
+    _login(bot_client)
+    code = _issue(bot_client, role="teacher", account="00001", name="管理员")
+    assert _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code == 200
+    url = _sso_url(bot_client, "/admin/database")
+    assert url == "/login"
+    assert bot_client.get("/api/admin/database/tables").status_code == 200
+
+
+def test_bot_sso_cannot_issue_a_session_after_account_becomes_admin(bot_client: TestClient) -> None:
+    _login(bot_client, ordinary=True)
+    code = _issue(bot_client, role="teacher", account="00002", name="普通教师")
+    assert _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code == 200
+    url = _sso_url(bot_client)
+
+    bot_client.cookies.clear()
+    with get_connection() as connection:
+        connection.execute("UPDATE teacher_accounts SET role = 'super_admin' WHERE employee_no = '00002'")
+
+    response = _consume_sso(bot_client, url)
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert bot_client.get("/api/admin/users").status_code == 401

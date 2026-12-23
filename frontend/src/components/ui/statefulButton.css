@@ -1,0 +1,15 @@
+/* HY-MODIFIED: keep the system button palette; contain the beUI rolling content. */
+.runtime-stateful-button { min-width: 104px; transition: border-color 180ms, background-color 180ms, box-shadow 180ms; }
+.runtime-stateful-content { display: inline-flex; align-items: center; justify-content: center; overflow: hidden; vertical-align: middle; line-height: 1.5; }
+.runtime-stateful-icon { display: inline-grid; flex-shrink: 0; place-items: center; overflow: hidden; }
+.runtime-stateful-text { display: inline-block; position: relative; overflow: hidden; white-space: nowrap; vertical-align: bottom; }
+.runtime-stateful-measure { display: inline-block; visibility: hidden; white-space: pre; }
+.runtime-stateful-label { position: absolute; top: 0; left: 0; white-space: pre; }
+.runtime-stateful-spinner { animation: runtime-stateful-spin 900ms linear infinite; }
+.runtime-node-actions .runtime-stateful-button[data-state="loading"] { opacity: 1; cursor: progress; }
+.runtime-node-actions .primary-action.runtime-stateful-button[data-state="loading"] { background: #1d6feb; border-color: #1d6feb; color: #fff; }
+@keyframes runtime-stateful-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .runtime-stateful-button { transition: none; }
+  .runtime-stateful-spinner { animation: none; }
+}

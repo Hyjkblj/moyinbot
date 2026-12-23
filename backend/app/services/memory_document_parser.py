@@ -3,11 +3,16 @@
 import csv
 import json
 import math
+import os
 import re
+import shutil
+import signal
+import subprocess
+import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError, iterparse
 from zipfile import BadZipFile, ZipFile
 
@@ -25,8 +30,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet._reader import WorkSheetParser
 
 from app.services.flow_document_parser import MAX_PAGES
-from app.services.memory_text_parser import FORMATS as TEXT_FORMATS, text_entries, xls_entries
-
+from app.services.memory_text_parser import FORMATS as TEXT_FORMATS
+from app.services.memory_text_parser import text_entries, xls_entries
 
 PARSER_VERSION = "memory-office-2"
 MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -39,8 +44,9 @@ MAX_BATCH_ENTRIES = 20
 MAX_SHEET_MERGES = 8192
 MAX_ISSUES = 32
 _A1_RANGE = re.compile(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?\Z")
-_FORMATS = frozenset({"docx", "xlsx", "pdf"}) | TEXT_FORMATS
+_FORMATS = frozenset({"doc", "docx", "xlsx", "pdf", "pptx"}) | TEXT_FORMATS
 _PACKAGE_PARTS = {
+    "pptx": ("ppt/presentation.xml", b"presentationml.presentation.main+xml"),
     "docx": ("word/document.xml", b"wordprocessingml.document.main+xml"),
     "xlsx": ("xl/workbook.xml", b"spreadsheetml.sheet.main+xml"),
 }
@@ -97,6 +103,70 @@ def _json_size(value: object) -> int:
     return len(
         json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     )
+
+
+def _convert_doc(data: bytes) -> bytes:
+    """Convert legacy Word in a disposable, bounded LibreOffice profile."""
+    if not data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+        raise _DocumentError("malformed")
+    if all(part.encode("utf-16-le") in data for part in ("EncryptionInfo", "EncryptedPackage")):
+        raise _DocumentError("encrypted")
+    executable = shutil.which("soffice") or shutil.which("libreoffice")
+    if not executable:
+        raise _DocumentError("unsupported_format")
+    with tempfile.TemporaryDirectory(prefix="moyin-memory-doc-") as directory:
+        root = os.path.abspath(directory)
+        source = os.path.join(root, "source.doc")
+        output = os.path.join(root, "out")
+        profile = os.path.join(root, "profile")
+        os.mkdir(output)
+        with open(source, "xb") as handle:
+            handle.write(data)
+        command = [
+            executable,
+            "-env:UserInstallation=" + Path(profile).as_uri(),
+            "--headless",
+            "--nodefault",
+            "--nolockcheck",
+            "--nologo",
+            "--nofirststartwizard",
+            "--norestore",
+            "--convert-to",
+            "docx:Office Open XML Text",
+            "--outdir",
+            output,
+            source,
+        ]
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, close_fds=True, start_new_session=os.name != "nt",
+            env={"PATH": os.environ.get("PATH", ""), "HOME": root,
+                 "TMPDIR": root, "LANG": "C.UTF-8"},
+        )
+        try:
+            _stdout, _stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired as error:
+            process.kill()
+            if os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait()
+            raise _DocumentError("limit_exceeded") from error
+        if process.returncode != 0:
+            raise _DocumentError("malformed")
+        converted = os.path.join(output, "source.docx")
+        try:
+            if not os.path.isfile(converted) or os.path.getsize(converted) > MAX_FILE_BYTES:
+                raise _DocumentError("limit_exceeded")
+            with open(converted, "rb") as handle:
+                converted_data = handle.read(MAX_FILE_BYTES + 1)
+            if len(converted_data) > MAX_FILE_BYTES:
+                raise _DocumentError("limit_exceeded")
+            return converted_data
+        except OSError as error:
+            raise _DocumentError("malformed") from error
 
 
 def _positive(value: object) -> bool:
@@ -534,6 +604,7 @@ def _document_result(
     data: bytes, filename: str, locator: dict | None, offset: int, *, inspect: bool
 ) -> dict:
     format_name = PurePosixPath(filename.replace("\\", "/")).suffix.lower().lstrip(".")
+    source_format = format_name
     try:
         if format_name not in _FORMATS:
             raise _DocumentError("unsupported_format")
@@ -541,8 +612,12 @@ def _document_result(
             raise _DocumentError("malformed")
         if len(data) > MAX_FILE_BYTES:
             raise _DocumentError("limit_exceeded")
+        if format_name == "doc":
+            data = _convert_doc(data)
+            format_name = "docx"
         allowed = {
             "pdf": {"format", "fromPage", "toPage"},
+            "pptx": {"format"},
             "docx": {"format", "fromBlock", "toBlock", "row", "column"},
             "xlsx": {"format", "sheet", "range"},
             "xls": {"format", "sheet", "range"},
@@ -552,6 +627,8 @@ def _document_result(
             "csv": {"format", "fromRow", "toRow"},
             "tsv": {"format", "fromRow", "toRow"},
         }[format_name]
+        if source_format == "doc" and isinstance(locator, dict) and locator.get("format") == "doc":
+            locator = {**locator, "format": "docx"}
         if (
             type(offset) is not int
             or offset < 0
@@ -572,7 +649,10 @@ def _document_result(
             if start in locator and end in locator and locator[start] > locator[end]:
                 raise _DocumentError("invalid_locator")
         issues: list[dict] = []
-        if format_name == "xls":
+        if format_name == "pptx":
+            from app.services.memory_review_documents import _presentation_fragments
+            entries = _presentation_fragments(data)
+        elif format_name == "xls":
             if locator:
                 if not isinstance(locator.get("sheet"), str) or not locator["sheet"].strip():
                     raise _DocumentError("invalid_locator")
@@ -595,9 +675,15 @@ def _document_result(
                     _add_issue(issues, "image_or_object_unread")
                 entries = _xlsx_entries(data, locator, inspect, issues)
         try:
-            return _page_result(
+            result = _page_result(
                 format_name, "sections" if inspect else "fragments", entries, issues, offset
             )
+            if source_format == "doc":
+                result["format"] = "doc"
+                for item in result.get("sections", []) + result.get("fragments", []):
+                    if isinstance(item.get("locator"), dict) and item["locator"].get("format") == "docx":
+                        item["locator"]["format"] = "doc"
+            return result
         finally:
             entries.close()
     except _DocumentError as error:
@@ -620,7 +706,7 @@ def _document_result(
         status = "malformed"
     return {
         "status": status,
-        "format": format_name if format_name in _FORMATS else None,
+        "format": source_format if source_format in _FORMATS else None,
         "parserVersion": PARSER_VERSION,
         "coverage": "partial",
     }

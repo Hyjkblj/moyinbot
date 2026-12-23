@@ -18,6 +18,7 @@ from app.domain.node_configuration import ANSWER_KEY, META_KEY
 
 
 _PURPOSES = ["memory_extraction"]
+_GRAPH_PURPOSES = ["memory_extraction", "student_assistant"]
 _ACTORS = {"student", "assistant", "teacher", "system"}
 _OUTBOX_PREFIX = "memorySessions/flowOutbox/"
 logger = logging.getLogger(__name__)
@@ -246,6 +247,7 @@ def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int, *,
     at_submission = event_type == "flow.node_submitted" or (
         isinstance(source, dict) and source.get("entityType") == "node_submission"
     )
+    expected_uses = _GRAPH_PURPOSES if isinstance(event_type, str) and event_type.startswith("memory.") else _PURPOSES
     return (
         event.get("recordType") == "session_event"
         and event.get("schemaVersion") == 1
@@ -271,12 +273,12 @@ def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int, *,
              and _is_id(source.get("submissionId")) and isinstance(source.get("attemptNo"), int)
              and not isinstance(source.get("attemptNo"), bool) and source["attemptNo"] > 0))
         and isinstance(event.get("payload"), dict)
-        and event.get("allowedUses") == _PURPOSES
+        and event.get("allowedUses") == expected_uses
         and isinstance(event.get("quality"), dict)
         and event["quality"].get("sourceConfirmed") is True
         and event["quality"].get("time") == ("source" if event.get("occurredAt") else "unknown")
         and (event_type == "attachment.registered"
-             or (isinstance(event_type, str) and event_type.startswith("flow.")))
+             or isinstance(event_type, str) and event_type.startswith(("flow.", "task.", "memory.")))
     )
 
 
@@ -376,7 +378,8 @@ def _append_event(path: Path, meta: dict[str, Any], input_event: dict[str, Any])
 
 def _append_flow_event(path: Path, meta: dict[str, Any], flow: dict[str, str], *,
                        event_type: str, key: str, actor: str, occurred_at: object,
-                       source: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+                       source: dict[str, Any], payload: dict[str, Any],
+                       allowed_uses: list[str] | None = None) -> dict[str, Any]:
     timestamp = _source_time(occurred_at)
     source_ref = {
         "system": "moyin",
@@ -393,7 +396,7 @@ def _append_flow_event(path: Path, meta: dict[str, Any], flow: dict[str, str], *
         "actor": actor,
         "sourceRef": source_ref,
         "payload": payload,
-        "allowedUses": _PURPOSES,
+        "allowedUses": allowed_uses or _PURPOSES,
         "quality": {"sourceConfirmed": True, "time": "source" if timestamp else "unknown"},
     })
 
@@ -463,9 +466,10 @@ def _flow_rows(connection, account_id: int, instance_id: str):
 def _record_flow_completion(path: Path, meta: dict[str, Any], flow: dict[str, str], instance) -> None:
     if instance["status"] != "completed":
         return
+    completed_key = flow["flowInstanceId"] + ":" + str(instance["completed_at"])
     _append_flow_event(
-        path, meta, flow, event_type="flow.completed",
-        key="flow-completed:" + flow["flowInstanceId"] + ":" + str(instance["completed_at"]),
+        path, meta, flow, event_type="task.completed",
+        key="task-completed:" + completed_key,
         actor="system",
         occurred_at=instance["completed_at"], source={"entityType": "flow_instance"},
         payload={"status": "completed"},
@@ -500,6 +504,119 @@ def _queued_outbox_record(key: str, record: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(sequence, int):
         sequence = tx.next_seq("memory_flow_session_outbox")
     return {**record, "queuedSeq": sequence}
+
+
+def queue_memory_graph_event(subject_identity: str, session_refs: list[str], event_type: str,
+                             operation_id: str, occurred_at: str, payload: dict[str, Any]) -> int:
+    """Persist graph lifecycle events alongside their source's storage."""
+    from app.repositories.unified_memory_sources import SESSION_PREFIX
+
+    if (not isinstance(subject_identity, str) or not subject_identity.startswith(("student:", "teacher:"))
+            or event_type not in {"memory.revision_committed", "memory.prefill_applied",
+                                  "memory.prefill_replaced", "memory.reference_accepted",
+                                  "memory.source_invalidated"}
+            or not isinstance(operation_id, str) or not operation_id
+            or not isinstance(payload, dict) or not session_refs):
+        raise ValueError("Invalid Memory graph event")
+    tx = current_state()
+    queued = 0
+    for session_ref in sorted(set(session_refs)):
+        if not _is_id(session_ref):
+            raise ValueError("Invalid Memory graph Session reference")
+        if session_ref.startswith(SESSION_PREFIX):
+            _store_owner_graph_event(subject_identity, session_ref, operation_id, event_type, occurred_at, payload)
+            queued += 1
+            continue
+        if not subject_identity.startswith("student:"):
+            raise ValueError("Invalid legacy Memory graph subject")
+        key = _OUTBOX_PREFIX + "graph/" + _digest_parts(subject_identity, session_ref, operation_id, event_type)
+        tx.put(key, _queued_outbox_record(key, {
+            "kind": "memory_graph", "subjectKey": subject_identity, "sessionRef": session_ref,
+            "eventType": event_type, "operationId": operation_id, "occurredAt": occurred_at,
+            "payload": copy.deepcopy(payload),
+        }))
+        queued += 1
+    return queued
+
+
+def _store_owner_graph_event(subject, session_ref, operation_id, event_type, occurred_at, payload):
+    event_key = _digest_parts(session_ref, operation_id, event_type)
+    current_state().put(f"subjects/{subject}/memoryAgent/graphEvents/{event_key}", {
+        "eventId": "memory-graph-" + event_key, "eventType": event_type, "sessionRef": session_ref,
+        "actor": "system", "occurredAt": occurred_at, "recordedAt": occurred_at, "payload": payload,
+    })
+
+
+def graph_relation_refs_for_memories(account_id: int, memory_refs: list[str]) -> list[str]:
+    """Return only relation records whose two endpoints are in the adopted Memory set."""
+    identity = subject_key("student", int(account_id))
+    selected = set(memory_refs)
+    if len(selected) < 2:
+        return []
+    refs = []
+    for key, relation in current_state().scan(f"subjects/{identity}/memoryAgent/relations/"):
+        if (isinstance(relation, dict) and relation.get("leftMemoryRef") in selected
+                and relation.get("rightMemoryRef") in selected
+                and isinstance(relation.get("entityGraph"), dict)):
+            refs.append(key.rsplit("/", 1)[-1])
+    return sorted(refs)
+
+
+def _capture_memory_graph_event(item):
+    subject_identity = item["subjectKey"]
+    try:
+        kind, user_id, generation = subject_identity.split(":", 2)
+        account_id = int(user_id)
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("Invalid Memory graph subject")
+    if kind != "student" or subject_key("student", account_id) != subject_identity:
+        return False
+    if str(item["sessionRef"]).startswith("stubuddy-"):
+        from app.repositories import stubuddy
+        meta, _, _ = stubuddy.source_records(subject_identity, item["sessionRef"])
+        # Keep lifecycle events separate from the immutable chat evidence stream.
+        _store_owner_graph_event(subject_identity, meta["sessionId"], item["operationId"],
+                                 item["eventType"], item["occurredAt"], item["payload"])
+        return True
+    with get_connection() as connection:
+        instances = connection.execute(
+            "SELECT id FROM flow_instances WHERE student_account_id=? ORDER BY id", (account_id,),
+        ).fetchall()
+        for row in instances:
+            resolved = _session_scope(connection, account_id, str(row["id"]))
+            if resolved is None or resolved[0] != {
+                "userId": user_id, "accountGeneration": generation,
+            }:
+                continue
+            subject, flow, _identity = resolved
+            session_id, path = _session_path(flow, subject)
+            if session_id != item["sessionRef"]:
+                continue
+            meta = _meta(session_id, subject, flow)
+            _append_flow_event(
+                path, meta, flow,
+                event_type=item["eventType"],
+                key="memory-graph:" + item["operationId"] + ":" + item["eventType"],
+                actor="system", occurred_at=item.get("occurredAt"),
+                source={"entityType": "memory_graph_transition", "sourceRevision": item["operationId"]},
+                payload=item["payload"], allowed_uses=_GRAPH_PURPOSES,
+            )
+            return True
+    return False
+
+
+@command
+def enqueue_memory_graph_event(account_id: int, expected_subject_identity: str, session_ref: str,
+                               event_id: str, event_type: str, occurred_at: str,
+                               payload: dict[str, Any]) -> bool:
+    """Idempotently transfer a SQL outbox event into the durable owner outbox."""
+    identity = subject_key("student", int(account_id))
+    if identity != expected_subject_identity:
+        raise ValueError("Student identity generation changed")
+    if not isinstance(event_id, str) or len(event_id) != 64:
+        raise ValueError("Invalid durable Memory event id")
+    return bool(queue_memory_graph_event(identity, [session_ref], event_type, event_id,
+                                         occurred_at, payload))
 
 
 def _capture_flow_operation(operation_name: str, account_id: int,
@@ -734,6 +851,10 @@ def drain_flow_session_outbox(limit: int = 50) -> dict[str, int]:
                     str(item["submissionId"]), str(item["reviewId"]), str(item["actor"]),
                     str(item["status"]), item.get("occurredAt"), item.get("subjectKey"),
                 )
+            elif item.get("kind") == "memory_graph":
+                captured = _capture_memory_graph_event(item)
+                if not captured and tx.get("deletions/" + str(item.get("subjectKey"))) is None:
+                    raise ValueError("Memory graph target Session is unavailable")
             else:
                 raise ValueError("Unknown Memory Session outbox record")
         except Exception:

@@ -9,10 +9,11 @@ def insert_asset(connection, asset_kind, *, id, flow_id, node_key, storage_key,
     connection.execute(
         """INSERT INTO flow_assets
            (id, asset_kind, flow_id, node_key, storage_key, original_name, content_type,
-            size_bytes, sha256, etag, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            size_bytes, sha256, etag, created_by, created_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (id, asset_kind, flow_id, node_key, storage_key, original_name, content_type,
-         size_bytes, sha256, etag, created_by, created_at),
+         size_bytes, sha256, etag, int(created_by) if str(created_by).isdigit() else None,
+         None if str(created_by).isdigit() else created_by, created_at),
     )
 
 

@@ -47,7 +47,7 @@ def package_next_export():
     shutil.rmtree(directory, ignore_errors=True)
     archive = None
     try:
-        selection = get_version_submission_export(job["version_id"], job["teacher_id"])
+        selection = get_version_submission_export(job["version_id"], job["owner_user_id"] or job["teacher_id"])
         archive = build_version_submission_archive(selection, directory=directory)
         (directory / SAFE_PRIVATE_EXPORT_MARKER).write_text("filtered", encoding="ascii")
         expires = (datetime.now(UTC) + timedelta(days=7)).isoformat()

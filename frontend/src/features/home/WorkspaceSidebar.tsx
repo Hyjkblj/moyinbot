@@ -1,12 +1,8 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
-import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
-import { TaskWorkspaceLink } from "../tasks/TaskWorkspaceLink";
-import type { AuthIdentity } from "../auth/authApi";
 import { DriveNavIcon } from "./DriveNavIcon";
-import { PersonalDriveUploadButton } from "./PersonalDriveUploadButton";
 import { SidebarActionIcon } from "./SidebarActionIcon";
-import { resolveSidebarItemState } from "./workspaceSidebarLogic";
 
 type SidebarScope = "student" | "teacher";
 type SidebarContextValue = {
@@ -210,9 +206,7 @@ export function WorkspaceSidebar({ brandLabel, ariaLabel, children, className = 
           <strong className="workspace-sidebar-label">{brandLabel}</strong>
         </div>
         <WorkspaceSidebarCollapseButton />
-        <button className="workspace-sidebar-close" type="button" data-sidebar-control aria-label="关闭侧栏" title="关闭侧栏" onClick={() => closeMobile()}>
-          <SidebarActionIcon kind="close" />
-        </button>
+        <DialogCloseButton className="workspace-sidebar-close" type="button" data-sidebar-control aria-label="关闭侧栏" title="关闭侧栏" onClick={() => closeMobile()} />
       </div>
       {children}
       <WorkspaceSidebarResizeHandle />
@@ -285,48 +279,39 @@ function WorkspaceSidebarCollapseButton() {
   </button>;
 }
 
-export function TeacherWorkspaceSidebar({ active, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow, onUploaded, showUpload = true, disabled = false, identity, onProfile }: {
-  active: "flows" | "templates" | "cloud";
-  onAcademicFlow: () => void;
-  onWorkflowTemplates: () => void;
-  onOssCloud: () => void;
-  onCreateFlow: () => void;
-  onUploaded?: () => void;
-  showUpload?: boolean;
+export type UnifiedWorkspaceSection = "flows" | "memory" | "academic" | "templates" | "oss";
+
+export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, onMyMemory, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow }: {
+  active: UnifiedWorkspaceSection;
   disabled?: boolean;
-  identity: AuthIdentity;
-  onProfile: () => void;
+  onMyFlows?: () => void;
+  onMyMemory?: () => void;
+  onAcademicFlow?: () => void;
+  onWorkflowTemplates?: () => void;
+  onOssCloud?: () => void;
+  onCreateFlow?: () => void;
 }) {
   const { isMobile, closeMobile } = useWorkspaceSidebar();
-  return <WorkspaceSidebar brandLabel="墨印" ariaLabel="教师主导航">
-    <div className="workspace-sidebar-actions">
-      <button className="drive-primary" disabled={disabled} onClick={() => { if (isMobile) closeMobile(false); onCreateFlow(); }} type="button" title="新建流程" aria-label="新建流程">
+  const navigate = (callback?: () => void) => { if (disabled || !callback) return; if (isMobile) closeMobile(false); callback(); };
+  const items: Array<[UnifiedWorkspaceSection, string, "flow" | "memory" | "template" | "cloud", (() => void) | undefined]> = [
+    ["flows", "我的流程", "flow", onMyFlows],
+    ["memory", "我的记忆", "memory", onMyMemory],
+    ["academic", "教务流程", "flow", onAcademicFlow],
+    ["templates", "流程模板", "template", onWorkflowTemplates],
+    ["oss", "OSS 云盘", "cloud", onOssCloud],
+  ];
+  return <>
+    {onCreateFlow ? <div className="workspace-sidebar-actions">
+      <button className="drive-primary" disabled={disabled} onClick={() => navigate(onCreateFlow)} type="button" title="新建流程" aria-label="新建流程">
         <SidebarActionIcon kind="plus" /><span className="workspace-sidebar-label">新建</span>
       </button>
-      {showUpload ? <PersonalDriveUploadButton onUploaded={() => { if (isMobile) closeMobile(); (onUploaded ?? onOssCloud)(); }} /> : null}
-    </div>
-    <nav className="drive-nav" aria-label="主导航">
-      <TeacherNavButton activeKey={active} itemKey="flows" onClick={onAcademicFlow} icon="flow">教务流程</TeacherNavButton>
-      <TeacherNavButton activeKey={active} itemKey="templates" disabled={disabled} onClick={onWorkflowTemplates} icon="template">流程模板</TeacherNavButton>
-      <TeacherNavButton activeKey={active} itemKey="cloud" disabled={disabled} onClick={onOssCloud} icon="cloud">OSS 云盘</TeacherNavButton>
-      <TaskWorkspaceLink account="teacher" />
+    </div> : null}
+    <nav className="drive-nav unified-workspace-nav" aria-label="统一工作台导航">
+      {items.map(([id, label, icon, callback]) => <button key={id} type="button" disabled={disabled || !callback}
+        className={active === id ? "selected" : undefined} aria-current={active === id ? "page" : undefined}
+        aria-label={label} title={label} onClick={() => navigate(callback)}>
+        <DriveNavIcon kind={icon} /><span className="workspace-sidebar-label">{label}</span>
+      </button>)}
     </nav>
-    <TeacherAccountMenu identity={identity} onProfile={() => { if (isMobile) closeMobile(false); onProfile(); }} />
-  </WorkspaceSidebar>;
-}
-
-function TeacherNavButton({ activeKey, itemKey, children, icon, onClick, disabled = false }: {
-  activeKey: string;
-  itemKey: string;
-  children: ReactNode;
-  icon: "flow" | "template" | "cloud";
-  onClick: () => void;
-  disabled?: boolean;
-}) {
-  const state = resolveSidebarItemState(activeKey, itemKey);
-  return <button type="button" disabled={disabled} className={state.active ? "selected" : undefined} aria-current={state.ariaCurrent}
-    aria-label={String(children)} title={String(children)} onClick={onClick}
-    onContextMenu={itemKey === "cloud" ? event => { event.preventDefault(); if (!disabled) onClick(); } : undefined}>
-    <DriveNavIcon kind={icon} /><span className="workspace-sidebar-label">{children}</span>
-  </button>;
+  </>;
 }

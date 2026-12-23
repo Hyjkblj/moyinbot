@@ -75,7 +75,7 @@ def test_teacher_imports_updates_revokes_and_restores_roster(client: TestClient)
         actions = [
             row["action"]
             for row in connection.execute(
-                "SELECT action FROM audit_logs ORDER BY id"
+                "SELECT action FROM audit_logs WHERE entity_type='flow_roster' ORDER BY id"
             ).fetchall()
         ]
     assert actions == ["roster_import", "roster_import", "roster_revoke", "roster_import"]

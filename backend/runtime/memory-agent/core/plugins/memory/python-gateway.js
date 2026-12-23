@@ -125,10 +125,12 @@ export function createPythonMemoryGateway(hostOptions) {
         return callPython(options, action, JSON.stringify({ action, input, scope }), scope, signal);
     }
     return {
+        getEntityTaxonomy: (input, scope, signal) => request('get_entity_taxonomy', input, scope, signal),
         documentEvidence: (action, input, scope, signal) => callPython(options, action, JSON.stringify({ action, input, scope: freezeMemoryTaskScope(scope) }), scope, signal),
         getSessionEvents: (input, scope, signal) => request('get_session_events', input, scope, signal),
         searchSessions: (input, scope, signal) => request('search_sessions', input, scope, signal),
         searchMemories: (input, scope, signal) => request('search_memories', input, scope, signal),
+        searchEntities: (input, scope, signal) => request('search_entities', input, scope, signal),
         getMemoryDetails: (input, scope, signal) => request('get_memory_details', input, scope, signal),
         validateMemoryPatch: (input, scope, signal) => request('validate_memory_patch', input, scope, signal),
         commitMemoryPatch: (input, scope, signal) => request('commit_memory_patch', input, scope, signal),

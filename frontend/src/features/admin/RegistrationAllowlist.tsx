@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from 'react';
 import { mapRegistrationRecords, parseRegistrationFile, parseRegistrationImport, registrationFields, registrationLabels, type RegistrationEntry, type RegistrationImport } from '../../utils/registrationImport';
 import { ClassBindCodesDialog } from './ClassBindCodesDialog';
@@ -142,7 +143,7 @@ export function RegistrationAllowlist() {
     <footer className="registration-pagination"><span>{total} 条 · 第 {page} 页</span><div><button disabled={loading || page === 1} onClick={() => setPage(value => value - 1)}>上一页</button><button disabled={loading || page * 30 >= total} onClick={() => setPage(value => value + 1)}>下一页</button></div></footer>
     {bindClass !== null && <ClassBindCodesDialog key={bindClass} className={bindClass} onClose={() => setBindClass(null)} />}
     <dialog ref={dialog} aria-labelledby="registration-dialog-title" className="registration-dialog" onCancel={event => { event.preventDefault(); close(); }} onClose={() => { if (!busy) setMode(null); }}>
-      <header><div><Icon name={mode === 'remove' ? 'trash' : 'file'} /><h2 id="registration-dialog-title">{mode === 'paste' ? '粘贴表格' : mode === 'remove' ? '移除班级名单' : '名单预览'}</h2></div><button disabled={busy} aria-label="关闭" onClick={close}>×</button></header>
+      <header><div><Icon name={mode === 'remove' ? 'trash' : 'file'} /><h2 id="registration-dialog-title">{mode === 'paste' ? '粘贴表格' : mode === 'remove' ? '移除班级名单' : '名单预览'}</h2></div><DialogCloseButton disabled={busy} aria-label="关闭" onClick={close} /></header>
       {mode === 'paste' && <><textarea autoFocus aria-label="粘贴名单" rows={9} placeholder={'班级\t学号\t姓名\n一班\t20260001\t张同学'} value={paste} onChange={event => setPaste(event.target.value)} /><footer><button onClick={close}>取消</button><button className="primary-action" disabled={!paste.trim()} onClick={() => {
         try { const parsed = parseRegistrationImport(paste); openEditor(parsed, '粘贴的名单', parsed.rows); } catch (reason) { setDialogError(reason instanceof Error ? reason.message : '无法解析'); }
       }}>整理并预览</button></footer></>}

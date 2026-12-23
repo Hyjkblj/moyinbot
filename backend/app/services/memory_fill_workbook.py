@@ -144,6 +144,7 @@ def _read_package_parts(archive: ZipFile, names: list[str]) -> dict[str, etree._
         "[Content_Types].xml",
         "_rels/.rels",
         "xl/workbook.xml",
+        "xl/styles.xml",
         "xl/_rels/workbook.xml.rels",
     }
     parts.update(name for name in names if name.endswith(".rels"))

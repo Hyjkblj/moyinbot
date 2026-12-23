@@ -1,17 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useRef, useState } from "react";
 import { Modal } from "@heroui/react";
-import { X } from "lucide-react";
+import { DialogCloseIcon } from "../../components/ui/DialogCloseButton";
 
 import { BrandGraph } from "../brand/BrandGraph";
-import { AccountHistoryPicker } from "./AccountHistoryPicker";
+import { AccountHistoryPicker, type SavedLoginAccount } from "./AccountHistoryPicker";
 import { useLoginIntro } from "./LoginIntro";
 import "./loginIntro.css";
-import { authApi, type AuthIdentity, type AuthRole } from "./authApi";
+import { authApi, AuthApiError, type AccountCandidate, type AccountSession, type AuthIdentity, type AuthRole } from "./authApi";
 import {
   forgetRememberedAccount,
   getRememberedAccounts,
   rememberLoginAccount,
-  type RememberedLoginAccount,
 } from "./rememberedAccount";
 
 type AuthForm = {
@@ -22,7 +21,12 @@ type AuthForm = {
 };
 
 const EMPTY_AUTH_FORM: AuthForm = { confirm: "", identifier: "", name: "", password: "" };
-const PENDING_LOGIN_MODAL_ROLE = "moyin:pending-login-modal-role";
+
+function loginHistory(preferred: AuthRole): SavedLoginAccount[] {
+  const sources: AuthRole[] = [preferred, preferred === "student" ? "teacher" : "student"];
+  return sources.flatMap(accountType => getRememberedAccounts(window.localStorage, accountType)
+    .map(account => ({ ...account, accountType })));
+}
 
 export function AuthPortal({
   mode,
@@ -33,70 +37,43 @@ export function AuthPortal({
 }: {
   mode: "login" | "register";
   notice?: string;
-  onAuthenticated: (role: AuthRole, identity: AuthIdentity) => void;
+  onAuthenticated: (role: AuthRole, identity: AuthIdentity | AccountSession) => void;
   onNavigate: (mode: "forgot" | "login" | "register", role: AuthRole) => void;
   role: AuthRole;
 }) {
   // 开场只在登录页播一次；注册/找回密码直接进表单。
   const intro = useLoginIntro(mode === "login");
   const [form, setForm] = useState<AuthForm>(EMPTY_AUTH_FORM);
-  const [accountHistory, setAccountHistory] = useState<RememberedLoginAccount[]>(() =>
-    mode === "login" ? getRememberedAccounts(window.localStorage, role) : [],
+  const [accountHistory, setAccountHistory] = useState<SavedLoginAccount[]>(() =>
+    mode === "login" ? loginHistory(role) : [],
   );
   const [historyAnchor, setHistoryAnchor] = useState<"identifier" | "name" | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  // 登录页先只给两个按钮；选好身份才展开对应的表单卡片。
-  const [chosen, setChosen] = useState(mode !== "login");
+  const submitted = useRef(false);
+  const [candidates, setCandidates] = useState<AccountCandidate[]>([]);
+  const [showRecovery, setShowRecovery] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
 
-  useEffect(() => {
-    if (mode !== "login") return;
-    try {
-      const pendingRole = window.sessionStorage.getItem(PENDING_LOGIN_MODAL_ROLE);
-      if (pendingRole === null) return;
-      window.sessionStorage.removeItem(PENDING_LOGIN_MODAL_ROLE);
-      if (pendingRole === role) {
-        setChosen(true);
-        setLoginModalOpen(true);
-      }
-    } catch {
-      // Storage can be disabled. The normal role chooser remains available.
-    }
-  }, [mode, role]);
-
-  const openLoginModalForRole = (nextRole: AuthRole) => {
-    setChosen(true);
+  const openLoginModal = () => {
     setError("");
-    if (nextRole === role) {
-      setLoginModalOpen(true);
-      return;
-    }
-    try {
-      window.sessionStorage.setItem(PENDING_LOGIN_MODAL_ROLE, nextRole);
-    } catch {
-      // Continue the existing route navigation if session storage is unavailable.
-    }
-    onNavigate("login", nextRole);
+    setLoginModalOpen(true);
   };
 
-  const fieldPrefix = `${role}-${mode}`;
-  const minimumPasswordLength = role === "student" && mode === "login" ? 3 : 8;
-  const identifierIsValid = role === "teacher"
-    ? /^\d{5}$/.test(form.identifier.trim())
-    : form.identifier.trim().length > 0;
+  const fieldPrefix = mode === "login" ? "account-login" : "student-register";
+  const minimumPasswordLength = mode === "login" ? 3 : 8;
   const credentialsAreValid = form.name.trim().length > 0
-    && identifierIsValid
+    && form.identifier.trim().length > 0
     && form.password.length >= minimumPasswordLength;
   const formIsValid = credentialsAreValid
     && (mode === "login" || form.password === form.confirm);
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const submit = async (choice?: AuthRole) => {
+    if (submitted.current || (candidates.length > 0 && !choice)) return;
     setError("");
     if (!credentialsAreValid) {
       setError(
-        `请填写姓名、${role === "teacher" ? "5 位数字工号" : "学号"}和至少 ${minimumPasswordLength} 位密码`,
+        `请填写姓名、${mode === "login" ? "账号" : "学号"}和至少 ${minimumPasswordLength} 位密码`,
       );
       return;
     }
@@ -104,43 +81,55 @@ export function AuthPortal({
       setError("两次输入的密码不一致");
       return;
     }
+    submitted.current = true;
     setSubmitting(true);
+    setHistoryAnchor(null);
     try {
       const credentials = {
         identifier: form.identifier.trim(),
         name: form.name.trim(),
         password: form.password,
       };
-      const identity =
-        mode === "register"
-          ? await authApi.registerStudent(credentials)
-          : await authApi.login(role, credentials);
-      if (mode === "login") {
-        rememberLoginAccount(window.localStorage, role, {
-          identifier: credentials.identifier,
-          name: credentials.name,
-        });
+      if (mode === "register") {
+        onAuthenticated("student", await authApi.registerStudent(credentials));
+        return;
       }
-      onAuthenticated(role, identity);
+      const identity = await authApi.login(credentials, choice);
+      rememberLoginAccount(window.localStorage, identity.accountType, {
+        identifier: credentials.identifier,
+        name: credentials.name,
+      });
+      onAuthenticated(identity.accountType, identity);
     } catch (reason) {
+      setCandidates(reason instanceof AuthApiError && reason.code === "ACCOUNT_SELECTION_REQUIRED" ? reason.candidates : []);
       setError(reason instanceof Error ? reason.message : "认证失败");
     } finally {
+      submitted.current = false;
       setSubmitting(false);
     }
   };
 
-  const selectRememberedAccount = (account: RememberedLoginAccount) => {
+  const updateField = (key: keyof AuthForm, value: string) => {
+    setForm(current => ({ ...current, [key]: value }));
+    setCandidates([]);
+    setError("");
+  };
+
+  const selectRememberedAccount = (account: SavedLoginAccount) => {
     setForm((current) => ({
       ...current,
       identifier: account.identifier,
       name: account.name,
+      password: "",
     }));
+    setCandidates([]);
+    setError("");
     setHistoryAnchor(null);
   };
 
-  const forgetAccount = (identifier: string) => {
-    forgetRememberedAccount(window.localStorage, role, identifier);
-    const nextHistory = getRememberedAccounts(window.localStorage, role);
+  const forgetAccount = (account: SavedLoginAccount) => {
+    forgetRememberedAccount(window.localStorage, account.accountType, account.identifier);
+    const nextHistory = loginHistory(role);
     setAccountHistory(nextHistory);
     if (nextHistory.length === 0) setHistoryAnchor(null);
   };
@@ -148,7 +137,6 @@ export function AuthPortal({
   const accountPicker = accountHistory.length > 0 ? (
     <AccountHistoryPicker
       accounts={accountHistory}
-      identifierLabel={role === "teacher" ? "工号" : "学号"}
       onForget={forgetAccount}
       onSelect={selectRememberedAccount}
     />
@@ -161,12 +149,11 @@ export function AuthPortal({
             autoComplete={mode === "login" ? "off" : "on"}
             id={`${fieldPrefix}-auth-form`}
             name={`${fieldPrefix}-auth-form`}
-            onSubmit={submit}
+            onSubmit={event => { event.preventDefault(); void submit(); }}
           >
             {mode !== "login" ? (
             <header className="role-auth-form-header">
               <h2>{role === "teacher" ? "发布者" : "用户"}{mode === "register" ? "注册" : "登录"}</h2>
-              <p>{role === "teacher" ? "进入流程设计与管理工作台" : "查看并继续个人填写流程"}</p>
             </header>
             ) : null}
             <div
@@ -179,12 +166,14 @@ export function AuthPortal({
                 <span>姓名</span>
                 <input
                   autoComplete="off"
+                  disabled={submitting}
                   id={`${fieldPrefix}-name`}
+                  maxLength={64}
                   name="account-name"
                   onFocus={() => setHistoryAnchor("name")}
                   required
                   value={form.name}
-                  onChange={(event) => setForm({ ...form, name: event.target.value })}
+                  onChange={(event) => updateField("name", event.target.value)}
                 />
               </label>
               {historyAnchor === "name" ? accountPicker : null}
@@ -196,20 +185,20 @@ export function AuthPortal({
               }}
             >
               <label htmlFor={`${fieldPrefix}-username`}>
-                <span>{role === "teacher" ? "工号" : "学号"}</span>
+                <span>{mode === "login" ? "账号" : "学号"}</span>
                 <input
                   autoCapitalize="none"
                   autoComplete="off"
+                  disabled={submitting}
                   id={`${fieldPrefix}-username`}
-                  inputMode={role === "teacher" ? "numeric" : undefined}
-                  maxLength={role === "teacher" ? 5 : undefined}
+                  maxLength={32}
                   name="account-identifier"
                   onFocus={() => setHistoryAnchor("identifier")}
-                  pattern={role === "teacher" ? "[0-9]{5}" : undefined}
+                  placeholder={mode === "login" ? "学号或工号" : undefined}
                   required
                   spellCheck={false}
                   value={form.identifier}
-                  onChange={(event) => setForm({ ...form, identifier: event.target.value })}
+                  onChange={(event) => updateField("identifier", event.target.value)}
                 />
               </label>
               {historyAnchor === "identifier" ? accountPicker : null}
@@ -218,12 +207,14 @@ export function AuthPortal({
               <span>密码</span>
               <input
                 autoComplete={mode === "register" ? "new-password" : "off"}
+                disabled={submitting}
                 id={`${fieldPrefix}-password`}
+                maxLength={128}
                 name={mode === "register" ? "new-password" : "account-secret"}
                 required
                 type="password"
                 value={form.password}
-                onChange={(event) => setForm({ ...form, password: event.target.value })}
+                onChange={(event) => updateField("password", event.target.value)}
               />
             </label>
             {mode === "register" ? (
@@ -236,77 +227,61 @@ export function AuthPortal({
                   required
                   type="password"
                   value={form.confirm}
-                  onChange={(event) => setForm({ ...form, confirm: event.target.value })}
+                  disabled={submitting}
+                  onChange={(event) => updateField("confirm", event.target.value)}
                 />
               </label>
             ) : null}
             {notice ? <p className="role-auth-notice">{notice}</p> : null}
             <p className="role-auth-error" role="alert">{error}</p>
-            <button
+            {candidates.length ? (
+              <div className="role-auth-links" role="group" aria-label="选择已验证的账号">
+                {candidates.map(candidate => (
+                  <button disabled={submitting} key={candidate.choice} onClick={() => void submit(candidate.choice)} type="button">
+                    {candidate.displayName} · {candidate.systemRole === "system_admin" ? "系统管理员" : candidate.choice === "teacher" ? "工号账号" : "学号账号"}
+                  </button>
+                ))}
+              </div>
+            ) : <button
               className="primary-action role-auth-submit"
               disabled={!formIsValid || submitting}
               type="submit"
             >
               {submitting ? "处理中" : mode === "register" ? "注册并进入" : "登录"}
-            </button>
+            </button>}
             <div className="role-auth-links">
-              {role === "student" ? (
-                <button type="button" onClick={() => onNavigate(mode === "login" ? "register" : "login", role)}>
-                  {mode === "login" ? "注册用户账户" : "已有账户，返回登录"}
-                </button>
-              ) : null}
+              <button disabled={submitting} type="button" onClick={() => onNavigate(mode === "login" ? "register" : "login", "student")}>
+                {mode === "login" ? "注册用户账户" : "已有账户，返回登录"}
+              </button>
               {mode === "login" ? (
-                <button type="button" onClick={() => onNavigate("forgot", role)}>忘记密码</button>
+                <button aria-expanded={showRecovery} disabled={submitting} type="button" onClick={() => setShowRecovery(open => !open)}>忘记密码</button>
               ) : null}
             </div>
-            {mode === "login" && chosen ? (
-              <footer className="auth-role-switch" role="group" aria-label="切换登录身份">
-                <button
-                  aria-pressed={role === "student"}
-                  className="auth-role-login"
-                  onClick={() => {
-                    if (role === "student") return;
-                    openLoginModalForRole("student");
-                  }}
-                  type="button"
-                >
-                  学生登录
-                  <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  aria-pressed={role === "teacher"}
-                  className="auth-role-login"
-                  onClick={() => {
-                    if (role === "teacher") return;
-                    openLoginModalForRole("teacher");
-                  }}
-                  type="button"
-                >
-                  教师登录
-                  <span aria-hidden="true">→</span>
-                </button>
-              </footer>
-            ) : null}
+            {showRecovery && <div className="role-auth-links" role="group" aria-label="选择要找回的账号">
+              <button disabled={submitting} onClick={() => onNavigate("forgot", "student")} type="button">找回学号账号</button>
+              <button disabled={submitting} onClick={() => onNavigate("forgot", "teacher")} type="button">找回工号账号</button>
+            </div>}
           </form>
         </div>
   );
 
   return (
-    <main className={`role-auth-page is-immersive is-intro-${intro.phase} ${chosen ? "has-auth-form" : "has-auth-chooser"}`}>
-      <section className="role-auth-brand">
+    <main className={`role-auth-page is-immersive is-intro-${intro.phase} ${mode === "register" || loginModalOpen ? "has-auth-form" : "has-auth-chooser"}`}>
+      <section className="role-auth-brand brand-graph-surface">
         <BrandGraph
           centerXRef={intro.centerXRef}
           className="role-auth-brand-graph"
           onReady={intro.start}
         />
       </section>
-      {/* 字标在球体落定时展开，选择身份后淡出 */}
+      {/* 字标在球体落定时展开，打开登录卡片后淡出 */}
       {mode === "login" ? (
         <div className="login-intro-wordmark" aria-hidden="true">
           {"MOYIN".split("").map((letter, index) => (
             <span
               key={`${letter}-${index}`}
               className="login-intro-letter"
+              data-letter={letter}
               style={{ ["--start" as string]: `${2 - index}em` }}
             >
               {letter}
@@ -317,23 +292,13 @@ export function AuthPortal({
       <section className="role-auth-main" inert={intro.phase === "burst"}>
         {mode === "login" ? (
           <div className="role-auth-chooser">
-            <div className="auth-role-switch" role="group" aria-label="选择登录身份">
+            <div className="auth-role-switch">
               <button
-                aria-pressed={role === "student"}
                 className="auth-role-login"
-                onClick={() => openLoginModalForRole("student")}
+                onClick={openLoginModal}
                 type="button"
               >
-                学生登录
-                <span aria-hidden="true">→</span>
-              </button>
-              <button
-                aria-pressed={role === "teacher"}
-                className="auth-role-login"
-                onClick={() => openLoginModalForRole("teacher")}
-                type="button"
-              >
-                教师登录
+                登录
                 <span aria-hidden="true">→</span>
               </button>
             </div>
@@ -343,25 +308,34 @@ export function AuthPortal({
       </section>
       {mode === "login" ? (
         <Modal.Backdrop
-          className="bg-overlay/65 backdrop-blur-md"
+          className="bg-black/70 backdrop-blur-sm"
           isOpen={loginModalOpen}
           onOpenChange={(isOpen) => {
+            if (submitting) return;
             setLoginModalOpen(isOpen);
-            setChosen(isOpen);
+            if (!isOpen) {
+              updateField("password", "");
+              setShowRecovery(false);
+            }
           }}
           variant="blur"
         >
           <Modal.Container placement="center" scroll="inside" size="md">
-            <Modal.Dialog className="relative w-full gap-5 rounded-3xl border border-border/70 bg-surface text-foreground shadow-2xl ring-1 ring-black/10">
-              <Modal.CloseTrigger className="z-10 grid size-9 place-items-center rounded-full border border-border/70 bg-surface/90 text-muted shadow-sm transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-                <X aria-hidden="true" className="size-4" />
+            <Modal.Dialog className="auth-modal-dialog relative w-full gap-0 rounded-3xl border border-border/70 bg-surface text-foreground shadow-2xl ring-1 ring-black/10">
+              <Modal.CloseTrigger className="auth-modal-close dialog-close-button z-10">
+                <DialogCloseIcon />
               </Modal.CloseTrigger>
-              <Modal.Header className="relative gap-2 pr-10 text-left [&_.modal__heading]:text-2xl [&_.modal__heading]:font-semibold [&_.modal__heading]:tracking-tight">
-                <div aria-hidden="true" className="pointer-events-none absolute -inset-x-8 -top-8 h-28 bg-linear-to-br from-accent-soft/70 via-surface/20 to-transparent" />
-                <Modal.Heading>{role === "teacher" ? "发布者" : "用户"}登录</Modal.Heading>
-                <p className="text-sm leading-6 text-muted">{role === "teacher" ? "进入流程设计与管理工作台" : "查看并继续个人填写流程"}</p>
+              <Modal.Header className="auth-modal-header relative gap-4 pr-12 text-left">
+                <div aria-hidden="true" className="auth-modal-header-glow pointer-events-none absolute inset-0" />
+                <div aria-hidden="true" className="auth-modal-brandmark">
+                  <img src="/moyin-logo-mark.png" alt="" />
+                </div>
+                <div className="auth-modal-heading">
+                  <span className="auth-modal-wordmark">MOYIN</span>
+                  <Modal.Heading>账号登录</Modal.Heading>
+                </div>
               </Modal.Header>
-              <Modal.Body className="text-foreground">
+              <Modal.Body className="auth-modal-body text-foreground">
                 {authCard}
               </Modal.Body>
             </Modal.Dialog>

@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { FileReviewDialog } from "./FileReviewDialog";
 import { hasSequentialManualReview } from "./FileReviewStepsEditor";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
@@ -69,7 +70,7 @@ export function TeacherProgressPanel({
   );
   const materialNodes = nodes.filter(
     (node) => (node.kind === "file" && !node.consistencyReview)
-      || (node.kind === "confirmation" && Boolean(node.templateAsset)),
+      || node.kind === "confirmation" || node.kind === "announcement",
   );
   const materialNodeKeys = new Set(materialNodes.map((node) => node.id));
   const deadlineAnswerReleaseNodeKeys = new Set(
@@ -429,16 +430,11 @@ export function TeacherProgressPanel({
               <h2>学生填写进度</h2>
               {progress ? <span title={progress.name}>{progress.name}</span> : null}
             </div>
-            <button
+            <DialogCloseButton
               aria-label="关闭进度面板"
               className="progress-panel-close"
               onClick={onClose}
-              type="button"
-            >
-              <svg aria-hidden="true" viewBox="0 0 20 20">
-                <path d="M4 4l12 12M16 4L4 16" />
-              </svg>
-            </button>
+              type="button" />
           </header>
           <div className="progress-panel-content">
             {notice ? (
@@ -598,7 +594,7 @@ export function TeacherProgressPanel({
                               {availableMaterialNodes.map((node) => {
                                 const loading = loadingDetailId === node.nodeInstanceId;
                                 const embeddedReview = hasSequentialManualReview(nodes.find((item) => item.id === node.nodeKey));
-                                const label = `${embeddedReview ? "人工审核" : "查看材料"} · ${node.title}`;
+                                const label = `${embeddedReview ? "人工审核" : "查看提交"} · ${node.title}`;
                                 return (
                                   <button
                                     disabled={loading}
@@ -655,13 +651,10 @@ export function TeacherProgressPanel({
                 <h3 id="student-extension-dialog-title">设置节点延期</h3>
                 <p>{editingStudent.name}（{editingStudent.studentNo}）</p>
               </div>
-              <button
+              <DialogCloseButton
                 aria-label="关闭节点延期设置"
                 onClick={clearExtension}
-                type="button"
-              >
-                ×
-              </button>
+                type="button" />
             </header>
 
             <div className="student-extension-dialog-body">
@@ -747,7 +740,7 @@ export function TeacherProgressPanel({
       ) : null}
       {submissionDetail ? <div className="student-extension-backdrop" role="presentation" onMouseDown={closeSubmissionDetail}>
         <section aria-modal="true" className="student-extension-dialog submission-detail-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
-          <header><div><span>材料提交详情</span><h3>{submissionDetail.nodeTitle}</h3><p>{submissionDetail.student.name}（{submissionDetail.student.studentNo}）</p></div><button aria-label="关闭提交详情" onClick={closeSubmissionDetail} type="button">×</button></header>
+          <header><div><span>提交详情</span><h3>{submissionDetail.nodeTitle}</h3><p>{submissionDetail.student.name}（{submissionDetail.student.studentNo}）</p></div><DialogCloseButton aria-label="关闭提交详情" onClick={closeSubmissionDetail} type="button" /></header>
           <div className="student-extension-dialog-body">
             {detailNotice ? <p className="submission-detail-notice">{detailNotice}</p> : null}
             <dl className="submission-detail-summary">
@@ -780,7 +773,7 @@ export function TeacherProgressPanel({
           <section aria-modal="true" className="student-extension-dialog manual-approval-dialog" onMouseDown={(event) => event.stopPropagation()} role="dialog">
             <header>
               <div><span>人工审核</span><h3>确认人工审核通过</h3><p>{submissionDetail.student.name}（{submissionDetail.student.studentNo}）· {submissionDetail.nodeTitle}</p></div>
-              <button aria-label="关闭人工审核确认" onClick={() => setManualApprovalOpen(false)} type="button">×</button>
+              <DialogCloseButton aria-label="关闭人工审核确认" onClick={() => setManualApprovalOpen(false)} type="button" />
             </header>
             <div className="student-extension-dialog-body">
               <p className="manual-approval-warning">确认后将按审核通过处理，并开放后续节点。</p>

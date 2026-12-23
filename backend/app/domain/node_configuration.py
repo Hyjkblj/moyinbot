@@ -10,7 +10,7 @@ BASE_FIELDS = ('title', 'requirement')
 TIMED_FIELDS = (*BASE_FIELDS, 'startAt', 'deadlineAt')
 FIELDS = {
     'form': TIMED_FIELDS,
-    'file': (*TIMED_FIELDS, 'referenceAssets', 'fileLimitMb'),
+    'file': (*TIMED_FIELDS, 'referenceAssets', 'fileLimitMb', 'fileIdentityRule'),
     'confirmation': (*TIMED_FIELDS, 'referenceAssets'),
     'answer_sheet': TIMED_FIELDS,
     'announcement': TIMED_FIELDS,

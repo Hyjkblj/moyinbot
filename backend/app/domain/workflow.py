@@ -57,6 +57,14 @@ def validate_flow_config(
         _validate_node_time_window(node)
         _validate_confirmation_scan(node, require_publishable=require_publishable)
         _validate_node_template(node)
+        if node.get("fileIdentityRule") is not None:
+            if node.get("kind") != "file":
+                raise FlowValidationError("只有文件上传节点可以配置文件身份校验")
+            from app.domain.file_identity import normalize_file_identity_rule
+            try:
+                normalize_file_identity_rule(node["fileIdentityRule"])
+            except ValueError as exc:
+                raise FlowValidationError(str(exc)) from exc
         try:
             compile_consistency(node)
         except ValueError as exc:

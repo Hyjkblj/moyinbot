@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.api.routes import (
     ai,
@@ -19,6 +19,7 @@ from app.api.routes import (
     sms_auth,
     student_flows,
     student_memory_fill,
+    student_memory_graph,
     student_memory_consistency,
     student_observations,
     submissions,
@@ -67,9 +68,23 @@ api_router.include_router(
 api_router.include_router(flow_roster.router, prefix="/workflows", tags=["flow-roster"])
 api_router.include_router(student_flows.router, prefix="/student", tags=["student-flows"])
 api_router.include_router(student_memory_fill.router, prefix="/student", tags=["student-memory-fill"])
+api_router.include_router(student_memory_graph.router, prefix="/student", tags=["student-memory-graph"])
 api_router.include_router(student_memory_consistency.router, prefix="/student", tags=["student-memory-consistency"])
 api_router.include_router(content_templates.student_router, prefix="/student", tags=["student-content"])
 api_router.include_router(student_observations.router, prefix="/student", tags=["student-observations"])
+# Register the shared list first so it wins over the compatibility router's list.
+runtime = APIRouter(dependencies=[Depends(student_flows.verify_runtime_credentials)])
+runtime.add_api_route("/flows", student_flows.workspace_flows, methods=["GET"])
+runtime.include_router(student_flows.router)
+runtime.include_router(student_memory_fill.router)
+runtime.include_router(student_memory_consistency.router)
+runtime.include_router(content_templates.student_router)
+runtime.add_api_route("/sequence-session", student_observations.sequence_session, methods=["GET"])
+runtime.add_api_route("/sequence-events", student_observations.client_events, methods=["POST"])
+api_router.include_router(runtime, prefix="/workflow-runtime", tags=["workflow-runtime"])
+
+api_router.add_api_route("/workspace/flows", student_flows.workspace_flows, methods=["GET"], tags=["workspace"])
+api_router.include_router(student_memory_graph.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(workflow_admin.router, prefix="/workflow-admin", tags=["workflow-admin"])
 api_router.include_router(content_templates.teacher_router, prefix="/workflow-admin", tags=["content-templates"])
 
@@ -82,3 +97,19 @@ api_router.include_router(bot.router, prefix="/bot", tags=["bot-integration"])
 api_router.include_router(bot_documents.router, prefix="/bot", tags=["bot-integration"])
 api_router.include_router(bot_group_flows.router, prefix="/bot", tags=["bot-integration"])
 api_router.include_router(bot_group_flows.teacher_router, prefix="/workflow-admin", tags=["workflow-admin"])
+
+# Keep old deployments with a newer task-workspace frontend graceful. The
+# complete private-task router, when installed, owns this endpoint. Otherwise
+# report the feature as unavailable instead of returning a noisy 404.
+if not any(getattr(route, "path", "") == "/tasks/availability" for route in api_router.routes):
+    def _tasks_availability_unavailable():
+        return {
+            "enabled": False,
+            "driveEnabled": False,
+            "visibilityEnabled": False,
+            "memoryEnabled": False,
+        }
+
+    api_router.add_api_route(
+        "/tasks/availability", _tasks_availability_unavailable, methods=["GET"]
+    )

@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from "react";
 import { ImportEvidence } from "./ImportEvidence";
 import { flowImportsApi, type FlowImport } from "./flowImportsApi";
@@ -35,7 +36,7 @@ export function DocumentFlowReview({ flowId, dirty, disabled, beforeReview }: {
     })}>{busy ? "读取审核…" : current ? "文档审核已通过" : "文档审核"}</button>
     {error && !open ? <small role="alert">{error}</small> : null}
     {open ? <dialog ref={dialog} className="document-import-dialog" onCancel={(event) => { if (busy) event.preventDefault(); else setOpen(false); }}>
-      <header><div><h2>核对文档生成流程</h2><p>请先在设计器完成微调。审核绑定当前已保存配置，修改后需重新确认。</p></div><button type="button" aria-label="关闭文档审核" disabled={busy} onClick={() => setOpen(false)}>×</button></header>
+      <header><div><h2>核对文档生成流程</h2><p>请先在设计器完成微调。审核绑定当前已保存配置，修改后需重新确认。</p></div><DialogCloseButton type="button" aria-label="关闭文档审核" disabled={busy} onClick={() => setOpen(false)} /></header>
       <p className="document-import-hint">节点和截止时间来自当前草稿，原文标注来自导入时的候选。</p>
       <ImportEvidence task={task} />
       {task.reviewError && !task.requirementReviewIssues?.length ? <p className="dialog-error" role="alert">{task.reviewError}</p> : null}

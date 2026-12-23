@@ -55,6 +55,8 @@ MODULES = frozenset({
     "app.repositories.memory_candidate_supports",
     "app.repositories.memory_lifecycle",
     "app.repositories.memory_history_backfill",
+    "app.repositories.memory_graph_projection",
+    "app.repositories.memory_graph_migration",
     "app.services.memory_agent_gateway",
     "app.repositories.student_assessment",
     "app.repositories.student_insight_timeline",
@@ -124,6 +126,98 @@ class Transaction:
             return copy.deepcopy(default)
         return copy.deepcopy(self.changes.get(key, self.owner.data.get(key, default)))
 
+    def _mark_memory_graph_changed(self, subject: str, *, privacy_fence: bool) -> None:
+        source_key = f"subjects/{subject}/contentRendering/graphSourceRevision"
+        source_revision = int(self.get(source_key, 0)) + 1
+        self.changes[source_key] = source_revision
+        fence_key = f"subjects/{subject}/contentRendering/privacyFenceRevision"
+        fence_revision = int(self.get(fence_key, 0)) + int(privacy_fence)
+        if privacy_fence:
+            self.changes[fence_key] = fence_revision
+
+        dirty_key = "memoryGraphProjection/dirty/" + hashlib.sha256(subject.encode()).hexdigest()
+        previous = self.get(dirty_key, {})
+        self.changes[dirty_key] = {
+            "subjectKey": subject,
+            "sourceRevision": source_revision,
+            "privacyFenceRevision": fence_revision,
+            "attempts": int(previous.get("attempts", 0)),
+            "nextAttemptAt": previous.get("nextAttemptAt", datetime.now(UTC).isoformat()),
+            "lease": previous.get("lease"),
+        }
+        subject_index_key = "memoryGraphProjection/subjects/" + hashlib.sha256(subject.encode()).hexdigest()
+        self.changes[subject_index_key] = {"subjectKey": subject}
+
+    @staticmethod
+    def _session_append_only(previous: Any, value: Any) -> bool:
+        if not isinstance(previous, dict) or not isinstance(value, dict):
+            return False
+        if previous.get("meta") != value.get("meta"):
+            return False
+        old_events, new_events = previous.get("events"), value.get("events")
+        return (isinstance(old_events, list) and isinstance(new_events, list)
+                and len(new_events) >= len(old_events)
+                and new_events[:len(old_events)] == old_events)
+
+    def _note_graph_mutation(self, key: str, previous: Any, value: Any, *, deleted: bool = False) -> None:
+        if not deleted and previous == value:
+            return
+        subject = None
+        privacy_fence = False
+        if key.startswith("subjects/student:"):
+            parts = key.split("/", 2)
+            if len(parts) != 3:
+                return
+            subject, path = parts[1], parts[2]
+            if path.startswith(("memories/", "memoryAgent/relations/")):
+                privacy_fence = deleted or previous is not None
+            elif path.startswith("memoryAgent/graphEvents/"):
+                event = value if isinstance(value, dict) else previous
+                privacy_fence = deleted or not isinstance(event, dict) or event.get("eventType") == "memory.source_invalidated"
+            elif path.startswith("stubuddy/sessions/"):
+                privacy_fence = deleted or previous is not None and not self._session_append_only(previous, value)
+            elif path == "profile":
+                previous_enabled = previous.get("enabled", True) if isinstance(previous, dict) else True
+                next_enabled = value.get("enabled", True) if isinstance(value, dict) else True
+                if bool(previous_enabled) == bool(next_enabled):
+                    return
+                privacy_fence = True
+            elif path == "sequence/privateErasureAt":
+                privacy_fence = True
+            else:
+                return
+        elif key.startswith("memorySessions/flowOutbox/"):
+            item = value if isinstance(value, dict) else previous
+            subject = item.get("subjectKey") if isinstance(item, dict) else None
+            if not isinstance(subject, str) or not subject.startswith("student:"):
+                return
+            kind = item.get("kind")
+            privacy_fence = (
+                item.get("eventType") == "memory.source_invalidated"
+                or item.get("status") == "rejected"
+                or kind == "review" and item.get("status") == "rejected"
+            )
+        elif key.startswith("deletions/student:"):
+            subject = key[len("deletions/"):]
+            privacy_fence = True
+        elif key.startswith("bindings/"):
+            binding = value if isinstance(value, dict) else previous
+            subject = binding.get("subjectKey") if isinstance(binding, dict) else None
+            old_subject = previous.get("subjectKey") if isinstance(previous, dict) else None
+            if isinstance(old_subject, str) and old_subject.startswith("student:") and old_subject != subject:
+                self._mark_memory_graph_changed(old_subject, privacy_fence=True)
+            if not isinstance(subject, str) or not subject.startswith("student:"):
+                return
+            privacy_fence = (deleted or not isinstance(value, dict)
+                             or previous is not None and (
+                                 previous.get("status") != value.get("status")
+                                 or previous.get("generation") != value.get("generation")
+                             ))
+        else:
+            return
+
+        self._mark_memory_graph_changed(subject, privacy_fence=privacy_fence)
+
     def scan(self, prefix: str, *, after: str | None = None, limit: int | None = None,
              reverse: bool = False, key_segment: str | None = None) -> list[tuple[str, Any]]:
         # Read a prefix through the in-memory key directory without sorting all
@@ -162,6 +256,7 @@ class Transaction:
         previous = self.get(key)
         self.deleted.discard(key)
         self.changes[key] = copy.deepcopy(value)
+        self._note_graph_mutation(key, previous, value)
         if previous != value:
             if ((key.startswith("subjects/student:") and (
                     "/memories/" in key or key.endswith(("/profile", "/affect"))))
@@ -181,6 +276,8 @@ class Transaction:
         previous = self.get(key)
         self.changes.pop(key, None)
         self.deleted.add(key)
+        if previous is not None:
+            self._note_graph_mutation(key, previous, None, deleted=True)
         if previous is not None and key.startswith("subjects/student:") and "/memories/" in key:
             subject = key.split("/", 2)[1]
             revision_key = f"subjects/{subject}/contentRendering/memoryRevision"

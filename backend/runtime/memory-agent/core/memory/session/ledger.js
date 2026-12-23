@@ -244,11 +244,11 @@ export function readSnapshot(ledger, options, status = 'active') {
     const visible = projected.filter(event => event.sessionSeq > afterSeq && event.allowedUses.includes(purpose));
     if (meta.sessionType === 'moyin_flow_task') {
         for (const { eventType } of projected) {
-            if (eventType === 'flow.completed' || eventType === 'flow.closed')
+            if (eventType === 'flow.completed' || eventType === 'flow.closed' || eventType === 'task.completed')
                 status = 'closed';
             if (eventType === 'flow.paused')
                 status = 'paused';
-            if (eventType === 'flow.resumed' || eventType === 'flow.entered')
+            if (eventType === 'flow.resumed' || eventType === 'flow.entered' || eventType === 'task.entered' || eventType === 'task.received')
                 status = 'active';
         }
     }

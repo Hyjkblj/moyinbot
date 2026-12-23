@@ -1,3 +1,4 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { useEffect, useRef, useState } from "react";
 import type { AssistantLayoutMode } from "./useAssistantLayout";
 
@@ -32,9 +33,7 @@ export function AssistantLayoutControls({ mode, onMode, onRestore, onClose }: {
     {mode === "fullscreen" ? <button type="button" title="退出全屏" aria-label="退出工作助手全屏" onClick={onRestore}>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M3 16h5v5m13-5h-5v5" /></svg>
     </button> : null}
-    <button type="button" aria-label="收起工作助手" title="收起工作助手" onClick={onClose}>
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-    </button>
+    <DialogCloseButton aria-label="收起工作助手" title="收起工作助手" onClick={onClose} />
     {open ? <div className="assistant-layout-menu" aria-label="选择工作助手布局">
       {choices.map(choice => <button type="button" key={choice.mode} aria-pressed={choice.mode === mode}
         onClick={() => { onMode(choice.mode); setOpen(false); trigger.current?.focus(); }}>

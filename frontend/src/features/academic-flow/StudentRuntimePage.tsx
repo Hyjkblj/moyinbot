@@ -1,3 +1,6 @@
+import { MemoryDocumentFeedback } from "./MemoryDocumentFeedback";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
+import { StatefulButton, type ButtonState } from "../../components/ui/StatefulButton";
 import { nodeReferences } from "./nodeReferences";
 import type { NodeTemplateAsset } from "../../types";
 import { saveExcelMemoryFile, saveStudentFile } from "./saveStudentFile";
@@ -14,6 +17,8 @@ import { FileFormatIcon } from "./FileFormatIcon";
 
 import type { AcademicFlowNode } from "../../types";
 import { ApiError, FLOW_PREVIEW_TOKEN_KEY, workflowApi } from "./api";
+import { MemoryWorkbookHeaders } from "./MemoryWorkbookHeaders";
+import type { MemoryAuditField } from "./runtimeTypes";
 import { formatFormAnswer, normalizeFormFields, validateFormAnswers } from "./formFields";
 import { useWorkAssistant } from "./WorkAssistantContext";
 import { answerSheetMaxScore, validateAnswerSheetSubmission } from "./answerSheet";
@@ -21,6 +26,7 @@ import { projectAnswerSheetAnswers } from "./answerSheetAnswerProjection";
 import { getVisibleAnswerSheetQuestions } from "./answerSheetConditions";
 import { AnswerSheetGradeResult, countUnansweredQuestions, RuntimeAnswerSheet } from "./RuntimeAnswerSheet";
 import { ReadonlyFormFields, RuntimeFormFields } from "./RuntimeFormFields";
+import "./studentFormDialog.css";
 import {
   getScanFilenameError,
   getScanSubmitBlocker,
@@ -59,13 +65,15 @@ export function StudentRuntimePage({
   instanceId,
   onHome,
   preview = false,
+  sequenceEnabled = true,
 }: {
   initialInstance?: RuntimeFlowInstance | null;
   instanceId: string;
   onHome: () => void;
   preview?: boolean;
+  sequenceEnabled?: boolean;
 }) {
-  const sequenceCapture = useTaskSequenceCapture(instanceId, preview);
+  const sequenceCapture = useTaskSequenceCapture(instanceId, preview || !sequenceEnabled);
   const [instance, setInstance] = useState<RuntimeFlowInstance | null>(initialInstance ?? null);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [notice, setNotice] = useState("");
@@ -303,8 +311,10 @@ export function StudentRuntimePage({
         formDraftChanges.current.delete(runtime.id);
         setDrafts((current) => ({ ...current, [runtime.id]: saved.draft }));
       }
+      return true;
     } catch (reason) {
       setActionWarning(reason instanceof Error ? reason.message : "暂存失败");
+      return false;
     } finally {
       setBusyNodeId(null);
     }
@@ -328,6 +338,9 @@ export function StudentRuntimePage({
           },
         },
       }));
+      if (uploaded.filenameWarnings?.length) {
+        setNotice(uploaded.filenameWarnings.join(" "));
+      }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "文件上传失败";
       setNotice("");
@@ -377,6 +390,7 @@ export function StudentRuntimePage({
       if (submittedNode?.status === "approved") {
         setAmendingNodeId(null);
       }
+      return true;
     } catch (reason) {
       if (reason instanceof ApiError && Object.keys(reason.fieldErrors).length > 0) {
         sequenceCapture.validation(runtime.id, reason.fieldErrors);
@@ -386,6 +400,7 @@ export function StudentRuntimePage({
         }));
       }
       setActionWarning(reason instanceof Error ? reason.message : "提交失败");
+      return false;
     } finally {
       setBusyNodeId(null);
     }
@@ -534,6 +549,7 @@ export function StudentRuntimePage({
           flowName={instance.name}
           flowVersionId={instance.flowVersionId}
           formConditionValues={getRuntimeFormConditionValues(instance)}
+          studentIdentity={instance.student}
           preview={preview}
           node={activeNode}
           onBeginFormAmendment={() => beginFormAmendment(activeRuntime)}
@@ -545,12 +561,12 @@ export function StudentRuntimePage({
           onDownloadFile={(fileId) => void downloadFile(activeRuntime, fileId)}
           onDownloadTemplate={() => void downloadTemplate(activeRuntime)}
           onMemoryFillApplied={() => refreshRuntimeDraft(activeRuntime.id)}
-          onSave={() => void save(activeRuntime)}
+          onSave={() => save(activeRuntime)}
           onRetryAudit={() => void retryAudit(activeRuntime)}
           onConfirmConsistency={() => void confirmConsistency(activeRuntime)}
           onRefreshGrade={async () => { setInstance(await workflowApi.getInstance(instanceId)); }}
           onValidationFailed={(errors) => sequenceCapture.validation(activeRuntime.id, errors)}
-          onSubmit={() => void submit(activeRuntime)}
+          onSubmit={() => submit(activeRuntime)}
           onUploadFile={(file) => uploadFile(activeRuntime, file)}
           onUpdate={(field, value, fieldId) => {
             const initialDraft = activeDraft(activeRuntime);
@@ -614,6 +630,7 @@ function RuntimeNodeDialog({
   onUploadFile,
   onUpdate,
   runtime,
+  studentIdentity,
 }: {
   amendingApprovedForm: boolean;
   busy: boolean;
@@ -632,20 +649,56 @@ function RuntimeNodeDialog({
   onDownloadFile: (fileId: string) => void;
   onDownloadTemplate: () => void;
   onMemoryFillApplied: () => Promise<void>;
-  onSave: () => void;
+  onSave: () => Promise<boolean>;
   onRetryAudit: () => void;
   onConfirmConsistency: () => void;
   onRefreshGrade: () => Promise<void>;
-  onSubmit: () => void;
+  onSubmit: () => Promise<boolean>;
   onValidationFailed: (errors: Record<string, string>) => void;
   onUploadFile: (file: File) => Promise<void>;
   onUpdate: (field: string, value: unknown, fieldId?: string) => void;
   runtime: RuntimeNodeInstance;
+  studentIdentity: { name: string; studentNo: string };
 }) {
   const { open: assistantOpen, register } = useWorkAssistant();
   const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const visitKey = useId();
+  // HY-MODIFIED: real request outcomes drive the two independent button states.
+  const [actionStates, setActionStates] = useState<{ save: ButtonState; submit: ButtonState }>({ save: "idle", submit: "idle" });
+  const actionPending = useRef(false);
+  const actionGeneration = useRef(0);
+  const identityFilenameHint = node.fileIdentityRule?.filenamePattern
+    ?.split("{{学号}}").join(studentIdentity.studentNo)
+    .split("{{姓名}}").join(studentIdentity.name);
+  const actionResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    actionGeneration.current += 1;
+    if (actionResetTimer.current !== null) clearTimeout(actionResetTimer.current);
+  }, []);
+  const runNodeAction = async (kind: "save" | "submit") => {
+    if (actionPending.current || busy) return;
+    actionPending.current = true;
+    const generation = actionGeneration.current;
+    if (actionResetTimer.current !== null) clearTimeout(actionResetTimer.current);
+    setActionStates({ save: "idle", submit: "idle", [kind]: "loading" });
+    try {
+      const succeeded = await (kind === "save" ? onSave() : onSubmit());
+      if (actionGeneration.current !== generation) return;
+      setActionStates({ save: "idle", submit: "idle", [kind]: succeeded ? "success" : "error" });
+      if (succeeded) {
+        actionResetTimer.current = setTimeout(() => {
+          setActionStates({ save: "idle", submit: "idle" });
+        }, 2200);
+      }
+    } catch {
+      if (actionGeneration.current === generation) {
+        setActionStates({ save: "idle", submit: "idle", [kind]: "error" });
+      }
+    } finally {
+      actionPending.current = false;
+    }
+  };
   useEffect(() => { workspaceRef.current?.querySelector<HTMLElement>(".runtime-node-dialog > header > button")?.focus(); }, []);
   useEffect(() => {
     const workspace = workspaceRef.current;
@@ -751,7 +804,7 @@ function RuntimeNodeDialog({
   const answerSheetGradeCompletion = readonly && node.kind === "answer_sheet" && runtime.grade
     ? { label: completionLabel, submittedAt: formatDateTime(runtime.submittedAt) }
     : undefined;
-  const displayedPayload = readonly ? runtime.submission : draft;
+  const displayedPayload = readonly || awaitingReview ? runtime.submission : draft;
   const fields = useMemo(() => normalizeFormFields(node.infoFields ?? [])
     .filter((field) => field.type === "text" || field.type === "textarea"), [node.infoFields]);
   const textIdsKey = JSON.stringify(fields.map((field) => field.id));
@@ -927,11 +980,31 @@ function RuntimeNodeDialog({
     && (workbookMemoryFill || (node.kind === "form" && configuredFieldIds.size > 0));
   const canStartMemoryFill = memoryFillEnabled && !busy && !isUploadingFile && !hasUnsavedFormEdits
     && (workbookMemoryFill ? !fileReady && !getDraftFile(runtime.draft.file)?.fileId : memoryFillFieldIds.length > 0);
-  const displayedMemoryFill = preview ? [] : (runtime.draftMemoryFill ?? []).filter((item) => {
+  const displayedMemoryFill = preview ? [] : readonly || awaitingReview ? runtime.submissionMemoryFill ?? [] : (runtime.draftMemoryFill ?? []).filter((item) => {
     const field = normalizedFormFields.find(({ id }) => id === item.fieldId);
     return field && !editedMemoryFieldIds.has(item.fieldId)
       && formatFormAnswer(field, draft[field.answerKey]) === formatFormAnswer(field, runtime.draft[field.answerKey]);
   });
+  const auditResults: MemoryAuditField[] = preview || runtime.requiresResubmission || replacingAuditMaterial
+    ? [] : runtime.audit?.fieldResults ?? [];
+  const formAuditResults = auditResults.filter((item) => normalizedFormFields.some((field) =>
+    field.id === item.locator.fieldId
+      && (readonly || JSON.stringify(displayedPayload[field.answerKey]) === JSON.stringify(runtime.submission[field.answerKey])),
+  ));
+  if (!preview && !runtime.requiresResubmission && runtime.audit?.consistencyOutcome && runtime.status === "reviewing" && !auditResults.length) {
+    for (const field of normalizedFormFields) {
+      const value = runtime.submission[field.answerKey];
+      if (value != null && value !== "" && JSON.stringify(displayedPayload[field.answerKey]) === JSON.stringify(value)) {
+        formAuditResults.push({ locator: { fieldId: field.id }, label: field.label, status: "reviewing" });
+      }
+    }
+  }
+  const workbookAuditResults = submittedFile?.fileId && (!pendingFile || pendingFile.fileId === submittedFile.fileId)
+    ? auditResults.filter((item) => item.locator.fileId === submittedFile.fileId) : [];
+  const auditDownloadHref = getDraftFileName(submittedFile).toLowerCase().endsWith(".xlsx") && workbookAuditResults.some((item) => item.locator.headerCell || item.label)
+    && typeof submittedFile?.fileId === "string"
+    ? `/api/workflow-runtime/node-instances/${encodeURIComponent(runtime.id)}/memory-audit-workbook/${encodeURIComponent(submittedFile.fileId)}`
+    : "";
   const runtimeDraftFileId = getDraftFile(runtime.draft.file)?.fileId;
   const displayedMemoryFileSources = !preview && node.kind === "file"
     && typeof runtimeDraftFileId === "string"
@@ -1324,7 +1397,7 @@ function RuntimeNodeDialog({
       <div className={`runtime-workspace${!preview && assistantOpen ? " is-assistant-open" : ""}`} role="dialog" aria-modal="true" aria-label={node.title}
         ref={workspaceRef} onMouseDown={(event) => event.stopPropagation()}>
       <section
-        className={`runtime-node-dialog ${runtime.status}${node.kind === "file" ? " runtime-file-dialog" : ""}${node.kind === "file" || (node.kind === "confirmation" && scanRequired) ? " runtime-material-dialog" : ""}${completedBranch ? " runtime-branch-completed-dialog" : ""}`}
+        className={`runtime-node-dialog ${runtime.status}${node.kind === "form" ? " runtime-form-dialog" : ""}${node.kind === "file" ? " runtime-file-dialog" : ""}${node.kind === "file" || (node.kind === "confirmation" && scanRequired) ? " runtime-material-dialog" : ""}${completedBranch ? " runtime-branch-completed-dialog" : ""}`}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header>
@@ -1353,7 +1426,7 @@ function RuntimeNodeDialog({
               </div>
             ) : null}
           </div>
-          <button aria-label="关闭填写窗口" disabled={applyingMemoryFill} onClick={closeNode} type="button">×</button>
+          <DialogCloseButton aria-label="关闭填写窗口" disabled={applyingMemoryFill} onClick={closeNode} type="button" />
         </header>
         {runtime.effectiveDeadline ? (
           <p className="runtime-deadline">
@@ -1376,6 +1449,10 @@ function RuntimeNodeDialog({
         {["file", "confirmation"].includes(node.kind) && runtime.status === "approved" ? <CompletedReviewFeedback runtime={runtime} /> : null}
         {["file", "confirmation"].includes(node.kind) && !runtime.reviewTimeline?.length ? <ManualFeedbackList feedback={(runtime.feedback ?? []).filter((item) => !item.historical)} student /> : null}
         </div>
+        {node.kind === "file" && !preview ? <MemoryDocumentFeedback audit={workbookAuditResults} /> : null}
+        {node.kind === "file" && !preview ? <MemoryWorkbookHeaders
+          fill={excelCopy?.memoryHeaders ?? []} audit={workbookAuditResults} downloadHref={auditDownloadHref}
+        /> : null}
         {displayedMemoryFileSources.length ? (
           <section aria-label="Excel 记忆填写来源" className="runtime-memory-file-sources">
             <h3>Excel 记忆填写来源</h3>
@@ -1384,6 +1461,7 @@ function RuntimeNodeDialog({
                 <li key={source.fieldId}>
                   <div className="runtime-memory-file-source-heading">
                     <strong>{source.fieldLabel}</strong>
+                    <span className="runtime-memory-fill-tag">记忆填写</span>
                     <span>{source.sheetName}!{source.cellAddress}</span>
                   </div>
                   <small className="runtime-memory-fill-source">
@@ -1425,7 +1503,7 @@ function RuntimeNodeDialog({
               </section>
             )}
             {runtime.gradeUnavailableReason ? <p role="alert">{runtime.gradeUnavailableReason}</p> : null}
-            <ReadonlySubmission instanceId={instanceId} node={node} formValues={formConditionValues} visibleIds={runtime.answerSheetVisibleIds} onDownloadFile={onDownloadFile} payload={displayedPayload} submittedAt={runtime.submittedAt} lockedSummary={node.kind === "confirmation"} />
+            <ReadonlySubmission instanceId={instanceId} node={node} formValues={formConditionValues} visibleIds={runtime.answerSheetVisibleIds} onDownloadFile={onDownloadFile} payload={displayedPayload} submittedAt={runtime.submittedAt} lockedSummary={node.kind === "confirmation"} memoryFill={displayedMemoryFill} memoryAudit={formAuditResults} />
             {canAmendApprovedForm ? (
               <div className="runtime-node-actions runtime-node-actions-readonly">
                 <button
@@ -1441,7 +1519,7 @@ function RuntimeNodeDialog({
             ) : null}
           </>
         ) : awaitingReview ? (
-          <ReviewingSubmission instanceId={instanceId} node={node} onDownloadFile={onDownloadFile} runtime={runtime} onPreviewReview={onPreviewReview} />
+          <ReviewingSubmission instanceId={instanceId} node={node} onDownloadFile={onDownloadFile} runtime={runtime} onPreviewReview={onPreviewReview} memoryFill={displayedMemoryFill} memoryAudit={formAuditResults} />
         ) : effectivelyWritable ? (
           <div className="runtime-node-form">
           {node.kind === "branch" ? <fieldset className="runtime-branch-options" disabled={!effectivelyWritable || busy}>
@@ -1461,6 +1539,7 @@ function RuntimeNodeDialog({
                 errors={visibleFieldErrors}
                 fields={node.infoFields}
                 memoryFill={displayedMemoryFill}
+                memoryAudit={formAuditResults}
                 onBlur={(fieldId) => setTouchedFieldIds((current) => new Set(current).add(fieldId))}
                 onUpdate={(answerKey, value, fieldId) => {
                   if (fieldId) setEditedMemoryFieldIds((current) => new Set(current).add(fieldId));
@@ -1485,6 +1564,11 @@ function RuntimeNodeDialog({
             <div className={`runtime-template-steps${templateRequired ? " has-template" : ""}`}>
             {materialsSection}
             <strong className="runtime-upload-step-title">上传已填写文件</strong>
+            {identityFilenameHint ? (
+              <small className="runtime-file-identity-hint">
+                文件名建议使用：{identityFilenameHint}（扩展名按上传格式保留）
+              </small>
+            ) : null}
             <div
               className={`runtime-file-workspace${isDraggingFile ? " is-dragging" : ""}${isUploadingFile ? " is-uploading" : ""}${needsFileReplacement ? " is-rejected" : ""}${fileReady ? " is-ready" : ""}${busy || isUploadingFile ? " is-busy" : ""}`}
               role={!uploadUnlocked ? "button" : undefined}
@@ -1680,19 +1764,20 @@ function RuntimeNodeDialog({
             </section>
           ) : null}
           <div className="runtime-node-actions">
-            <button disabled={fileBusy} onClick={onSave}>
+            <StatefulButton disabled={fileBusy || actionStates.submit === "loading"} onClick={() => void runNodeAction("save")}
+              state={actionStates.save} labels={{ loading: "暂存中", success: "已暂存", error: "重试暂存" }}>
               {amendingApprovedForm ? "暂存修改" : "暂存"}
-            </button>
+            </StatefulButton>
             <div className="runtime-submit-control">
-              <button className="primary-action" disabled={submitDisabled || (node.kind === "answer_sheet" && Object.keys(clientFieldErrors).length > 0)} onClick={handleSubmit}>
+              <StatefulButton className="primary-action" state={actionStates.submit}
+                labels={{ loading: "提交中", success: "已提交", error: "重试提交" }}
+                disabled={submitDisabled || actionStates.save === "loading" || (node.kind === "answer_sheet" && Object.keys(clientFieldErrors).length > 0)} onClick={handleSubmit}>
                 {isUploadingFile
                   ? "正在上传"
-                  : busy
-                    ? "处理中"
-                    : amendingApprovedForm
+                  : amendingApprovedForm
                       ? "重新提交"
                       : "提交节点"}
-              </button>
+              </StatefulButton>
               {node.kind === "answer_sheet" && unansweredCount === 0 && Object.keys(clientFieldErrors).length > 0 ? (
                 <small>请检查答案后再提交</small>
               ) : null}
@@ -1742,7 +1827,7 @@ function RuntimeNodeDialog({
               const dialog = submitConfirmationRef.current;
               if (!dialog?.open || submitDisabled || !effectivelyWritable) return;
               dialog.close();
-              onSubmit();
+              void runNodeAction("submit");
             }}
             type="button"
           >确认提交</button>
@@ -1761,7 +1846,7 @@ function RuntimeNodeDialog({
         >
           <header>
             <h3>节点分数</h3>
-            <button aria-label="关闭节点分数" onClick={() => gradeDialogRef.current?.close()} type="button">×</button>
+            <DialogCloseButton aria-label="关闭节点分数" onClick={() => gradeDialogRef.current?.close()} type="button" />
           </header>
           {gradeLoading ? <p role="status">正在计算最新分数…</p>
             : gradeError ? <p role="alert">{gradeError}</p>
@@ -1887,22 +1972,28 @@ function ReviewingSubmission({
   onDownloadFile,
   runtime,
   onPreviewReview,
+  memoryFill,
+  memoryAudit,
 }: {
   instanceId: string;
   node: AcademicFlowNode;
   onDownloadFile: (fileId: string) => void;
   runtime: RuntimeNodeInstance;
   onPreviewReview?: () => void;
+  memoryFill?: RuntimeNodeInstance["submissionMemoryFill"];
+  memoryAudit?: MemoryAuditField[];
 }) {
   const manual = runtime.reviewStage === "manual";
-  const attemptCount = Math.max(1, runtime.audit?.attemptCount || 1);
+  const attemptCount = Math.max(1, runtime.attemptNo || 1);
+  const hasStepProgress = (node.kind === "file" || node.kind === "confirmation")
+    && runtime.reviewTimeline?.some((attempt) => attempt.attemptNo === runtime.attemptNo);
   const submittedAt = formatDateTime(runtime.submittedAt);
   const submittedAtLabel = submittedAt === "未记录"
     ? "提交时间暂未记录"
     : `提交于 ${submittedAt}`;
   return (
     <div className="runtime-reviewing-content">
-      {node.kind !== "file" && !(node.kind === "confirmation" && runtime.reviewTimeline?.length) ? <section aria-live="polite" className="runtime-reviewing-card">
+      {!hasStepProgress ? <section aria-live="polite" className="runtime-reviewing-card">
         <span aria-hidden="true" className="runtime-reviewing-spinner" />
         <div className="runtime-reviewing-copy">
           <span>{manual ? "等待教师审核" : "审核处理中"}</span>
@@ -1920,6 +2011,8 @@ function ReviewingSubmission({
         onDownloadFile={onDownloadFile}
         payload={runtime.submission}
         submittedAt={runtime.submittedAt}
+        memoryFill={memoryFill}
+        memoryAudit={memoryAudit}
       />
     </div>
   );
@@ -1998,6 +2091,8 @@ function ReadonlySubmission({
   payload,
   submittedAt,
   lockedSummary = false,
+  memoryFill,
+  memoryAudit,
 }: {
   visibleIds?: string[];
   formValues?: Record<string, Record<string, unknown>>;
@@ -2007,6 +2102,8 @@ function ReadonlySubmission({
   payload: Record<string, unknown>;
   submittedAt: string | null;
   lockedSummary?: boolean;
+  memoryFill?: RuntimeNodeInstance["submissionMemoryFill"];
+  memoryAudit?: MemoryAuditField[];
 }) {
   if (node.kind === "answer_sheet") {
     if (node.answerSheet?.displayRules && !visibleIds) return <p role="alert">显示快照缺失或失效，需要重新提交，请联系教师开放作答。</p>;
@@ -2032,7 +2129,7 @@ function ReadonlySubmission({
     </div>
   );
   if (node.kind === "form") {
-    return <ReadonlyFormFields fields={node.infoFields} payload={payload} />;
+    return <ReadonlyFormFields fields={node.infoFields} payload={payload} memoryFill={memoryFill} memoryAudit={memoryAudit} />;
   }
   if (node.kind === "file") {
     const file = payload.file;

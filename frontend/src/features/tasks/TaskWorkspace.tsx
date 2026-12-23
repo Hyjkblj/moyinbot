@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { AuthRole } from "../auth/authApi";
 import { DriveNavIcon } from "../home/DriveNavIcon";
+import { WorkspaceSidebar, WorkspaceSidebarProvider, WorkspaceSidebarTrigger } from "../home/WorkspaceSidebar";
 import { DrivePanel, DrivePicker, SubmissionUpload, TaskFileList } from "./DriveFiles";
-import { MemoryTimeline } from "./MemoryTimeline";
 import { OrganizationChoices, OrganizationPanel } from "./Organizations";
 import { TaskApiError, taskApi } from "./taskApi";
 import { errorMessage, useTaskAction } from "./useTaskAction";
@@ -49,9 +49,8 @@ function ErrorNotice({ message }: { message: string }) {
 
 export default function TaskWorkspace() {
   const [entry] = useState(() => userChoice(new URLSearchParams(window.location.search).get("from")));
-  const [section, setSection] = useState<"tasks" | "drive" | "organizations" | "memory">(() => {
+  const [section, setSection] = useState<"tasks" | "drive" | "organizations">(() => {
     const path = window.location.pathname.replace(/\/$/, "");
-    if (path === "/memory") return "memory";
     return path === "/drive" || new URLSearchParams(window.location.search).get("view") === "drive" ? "drive" : "tasks";
   });
   const [initialTask] = useState(() => {
@@ -110,47 +109,56 @@ export default function TaskWorkspace() {
   const driveEnabled = Boolean(availability?.driveEnabled);
   const visibilityEnabled = Boolean(availability?.visibilityEnabled);
   const showDrive = section === "drive" && driveEnabled;
-  const showMemory = section === "memory";
   const canManageOrganizations = visibilityEnabled && user?.capabilities?.includes("organization.manage");
   const showOrganizations = section === "organizations" && canManageOrganizations;
+  const sectionTitle = section === "drive" ? "个人云盘" : section === "organizations" ? "组织管理" : "收发任务";
 
   function navigate(next: typeof section) {
     setSection(next);
     const query = new URLSearchParams(window.location.search);
     query.delete("view");
     query.delete("taskId");
-    const path = next === "drive" ? "/drive" : next === "memory" ? "/memory" : "/tasks";
+    const path = next === "drive" ? "/drive" : "/tasks";
     window.history.replaceState(null, "", path + (query.size ? "?" + query : ""));
   }
 
-  return <div className="task-workspace">
-    <header className="task-topbar">
-      <a href={back} className="task-brand"><DriveNavIcon kind="tasks" />墨印</a>
-      <span className="task-topbar-account">{user?.displayName}</span>
-      {user && <button type="button" onClick={() => void choose()}>切换账号</button>}
-      <a href={back}>返回工作台</a>
-    </header>
-    {user && !user.restrictedActions.length ? <div className="task-workspace-layout">
-      <nav className="task-workspace-nav" aria-label="工作台导航">
-        <button type="button" aria-pressed={!showDrive && !showOrganizations && !showMemory} onClick={() => navigate("tasks")}>收发任务</button>
-        {driveEnabled && <button type="button" aria-pressed={showDrive} onClick={() => navigate("drive")}>个人云盘</button>}
-        {(availability?.memoryEnabled || showMemory) &&
-          <button type="button" aria-pressed={showMemory} onClick={() => navigate("memory")}>我的记忆</button>}
-        {canManageOrganizations && <button type="button" aria-pressed={Boolean(showOrganizations)}
-          onClick={() => navigate("organizations")}>组织管理</button>}
+  return <WorkspaceSidebarProvider scope="teacher" className="home-page">
+    <WorkspaceSidebar brandLabel="墨印" ariaLabel="统一工作台导航">
+      <nav className="drive-nav" aria-label="统一工作台导航">
+        <button className={section === "tasks" ? "selected" : undefined} type="button" aria-current={section === "tasks" ? "page" : undefined}
+          title="收发任务" onClick={() => navigate("tasks")}>
+          <DriveNavIcon kind="tasks" /><span className="workspace-sidebar-label">收发任务</span>
+        </button>
+        {driveEnabled && <button className={section === "drive" ? "selected" : undefined} type="button" aria-current={section === "drive" ? "page" : undefined}
+          title="个人云盘" onClick={() => navigate("drive")}>
+          <DriveNavIcon kind="cloud" /><span className="workspace-sidebar-label">个人云盘</span>
+        </button>}
+        {canManageOrganizations && <button className={showOrganizations ? "selected" : undefined} type="button" aria-current={showOrganizations ? "page" : undefined}
+          title="组织管理" onClick={() => navigate("organizations")}>
+          <DriveNavIcon kind="flow" /><span className="workspace-sidebar-label">组织管理</span>
+        </button>}
+        <button type="button" title="返回工作台" onClick={() => window.location.assign(back)}>
+          <DriveNavIcon kind="flow" /><span className="workspace-sidebar-label">返回工作台</span>
+        </button>
       </nav>
-      <div className="task-workspace-content">
-        <div hidden={showDrive || showOrganizations || showMemory}>
+    </WorkspaceSidebar>
+    <section className="drive-main task-workspace">
+      <header className="drive-topbar">
+        <WorkspaceSidebarTrigger />
+        <span className="task-topbar-account">{user?.displayName}</span>
+        {user && <a href="/login">切换账号</a>}
+        {user?.capabilities?.includes("account.manage") && <a href="/admin/users">系统管理中心</a>}
+      </header>
+    {user && !user.restrictedActions.length ? <div className="task-workspace-content">
+        <div hidden={showDrive || showOrganizations}>
           <TaskBoard key={user.userGeneration} initialTask={new URLSearchParams(window.location.search).has("taskId") ? initialTask : null}
             driveEnabled={driveEnabled} visibilityEnabled={visibilityEnabled} />
         </div>
         {showDrive && <DrivePanel key={user.userGeneration} />}
         {showOrganizations && <OrganizationPanel key={user.userGeneration} />}
-        {showMemory && <MemoryTimeline key={user.userGeneration} />}
       </div>
-    </div>
       : <main className="task-auth">
-          <Panel title="收发任务">
+          <Panel title={sectionTitle}>
             {loading ? <p role="status">正在读取账号…</p> : user ? <p>请在原工作台完成账号设置后再进入任务。</p>
               : candidates.length ? <>
                 <p>请选择当前使用的账号。</p>
@@ -162,11 +170,12 @@ export default function TaskWorkspace() {
                 </div>
               </> : <>
                 <ErrorNotice message={problem?.message ?? "请先登录"} />
-                <div className="task-actions"><a href="/login">学生登录</a><a href="/login?role=teacher">教师登录</a></div>
+                <div className="task-actions"><a href="/login">登录</a></div>
               </>}
           </Panel>
         </main>}
-  </div>;
+    </section>
+  </WorkspaceSidebarProvider>;
 }
 
 function TaskBoard({ driveEnabled, visibilityEnabled, initialTask }: {
@@ -223,10 +232,10 @@ function TaskBoard({ driveEnabled, visibilityEnabled, initialTask }: {
     setBox(next);
   }
 
-  return <main className="task-board">
-    <div className="task-heading">
-      <h1>收发任务</h1>
-      <button className="task-primary" type="button" onClick={() => { setCreating(true); setSelected(null); }}>新建任务</button>
+  return <section className="drive-panel academic-flow-panel" aria-label="收发任务">
+    <div className="drive-breadcrumb"><strong>收发任务</strong></div>
+    <div className="drive-tools workflow-page-tools">
+      <button className="ai-create" type="button" onClick={() => { setCreating(true); setSelected(null); }}>新建任务</button>
     </div>
     <div className="task-columns">
       <section className="task-panel task-inbox" aria-label="任务列表">
@@ -268,7 +277,7 @@ function TaskBoard({ driveEnabled, visibilityEnabled, initialTask }: {
         changed={() => setRefresh(value => value + 1)} />
         : <Panel title="任务详情"><p className="task-muted">从列表选择任务，或新建任务。</p></Panel>}
     </div>
-  </main>;
+  </section>;
 }
 
 function localDeadline(iso?: string) {

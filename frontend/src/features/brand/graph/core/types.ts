@@ -39,8 +39,12 @@ export interface NodeSpec {
   /** 瞬态：高亮、新建等 */
   heat?: number
   fresh?: number
+  /** A real entity is revealed when its incoming particle lands. */
+  arriving?: boolean
   phase?: number
   isRoot?: boolean
+  /** Entity identity quality is supplied by the host. Candidate nodes keep the shared sphere style with a dashed ring. */
+  identityStatus?: 'confirmed' | 'candidate'
 }
 
 export interface LinkSpec {
@@ -48,6 +52,8 @@ export interface LinkSpec {
   b: number
   kind: 'same' | 'cross' | 'bridge'
   w?: number
+  /** Candidate relations use a dashed stroke in the shared renderer. */
+  status?: 'candidate' | 'confirmed'
 }
 
 /** 投影后的屏幕坐标 */

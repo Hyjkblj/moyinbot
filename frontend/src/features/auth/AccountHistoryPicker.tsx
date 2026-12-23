@@ -1,20 +1,23 @@
 import type { RememberedLoginAccount } from "./rememberedAccount";
+import type { AuthRole } from "./authApi";
+
+export type SavedLoginAccount = RememberedLoginAccount & { accountType: AuthRole };
 
 export function AccountHistoryPicker({
   accounts,
-  identifierLabel,
   onForget,
   onSelect,
 }: {
-  accounts: RememberedLoginAccount[];
-  identifierLabel: "工号" | "学号";
-  onForget: (identifier: string) => void;
-  onSelect: (account: RememberedLoginAccount) => void;
+  accounts: SavedLoginAccount[];
+  onForget: (account: SavedLoginAccount) => void;
+  onSelect: (account: SavedLoginAccount) => void;
 }) {
   return (
     <div aria-label="历史账号" className="account-history-picker" role="list">
-      {accounts.map((account) => (
-        <div className="account-history-option" key={account.identifier} role="listitem">
+      {accounts.map((account) => {
+        const identifierLabel = account.accountType === "teacher" ? "工号" : "学号";
+        return (
+        <div className="account-history-option" key={`${account.accountType}:${account.identifier}`} role="listitem">
           <button
             aria-label={`${account.name}，${identifierLabel} ${account.identifier}`}
             className="account-history-select"
@@ -27,14 +30,15 @@ export function AccountHistoryPicker({
           <button
             aria-label={`删除历史账号 ${account.name}`}
             className="account-history-forget"
-            onClick={() => onForget(account.identifier)}
+            onClick={() => onForget(account)}
             title="删除历史记录"
             type="button"
           >
             ×
           </button>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

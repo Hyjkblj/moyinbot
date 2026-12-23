@@ -25,7 +25,7 @@ def _drive_user(
     expected_generation: str | None = Header(default=None, alias="X-Moyin-User-Generation", max_length=80),
     generation: str | None = Query(default=None, max_length=80),
 ) -> dict:
-    if not _enabled():
+    if not settings.unified_identity_read or not (settings.unified_drive or _enabled()):
         raise identity_error(503, "DRIVE_UNAVAILABLE", "统一云盘暂未开放")
     actor = get_current_user_session(moyin_user_session)
     if any(value is not None and value != actor["userGeneration"] for value in (expected_generation, generation)):
@@ -38,7 +38,14 @@ def _require_writes():
         raise identity_error(503, "DRIVE_UNAVAILABLE", "统一云盘写入暂未开放")
 
 
+def _task_drive_user(user: Annotated[dict, Depends(_drive_user)]) -> dict:
+    if not _enabled():
+        raise identity_error(503, "PRIVATE_TASKS_UNAVAILABLE", "统一任务暂未开放")
+    return user
+
+
 DriveUser = Annotated[dict, Depends(_drive_user)]
+TaskDriveUser = Annotated[dict, Depends(_task_drive_user)]
 FileId = Annotated[str, Path(min_length=1, max_length=128)]
 UploadedFile = Annotated[UploadFile, File()]
 FormRevision = Annotated[int | None, Form(ge=0)]
@@ -108,7 +115,7 @@ def delete_drive_file(user: DriveUser, key: Operation, file_id: FileId, payload:
 
 
 @router.post("/me/drive/import-task-file", status_code=202)
-def import_task_file(user: DriveUser, key: Operation, payload: ImportFile):
+def import_task_file(user: TaskDriveUser, key: Operation, payload: ImportFile):
     _require_writes()
     return drive_operations.begin(user, key, "import", {
         "fileId": str(payload.taskFileId), "expectedFileRevision": payload.expectedSourceRevision,
@@ -116,20 +123,20 @@ def import_task_file(user: DriveUser, key: Operation, payload: ImportFile):
 
 
 @router.post("/tasks/{task_id}/assets/from-drive", status_code=202)
-def add_asset(user: DriveUser, key: Operation, task_id: UUID, payload: AssetSource):
+def add_asset(user: TaskDriveUser, key: Operation, task_id: UUID, payload: AssetSource):
     _require_writes()
     return drive_operations.begin(user, key, "asset", {**payload.model_dump(), "targetId": str(task_id)})
 
 
 @router.post("/task-nodes/{node_id}/copy-from-drive", status_code=202)
-def add_submission_file(user: DriveUser, key: Operation, node_id: UUID, payload: NodeSource):
+def add_submission_file(user: TaskDriveUser, key: Operation, node_id: UUID, payload: NodeSource):
     _require_writes()
     return drive_operations.begin(user, key, "submission", {**payload.model_dump(), "targetId": str(node_id)})
 
 
 @router.post("/task-nodes/{node_id}/files", status_code=202)
 def upload_submission_file(
-    user: DriveUser, key: Operation, node_id: UUID, file: UploadedFile,
+    user: TaskDriveUser, key: Operation, node_id: UUID, file: UploadedFile,
     expectedDraftRevision: FormRevision = None,
     expectedAssignmentRevision: FormRevision = None,
 ):
@@ -142,7 +149,7 @@ def upload_submission_file(
 
 
 @router.delete("/tasks/{task_id}/assets/{file_id}", status_code=202)
-def remove_asset(user: DriveUser, key: Operation, task_id: UUID, file_id: UUID, payload: DraftFileRemoval):
+def remove_asset(user: TaskDriveUser, key: Operation, task_id: UUID, file_id: UUID, payload: DraftFileRemoval):
     _require_writes()
     return drive_operations.begin(user, key, "delete_task", {
         **payload.model_dump(), "targetId": str(task_id), "targetKind": "asset", "fileId": str(file_id),
@@ -150,7 +157,7 @@ def remove_asset(user: DriveUser, key: Operation, task_id: UUID, file_id: UUID, 
 
 
 @router.delete("/task-nodes/{node_id}/files/{file_id}", status_code=202)
-def remove_submission_file(user: DriveUser, key: Operation, node_id: UUID, file_id: UUID, payload: DraftFileRemoval):
+def remove_submission_file(user: TaskDriveUser, key: Operation, node_id: UUID, file_id: UUID, payload: DraftFileRemoval):
     _require_writes()
     return drive_operations.begin(user, key, "delete_task", {
         **payload.model_dump(), "targetId": str(node_id), "targetKind": "submission", "fileId": str(file_id),
@@ -212,6 +219,6 @@ def drive_file_content(user: DriveUser, file_id: FileId):
 
 
 @router.get("/task-files/{file_id}/content")
-def task_file_content(user: DriveUser, file_id: UUID):
+def task_file_content(user: TaskDriveUser, file_id: UUID):
     return _download(user, lambda db: task_files.read_file(db, user, str(file_id), lookup_organization=True),
                      is_task_file=True)

@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from app.core.database import get_connection
 from app.core.extension_state import command, current_state
 
-FORMATS = {"docx", "xlsx", "xls", "md", "markdown", "csv", "tsv", "txt"}
+FORMATS = {"doc", "docx", "xlsx", "xls", "md", "markdown", "csv", "tsv", "txt"}
 FRAGMENT_TYPE = "flow.document_fragment"
 MAX_FRAGMENTS = 200
 
@@ -21,7 +21,7 @@ def approved_event(event, *, connection=None, completed_only=False, retained_oa=
     if event_type == "attachment.registered" and event.get("payload", {}).get("attachment", {}).get("resourceType") != "student_upload":
         return False
     if not source.get("submissionId"):
-        return event_type in {"flow.entered", "flow.completed"}
+        return event_type in {"flow.entered", "task.entered", "flow.completed", "task.completed"}
     with (closing(get_connection()) if connection is None else nullcontext(connection)) as conn:
         row = conn.execute(
             """SELECT s.id FROM node_submissions s
@@ -207,17 +207,20 @@ def reconcile_source_memories(limit=100):
     page = tx.scan("subjects/", after=cursor or None, limit=max(1, min(limit, 200)))
     invalidated = 0
     for key, record in page:
-        if ("/memories/" not in key or record.get("sourceType") != "business_event"
+        if ("/memories/" not in key or record.get("sourceType") not in {"business_event", "unified_task_extraction"}
                 or record.get("status") not in {"active", "proposed"} or not record.get("evidenceRefs")):
             continue
         subject = key.split("/")[1]
         _, user, generation = subject.split(":", 2)
         scope = {"taskId": "source-maintenance", "operationId": "source-maintenance", "taskKind": "extract",
-                 "purpose": "memory_extraction", "subject": {"userId": user, "accountGeneration": generation},
+                 "purpose": "memory_extraction",
+                 "subject": record.get("sourceSubject", {"userId": user, "accountGeneration": generation}),
                  "authorizedSessionRefs": record.get("sourceSessionRefs", []),
                  "sourceWatermarks": record.get("sourceWatermarks", {}),
                  "callBudget": {"maxCalls": 1, "maxReferences": 64, "maxResultBytes": 32768}}
         try:
+            if q.authorize_scope(scope) != subject:
+                raise q.MemoryAccessError("forbidden")
             q.collect_evidence(scope, record["evidenceRefs"])
         except q.MemoryAccessError as error:
             if error.status not in {"forbidden", "stale_reference", "insufficient_evidence"}:

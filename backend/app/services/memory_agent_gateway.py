@@ -1,17 +1,17 @@
 """Fixed bridge for scoped Memory tools and approved attachment evidence."""
+import copy
 import json
 import sqlite3
 import sys
 
 from app.core.extension_state import StateConflict, StateUnavailable, command, current_state
-import copy
 from app.domain.sequence_contract import encode
 from app.repositories import memory_agent_operations as operations
 from app.repositories import memory_agent_queries as queries
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024
-_ACTIONS = {"get_session_events", "search_sessions", "search_memories", "get_memory_details",
+_ACTIONS = {"get_entity_taxonomy", "get_session_events", "search_sessions", "search_memories", "search_entities", "get_memory_details",
             "validate_memory_patch", "commit_memory_patch"}
 
 

@@ -1,4 +1,4 @@
-"""Explicit template opt-in; legacy text is never implicitly evaluated."""
+"""Published Markdown templates rendered from the current student's memory."""
 import copy
 import hashlib
 
@@ -31,13 +31,48 @@ def template_sources(config, description=""):
     return sources
 
 
+def _clear_template(container, field):
+    metadata = container.get("contentTemplates")
+    if isinstance(metadata, dict):
+        metadata.pop(field, None)
+        if not metadata:
+            container.pop("contentTemplates", None)
+
+
 def validate_publish_templates(connection, flow_id, config, description):
+    from app.services.content_template_engine import compile_source
+
+    # A valid template token is the opt-in. Keep it in the immutable published
+    # snapshot so old versions never depend on current draft fields or a UI flag.
+    # The compiler also distinguishes actual template syntax from examples in
+    # fenced or inline code, which remain literal Markdown.
+    template_sources(config, description)  # Validate any existing metadata first.
+    for container, field, source in [
+        (config, "description", description),
+        *[(node, "requirement", node.get("requirement", ""))
+          for node in config.get("nodes", []) if isinstance(node, dict)],
+    ]:
+        if not isinstance(source, str) or not any(marker in source for marker in ("{{", "{%")):
+            _clear_template(container, field)
+            continue
+        compiled = compile_source(source)["template"]
+        has_template_nodes = bool(compiled.get("variables")) or any(
+            item.get("kind") == "if" for item in compiled.get("body", []) if isinstance(item, dict)
+        )
+        if not has_template_nodes:
+            _clear_template(container, field)
+            continue
+        metadata = container.setdefault("contentTemplates", {})
+        if not isinstance(metadata, dict):
+            raise ValueError("动态内容格式配置无效")
+        metadata.setdefault(field, {"format": FORMAT})
+
     metadata = config.get("contentTemplates")
     if isinstance(metadata, dict) and enabled(config, "description"):
         # Flow descriptions are otherwise mutable columns, so pin the exact
         # published source into this immutable version's config snapshot.
         metadata["description"] = {**metadata["description"], "source": description}
-    from app.services.content_template_engine import compile_source
+
     for target, row in template_sources(config, description).items():
         compiled = compile_source(row["source"])["template"]
         container = config if target == "_flow" else next(
