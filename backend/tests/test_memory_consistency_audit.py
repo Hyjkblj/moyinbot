@@ -114,6 +114,12 @@ def test_draft_workbook_review_tracks_template_changes(tmp_path, monkeypatch, re
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "templates.db"))
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+    from app.core.private_task_migration import migrate_private_tasks
+    from app.core.flow_actor_migration import migrate_flow_actors, migrate_flow_group_owners, migrate_assignment_compatibility
+    migrate_private_tasks()
+    migrate_flow_actors()
+    migrate_flow_group_owners()
+    migrate_assignment_compatibility()
     provision_teacher(employee_no="teacher-1")
 
     flow_id = create_flow("项目确认", "", 1)["id"]
@@ -170,6 +176,14 @@ def audit_flows(tmp_path, monkeypatch):
     records = {}
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        from app.core.database import _apply_unified_identity_anchors
+        from app.core.private_task_migration import migrate_private_tasks
+        from app.core.flow_actor_migration import migrate_flow_actors, migrate_flow_group_owners, migrate_assignment_compatibility
+        _apply_unified_identity_anchors(db)
+        migrate_private_tasks()
+        migrate_flow_actors()
+        migrate_flow_group_owners()
+        migrate_assignment_compatibility()
         original_schema = _schema(db)
         for node in (history, target):
             key = node["id"]
