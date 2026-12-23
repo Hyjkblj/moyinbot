@@ -36,9 +36,12 @@ import { pathToFileURL } from 'node:url';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const { createPythonMemoryGateway, runMemoryExtractionJob, runMemoryJobRequest } = await import(pathToFileURL(input.core + '/dist/index.js').href);
 const gateway = createPythonMemoryGateway({ pythonExecutable: input.python, backendDirectory: input.backend });
+const runtimeScope = { ...input.scope };
+delete runtimeScope.taxonomyVersion;
+delete runtimeScope.taxonomyHash;
 const signal = new AbortController().signal;
 if (input.mode === 'request') {
-  const result = await gateway[input.method](input.input, input.scope, signal);
+  const result = await gateway[input.method](input.input, runtimeScope, signal);
   process.stdout.write(JSON.stringify(result));
 } else if (input.mode === 'recover') {
   const result = await runMemoryJobRequest({ input: 'Recover the exact validated operation.', scope: input.scope,
@@ -57,18 +60,20 @@ if (input.mode === 'request') {
     stage += 1;
     if (stage === 1) return toolCall('get_session_events', { sessionRef: input.scope.authorizedSessionRefs[0] });
     if (stage === 2) return toolCall('search_memories', {});
-    if (stage === 3) {
+    if (stage === 3) return toolCall('get_entity_taxonomy', {});
+    if (stage === 4) {
       const refs = observations[0].evidenceRefs;
       patch = { baseRevisions: {}, memories: [
-        { localRef: 'preference', memoryType: 'preference', content: input.content,
-          evidenceRefs: [refs[0]], sourceSessionRefs: input.scope.authorizedSessionRefs },
-        { localRef: 'goal', memoryType: 'goal', content: input.content + ' goal',
-          evidenceRefs: [refs[0]], sourceSessionRefs: input.scope.authorizedSessionRefs },
-      ], relations: [{ localRef: 'relation', leftMemoryRef: 'preference', rightMemoryRef: 'goal',
-        predicate: 'related_to', evidenceRefs: [refs[0]] }], continuations: [] };
+        { localRef: 'preference', memoryType: 'preference',
+          content: input.content, evidenceRefs: [refs[0]],
+          sourceSessionRefs: input.scope.authorizedSessionRefs },
+        { localRef: 'goal', memoryType: 'goal',
+          content: input.content + ' goal', evidenceRefs: [refs[0]],
+          sourceSessionRefs: input.scope.authorizedSessionRefs },
+      ], relations: [], continuations: [] };
       return toolCall('validate_memory_patch', patch);
     }
-    if (stage === 4) {
+    if (stage === 5) {
       const validated = observations.at(-1);
       if (validated.status !== 'ok') throw new Error(JSON.stringify({ observations, patch }));
       commit = { validatedPatchRef: validated.data.validatedPatchRef,
@@ -78,7 +83,7 @@ if (input.mode === 'request') {
     return { role: 'assistant', content: 'Internal worker finished.' };
   } };
   const result = await runMemoryExtractionJob({ input: 'Extract only the supplied evidence.',
-    scope: input.scope, gateway, provider, model: 'deterministic-integration-provider' });
+    scope: runtimeScope, gateway, provider, model: 'deterministic-integration-provider' });
   process.stdout.write(JSON.stringify({ result, observations, commit, patch }));
 }
     """
@@ -267,7 +272,7 @@ def test_real_agent_bridge_keeps_two_students_separate(bridge_environment):
     for student, completed in zip([env.first, env.second], results):
         rows = [row for key, row in data.items() if key.startswith("subjects/" + student.subject + "/memories/")]
         assert len(rows) == 2
-        assert {row["content"] for row in rows} == {student.content, student.content + " goal"}
+        assert {row["content"]["value"] for row in rows} == {student.content, student.content + " goal"}
         assert {row["status"] for row in rows} == {"proposed"}
         assert all(row["version"] == 1 for row in rows)
         assert len(completed["result"]["commitReceipts"][0]["data"]["relationRefs"]) == 1
