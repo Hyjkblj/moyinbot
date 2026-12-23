@@ -20,7 +20,8 @@ import pytest
 
 from app.core import extension_state
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
+from app.core import private_task_migration, unified_memory_migration
 from app.repositories import memory_agent_jobs, memory_flow_sessions, student_companion
 from app.services import memory_agent_worker
 
@@ -145,6 +146,11 @@ def bridge_environment(tmp_path, monkeypatch):
     created = "2026-11-28T10:00:00.000Z"
     with closing(get_connection()) as conn, conn:
         conn.executescript(SCHEMA)
+    with closing(get_connection()) as conn, conn:
+        _apply_unified_identity_anchors(conn)
+    private_task_migration.migrate_private_tasks()
+    unified_memory_migration.migrate_unified_memory()
+    with closing(get_connection()) as conn, conn:
         for number, name in [(1, "Alice"), (2, "Bob")]:
             conn.execute("INSERT INTO student_accounts (id,student_no,name,password_hash,created_at,updated_at) VALUES (?,?,?,'-',?,?)", (number, str(number), name, created, created))
         conn.execute("INSERT INTO flows (id,name,status,created_at,updated_at) VALUES ('flow','Flow','published',?,?)", (created, created))

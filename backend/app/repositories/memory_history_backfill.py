@@ -212,11 +212,13 @@ def preview_unified_task_backfill(cutoff=None, limit=500):
         rows = connection.execute(
             """SELECT d.audit_id, d.user_id, d.user_generation, a.entity_id, a.created_at
                FROM unified_memory_event_delivery d JOIN audit_logs a ON a.id=d.audit_id
-               WHERE a.action='task.completed' AND a.entity_type='unified_task_event'
+               WHERE d.session_ref IS NOT NULL
+                 AND a.action='task.completed' AND a.entity_type='unified_task_event'
                  AND a.created_at<=? ORDER BY d.audit_id LIMIT ?""",
             (cutoff, max(1, min(int(limit), 5000))),
         ).fetchall()
     record = {"runId": run_id, "cutoff": cutoff, "dryRun": True, "status": "preview",
+              "cursor": 0, "processed": 0, "retryable": 0,
               "createdAt": _now(), "items": [
                   {"auditId": row["audit_id"], "eventId": row["entity_id"],
                    "userId": row["user_id"], "accountGeneration": row["user_generation"],
@@ -234,20 +236,33 @@ def apply_unified_task_backfill(run_id, limit=50, worker_id="memory-history-back
     tx = current_state()
     key = UNIFIED_BACKFILL_PREFIX + str(run_id)
     plan = tx.get(key)
-    if isinstance(plan, dict) and plan.get("status") == "applied":
+    if isinstance(plan, dict) and plan.get("status") == "complete":
         return {"runId": run_id, "queued": 0, "items": [], "status": "applied"}
     if not isinstance(plan, dict) or plan.get("dryRun") is not True:
         raise ValueError("Unified backfill preview does not exist")
     queued = []
     processed = 0
-    for item in plan.get("items", [])[:max(1, min(int(limit), 500))]:
+    items = plan.get("items", [])
+    cursor = max(0, int(plan.get("cursor", 0)))
+    batch_end = min(len(items), cursor + max(1, min(int(limit), 500)))
+    blocked = False
+    for item in items[cursor:batch_end]:
+        if item.get("status") == "skipped":
+            processed += 1
+            continue
         subject = {"userId": item["userId"], "accountGeneration": item["accountGeneration"]}
         session_ref = "unified-task-" + item["eventId"]
         scope = jobs._queue_scope(subject, [session_ref], {session_ref: 1})
         try:
             snapshot = queries.load_session(scope, session_ref)
-        except queries.MemoryAccessError:
-            continue
+        except queries.MemoryAccessError as error:
+            if getattr(error, "status", None) in {"forbidden", "stale_reference"}:
+                item["status"] = "skipped"
+                item["skipReason"] = getattr(error, "status", "stale_reference")
+                processed += 1
+                continue
+            blocked = True
+            break
         subject_key_value = snapshot["subjectKey"]
         coverage_key = ("subjects/" + subject_key_value + "/memoryAgent/backfillCoverage/unified-" + item["eventId"])
         existing = tx.get(coverage_key)
@@ -272,10 +287,19 @@ def apply_unified_task_backfill(run_id, limit=50, worker_id="memory-history-back
                               "jobId": job_id, "queuedAt": now, "status": "queued"})
         queued.append(item["eventId"])
         processed += 1
-    plan = {**plan, "dryRun": False, "status": "applied", "processed": processed,
-            "queued": len(queued), "appliedAt": _now()}
+    next_cursor = cursor + processed
+    complete = next_cursor >= len(items) and not blocked
+    plan = {**plan, "dryRun": False,
+            "status": "complete" if complete else "running",
+            "cursor": next_cursor,
+            "processed": int(plan.get("processed", 0)) + processed,
+            "retryable": int(plan.get("retryable", 0)) + int(blocked),
+            "queued": int(plan.get("queued", 0)) + len(queued)}
+    if complete:
+        plan["appliedAt"] = _now()
     tx.put(key, plan)
-    return {"runId": run_id, "queued": len(queued), "items": queued, "status": "applied"}
+    return {"runId": run_id, "queued": len(queued), "items": queued,
+            "status": plan["status"], "retryable": int(blocked)}
 
 
 @command(read_only=True)

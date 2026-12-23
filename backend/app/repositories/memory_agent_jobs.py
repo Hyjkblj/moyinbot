@@ -199,7 +199,8 @@ def _unified_sources(connection, tx, started_after):
         if "no such table: unified_memory_event_delivery" not in str(error):
             raise
         return
-    tx.put(cursor_key, rows[-1]["audit_id"] if len(rows) == 50 else 0)
+    if rows:
+        tx.put(cursor_key, rows[-1]["audit_id"])
     for row in rows:
         ref = unified_memory_sources.SESSION_PREFIX + row["entity_id"]
         person = {"userId": row["user_id"], "accountGeneration": row["user_generation"]}
@@ -349,6 +350,7 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
                 job.update(status="cancelled", outcome="source_changed", updatedAt=now)
                 for field in ("leaseToken", "leaseUntil", "workerId", "pendingCommit"):
                     job.pop(field, None)
+                _update_backfill_coverage(job, "cancelled", outcome="source_changed", updatedAt=now)
                 tx.put(key, job)
                 continue
         if (int(job.get("attempts", 0)) == 0 and not job.get("pendingCommit")
@@ -421,6 +423,7 @@ def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
     job.pop("leaseUntil", None)
     job.pop("workerId", None)
     job.pop("pendingCommit", None)
+    _update_backfill_coverage(job, "completed", outcome=status, completedAt=job["completedAt"])
     # A historical flow finishes exactly once per range; record the receipt under
     # its own key so discovery stops re-queueing it and coverage stays auditable.
     flow_instance = job.get("flowInstanceId")
@@ -458,6 +461,7 @@ def fail_memory_agent_job(job_id: str, lease_token: str, error_code: str) -> dic
     job.pop("leaseToken", None)
     job.pop("leaseUntil", None)
     job.pop("workerId", None)
+    _update_backfill_coverage(job, job["status"], outcome=error_code, updatedAt=job["updatedAt"])
     tx.put(key, job)
     return {"status": job["status"], "attempts": attempts}
 
@@ -484,6 +488,21 @@ def cancel_erased_chat_jobs(subject: str) -> int:
 
 def _base_prefix(subject: str) -> str:
     return f"subjects/{subject}/memoryAgent/"
+
+
+def _update_backfill_coverage(job: dict, status: str, **extra) -> None:
+    """Keep historical backfill coverage aligned with the durable job state."""
+    session_ref = job.get("sourceSessionRef", "")
+    if not isinstance(session_ref, str) or not session_ref.startswith(unified_memory_sources.SESSION_PREFIX):
+        return
+    event_id = session_ref.removeprefix(unified_memory_sources.SESSION_PREFIX)
+    key = _base_prefix(job["subjectKey"]) + "backfillCoverage/unified-" + event_id
+    tx = current_state()
+    receipt = tx.get(key, {})
+    if not isinstance(receipt, dict):
+        receipt = {}
+    tx.put(key, {**receipt, "eventId": event_id, "jobId": job.get("jobId"),
+                 "runId": job.get("backfillRunId"), "status": status, **extra})
 
 
 @command
