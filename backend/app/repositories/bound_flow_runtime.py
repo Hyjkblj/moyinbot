@@ -41,17 +41,36 @@ def assignments(user):
             ORDER BY v.published_at DESC, f.id""", pair(user))]
 
 
+def unsupported_capabilities(config):
+    capabilities = []
+    if enabled(config, "description"):
+        capabilities.append("flow.description")
+    for node in config["nodes"]:
+        node_id = str(node.get("id", "unknown"))
+        kind = node.get("kind")
+        if kind not in {"confirmation", "announcement"}:
+            capabilities.append(f"node:{node_id}:{kind}")
+        if confirmation_requires_scans(node):
+            capabilities.append(f"node:{node_id}:scan_audit")
+        if node_asset_references(node):
+            capabilities.append(f"node:{node_id}:assets")
+        if enabled(node, "requirement"):
+            capabilities.append(f"node:{node_id}:requirement")
+        if node.get("auditScriptId"):
+            capabilities.append(f"node:{node_id}:audit_script")
+        if node.get("fileReviewSteps"):
+            capabilities.append(f"node:{node_id}:file_review")
+    return capabilities
+
+
 def require_supported(config):
-    if enabled(config, "description") or any(
-        node["kind"] not in {"confirmation", "announcement"}
-        or confirmation_requires_scans(node)
-        or node_asset_references(node)
-        or enabled(node, "requirement")
-        or node.get("auditScriptId")
-        or node.get("fileReviewSteps")
-        for node in config["nodes"]
-    ):
-        raise TaskError(422, "WORKFLOW_NODE_UNSUPPORTED", "此流程包含尚未接入统一办理的节点或审核配置")
+    unsupported = unsupported_capabilities(config)
+    if unsupported:
+        raise TaskError(
+            422,
+            "UNSUPPORTED_CAPABILITY",
+            "统一办理能力尚未覆盖：" + ",".join(unsupported[:20]),
+        )
 
 
 def enter(user, flow_id):
