@@ -905,6 +905,19 @@ def post_audit_retry(
         raise runtime_error(exc) from exc
 
 
+@router.post("/node-instances/{node_instance_id}/withdraw")
+def withdraw_submission(node_instance_id: str, idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=100), student: dict[str, object] = Depends(get_workflow_receiver)) -> dict[str, object]:
+    if not is_unified_receiver(student):
+        raise_legacy_capability_gap(student, "file", "submission_withdraw")
+    try:
+        instance_id = bound_flow_runtime.withdraw_node(student, node_instance_id, idempotency_key)
+        return get_instance(instance_id, receiver=student)
+    except TaskError as exc:
+        raise workflow_task_error(exc) from exc
+    except KeyError as exc:
+        raise runtime_error(exc) from exc
+
+
 def _excel_error(exc):
     if isinstance(exc, (StateUnavailable, ObjectStorageError)):
         return HTTPException(503, "Excel 文件暂不可用，请稍后重试")

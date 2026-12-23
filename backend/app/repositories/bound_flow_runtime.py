@@ -327,3 +327,17 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     )
         db.execute("UPDATE flow_instances SET last_active_at=? WHERE id=?", (now, instance_id))
         return instance_id
+def withdraw_node(user, node_id, operation):
+    with task_transaction(user, write=True) as db:
+        row = db.execute("SELECT i.id AS instance_id, i.status AS instance_status, v.id AS version_id, f.id AS flow_id, n.status AS node_status, s.id AS submission_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id LEFT JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no WHERE n.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?", (node_id, *pair(user))).fetchone()
+        if row is None:
+            raise KeyError(node_id)
+        if row["instance_status"] == "completed" or row["node_status"] != "approved" or not row["submission_id"]:
+            raise TaskError(409, "SUBMISSION_NOT_WITHDRAWABLE", "当前提交不可撤回")
+        db.execute("UPDATE node_submissions SET status='cancelled' WHERE id=? AND status='approved'", (row["submission_id"],))
+        db.execute("UPDATE node_instances SET status='available', submitted_at=NULL, approved_at=NULL WHERE id=?", (node_id,))
+        task = db.execute("SELECT * FROM flows WHERE id=?", (row["flow_id"],)).fetchone()
+        assignment = db.execute("SELECT * FROM flow_roster_entries WHERE id=(SELECT assignment_id FROM flow_instances WHERE id=?)", (row["instance_id"],)).fetchone()
+        if task is not None and assignment is not None:
+            record_task_event(db, user, pair(user), task, "task.submission_withdrawn", operation=operation, version_id=row["version_id"], now=utc_now_iso(), assignment=assignment, instanceId=row["instance_id"], nodeInstanceId=node_id, submissionId=row["submission_id"])
+        return row["instance_id"]
