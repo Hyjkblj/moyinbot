@@ -459,7 +459,10 @@ def get_uploaded_file_for_user(file_id: str, user_id: str, user_generation: str)
                JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=v.flow_id
                WHERE u.id=? AND a.user_id=? AND a.user_generation=?
                  AND a.status='active' AND r.status='active'
-                 AND r.receiver_user_id=? AND r.receiver_user_generation=?""",
+                 AND r.receiver_user_id=? AND r.receiver_user_generation=?
+                 AND (u.submission_id IS NULL OR EXISTS (
+                     SELECT 1 FROM node_submissions s JOIN node_instances sn ON sn.id=s.node_instance_id
+                     WHERE s.id=u.submission_id AND s.status='approved' AND sn.status='approved'))""",
             (file_id, user_id, user_generation, user_id, user_generation),
         ).fetchone()
         if row is None:
