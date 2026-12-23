@@ -23,7 +23,10 @@ router = APIRouter()
 def require_review_capability(actor: dict[str, object]) -> None:
     # Unified sessions require an authorized review subject before entering
     # repositories that still identify reviewers by a historical account FK.
-    if actor.get("userId"):
+    # A unified teacher is already mapped to the historical publisher account
+    # and may use the existing reviewer repository. A unified student is a
+    # receiver and must never be allowed to guess a teacher/reviewer FK.
+    if actor.get("userId") and actor.get("accountType") != "teacher":
         raise HTTPException(
             status_code=422,
             detail={
@@ -139,6 +142,7 @@ def publish(node_instance_id: str, payload: ApprovalRequest, teacher=Depends(get
 @router.post('/node-instances/{node_instance_id}/manual-review/files')
 def upload_feedback(node_instance_id: str, evidenceHash: str = Form(..., min_length=64, max_length=64), revision: int = Form(..., ge=0),
                     sourceFileId: str = Form(...), file: UploadFile = File(...), teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     teacher_id = flow_owner_id(teacher)
     try:
         check_upload(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId)
@@ -172,6 +176,7 @@ class RemoveRequest(BaseModel):
 
 @router.delete('/node-instances/{node_instance_id}/manual-review/files/{file_id}')
 def remove_file(node_instance_id: str, file_id: str, payload: RemoveRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     try:
         return remove_feedback_file(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.revision, file_id)
     except (KeyError, ValueError, RosterAccessError) as exc:
@@ -188,11 +193,13 @@ def download_result(file_id, **identity):
 
 @router.get('/manual-feedback/files/{file_id}/download')
 def teacher_download(file_id: str, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     return download_result(file_id, teacher_id=flow_owner_id(teacher))
 
 
 @router.get('/manual-feedback/files/{file_id}/content')
 def preview_feedback(file_id: str, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     import mimetypes
     import tempfile
     from pathlib import Path
@@ -225,6 +232,7 @@ def student_download(file_id: str, student=Depends(get_current_runtime_student))
 
 @router.get('/node-instances/{node_instance_id}/manual-review/files/{file_id}/download')
 def download_review_original(node_instance_id: str, file_id: str, preview: bool = Query(False), append_student_name: bool = Query(False), teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     import tempfile
     from pathlib import Path
     from fastapi.responses import FileResponse
@@ -269,18 +277,21 @@ class QuickRemarkRequest(BaseModel):
 
 @router.get('/review-remarks')
 def list_quick_remarks(teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     from app.repositories.review_remarks import list_review_remarks
     return list_review_remarks(flow_owner_id(teacher))
 
 
 @router.post('/review-remarks')
 def create_quick_remark(payload: QuickRemarkRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     from app.repositories.review_remarks import save_review_remark
     return save_review_remark(flow_owner_id(teacher), payload.content)
 
 
 @router.put('/review-remarks/{remark_id}')
 def edit_quick_remark(remark_id: int, payload: QuickRemarkRequest, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     from app.repositories.review_remarks import save_review_remark
     try:
         return save_review_remark(flow_owner_id(teacher), payload.content, remark_id)
@@ -290,6 +301,7 @@ def edit_quick_remark(remark_id: int, payload: QuickRemarkRequest, teacher=Depen
 
 @router.delete('/review-remarks/{remark_id}')
 def remove_quick_remark(remark_id: int, teacher=Depends(get_current_flow_actor)):
+    require_review_capability(teacher)
     from app.repositories.review_remarks import delete_review_remark
     try:
         delete_review_remark(flow_owner_id(teacher), remark_id)

@@ -14,14 +14,31 @@ from app.services.user_identity import legacy_mapping_state
 router = APIRouter()
 
 
-def require_export_capability(actor: dict[str, object]) -> None:
-    # Export jobs already persist owner_user_id. Unified sessions can use the
-    # same queue once the owner key is normalized below.
-    return None
+def require_export_capability(actor: dict[str, object], *, allow_empty_receiver_read: bool = False) -> None:
+    # Export repositories still need the historical publisher key to authorize
+    # legacy flow versions. Unified teachers carry that mapped key in the
+    # server-issued context; receivers must never enter this management API.
+    if actor.get("userId") and actor.get("accountType") != "teacher" and not allow_empty_receiver_read:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "UNSUPPORTED_CAPABILITY",
+                "message": "当前统一接收会话未接入流程导出处理器",
+                "diagnostics": [{
+                    "nodeType": "workflow_export",
+                    "capability": "workflow_export",
+                    "mappingState": legacy_mapping_state(actor),
+                    "reason": "publisher_required",
+                }],
+            },
+        )
 
 
 def export_owner_key(actor: dict[str, object]) -> int | str:
-    return str(actor["userId"]) if actor.get("userId") else flow_owner_id(actor)
+    # flow_owner_id is the mapped teacher account for both legacy and unified
+    # teacher sessions. This keeps legacy flow ownership checks intact while
+    # the session itself remains server-authoritative.
+    return flow_owner_id(actor)
 
 
 @router.post("/versions/{version_id}/export-jobs")
@@ -35,7 +52,9 @@ def create_job(version_id: str, teacher=Depends(get_current_flow_actor)):
 
 @router.get("/export-jobs")
 def list_jobs(teacher=Depends(get_current_flow_actor)):
-    require_export_capability(teacher)
+    require_export_capability(teacher, allow_empty_receiver_read=True)
+    if teacher.get("userId") and teacher.get("accountType") != "teacher":
+        return []
     return list_export_jobs(export_owner_key(teacher))
 
 
