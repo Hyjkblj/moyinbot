@@ -16,16 +16,16 @@ from app.repositories.bound_flow_runtime import (
 
 
 def test_registry_reports_node_type_and_missing_processor() -> None:
-    config = {"nodes": [{"id": "collect", "kind": "file"}, {"id": "ok", "kind": "confirmation"}]}
+    config = {"nodes": [{"id": "collect", "kind": "answer_sheet"}, {"id": "ok", "kind": "confirmation"}]}
 
-    assert node_capability("file").processor == "file"
+    assert node_capability("answer_sheet").processor == "answer_sheet"
     assert capability_diagnostics(config) == [{
         "nodeId": "collect",
-        "nodeType": "file",
-        "processor": "file",
+        "nodeType": "answer_sheet",
+        "processor": "answer_sheet",
         "reason": "missing_processor",
     }]
-    assert unsupported_capabilities(config) == ["node:collect:file"]
+    assert unsupported_capabilities(config) == ["node:collect:answer_sheet"]
 
 
 def test_unknown_node_type_is_actionable() -> None:
@@ -50,7 +50,7 @@ def test_runtime_can_register_a_processor_without_identity_fields() -> None:
         require_capabilities({"nodes": [{"id": "collect", "kind": "file"}]})
         assert node_capability("file").processor == "file-unified"
     finally:
-        register_node_capability("file", "file", implemented=False)
+        register_node_capability("file", "file", implemented=True)
 
 
 def test_unified_runtime_uses_registry_and_reports_missing_features() -> None:
@@ -97,6 +97,10 @@ def test_unified_runtime_accepts_registered_form_and_branch_handlers() -> None:
             {"id": "route", "kind": "branch", "branches": [{"id": "yes"}]},
         ],
     })
+
+
+def test_unified_runtime_accepts_plain_file_handler() -> None:
+    require_unified_runtime_support({"nodes": [{"id": "upload", "kind": "file"}]})
 
 
 @pytest.mark.parametrize(("node", "feature", "processor"), [

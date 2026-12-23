@@ -25,7 +25,7 @@ _CAPABILITIES: dict[str, NodeCapability] = {
     "announcement": NodeCapability("announcement", "announcement", True),
     "confirmation": NodeCapability("confirmation", "confirmation", True),
     "form": NodeCapability("form", "form", True),
-    "file": NodeCapability("file", "file"),
+    "file": NodeCapability("file", "file", True),
     "answer_sheet": NodeCapability("answer_sheet", "answer_sheet"),
     "branch": NodeCapability("branch", "condition_branch", True),
     "or_gate": NodeCapability("or_gate", "dependency_gate", True),
