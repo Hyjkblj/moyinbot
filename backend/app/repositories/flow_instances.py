@@ -281,10 +281,6 @@ def get_instance(instance_id: str, student_id: int | None = None, *, receiver: d
         if student_id is not None:
             assert_student_roster_access(connection, instance["flow_id"], student_id)
         config = version_config(connection, instance["flow_version_id"])
-        if receiver is not None:
-            from app.repositories.bound_flow_runtime import require_supported
-
-            require_supported(config)
         sync_branch_states(connection, instance_id, config)
         instance_status = connection.execute("SELECT status FROM flow_instances WHERE id = ?", (instance_id,)).fetchone()["status"]
         preview = is_preview_instance(connection, instance_id)

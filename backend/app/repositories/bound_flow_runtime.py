@@ -82,7 +82,6 @@ def enter(user, flow_id):
         if target is None:
             raise KeyError(flow_id)
         config = version_config(db, target["version_id"])
-        require_supported(config)
         if target["instance_id"]:
             return target["instance_id"]
         instance_id, now = str(uuid4()), utc_now_iso()
