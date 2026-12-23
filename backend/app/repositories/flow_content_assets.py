@@ -220,3 +220,10 @@ def get_teacher_content_asset(
         if row is None:
             raise KeyError(asset_id)
         return dict(row)
+def get_student_content_asset_for_user(instance_id: str, asset_id: str, user_id: str, user_generation: str) -> dict[str, object]:
+    """Resolve the legacy receiver anchor from the server-owned user pair."""
+    with get_connection() as connection:
+        row = connection.execute("SELECT i.student_account_id FROM flow_instances i JOIN student_accounts a ON a.id=i.student_account_id JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=? AND a.user_id=? AND a.user_generation=? AND a.status='active' AND a.account_kind='normal' AND r.status='active' AND r.receiver_user_id=? AND r.receiver_user_generation=?", (instance_id, user_id, user_generation, user_id, user_generation)).fetchone()
+    if row is None:
+        raise KeyError(asset_id)
+    return get_student_content_asset(instance_id, asset_id, int(row['student_account_id']))

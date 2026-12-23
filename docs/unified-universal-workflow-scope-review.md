@@ -232,3 +232,10 @@
 - 审核入口仍对统一会话返回结构化能力缺口，尚无发布者和授权组织成员的审核主体授权实现。导出队列的统一 `userId` owner key 仍受旧流程发布者外键约束，不能据此认定 U0/U3 完成。
 - 验证记录：`py_compile` 涉及三个后端模块通过；从 `backend/` 执行 `test_workflow_capabilities.py` 为 7 passed。组合运行 `test_account_login.py` 为 18 passed、1 failed，失败是该测试对完成事件审计日志尾部顺序的断言。`test_flow_files_api.py` 与能力测试组合为 7 passed、5 failed，其中注册前置返回 403、扫描审核流程发布返回 422，和上文记录的既有前置失败一致。端到端统一文件、撤权竞态和双账号回退仍未验收。
 - 本轮按 `bash deploy/run_dev.sh` 本地启动开发服务，`GET /api/health` 和 `GET /student` 均返回 200，随后停止本次启动的进程；没有改动部署。P0/P1/P2/P3 仍不能关闭，U5 尚未开始。
+
+### 继续完善记录（内容资源统一用户解析）
+
+- U0 内容资源读取入口已增加统一用户适配：内容图片和公告附件先用 userId + userGeneration 校验活动账号、活动名单和分配状态，再解析历史学生主体读取资源。
+- 旧学生入口继续使用历史账号兼容路径；统一会话无法通过活动名单映射时返回资源不存在，不会把统一教师账号 ID 当作学生外键。
+- 本轮项目虚拟环境的 py_compile 通过；定向测试 test_unified_management_adapters.py、test_workflow_capabilities.py 及统一学生流程用例共 11 项通过。
+- U0 的审核者主体授权、U1 文件节点闭环、U2 审核重试、U3 Excel/答题卡和 U5 双账号撤权验收仍未关闭。
