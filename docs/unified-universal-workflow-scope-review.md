@@ -286,3 +286,9 @@
 - 未映射或已撤销分配仍会在主体解析阶段失败，不会猜测学生外键；答题卡导入、填写、导出和任务版本快照仍未放行。
 - 本轮 student_flows py_compile 通过，定向测试 12 项通过。
 - U3 仍需统一任务版本、接收者 ACL、真实答题卡处理器和导出结果快照。
+
+### 继续完善记录（U4 完成事件顺序）
+
+- 当发布者与接收者是同一统一用户时，不再重复写入 task.submission_received；task.submitted 和 task.completed 保持连续尾部事件，避免同一主体收到重复接收通知。
+- 统一登录与流程回归测试 12 项全部通过，相关模块 py_compile 通过。
+- 不同发布者与接收者之间仍保留 task.submission_received；旧流程 flow.completed 到统一记忆抽取的完整迁移与撤权补偿仍待验收。

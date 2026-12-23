@@ -313,7 +313,7 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                         version_id=row["version_id"], now=now, assignment=assignment, **references,
                     )
                 publisher = (task["publisher_user_id"], task["publisher_user_generation"])
-                if publisher[0] and publisher[1]:
+                if publisher[0] and publisher[1] and publisher != pair(user):
                     publisher_refs = {
                         "operation": operation,
                         "version_id": row["version_id"],
