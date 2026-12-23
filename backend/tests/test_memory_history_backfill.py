@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core import extension_state
+from app.core import extension_state, unified_memory_migration
 from app.core.config import settings
 from app.core.database import SCHEMA, get_connection
 from app.repositories import memory_history_backfill as backfill
@@ -20,6 +20,8 @@ def backfill_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", settings.database_path)
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+    unified_memory_migration.migrate_unified_memory()
+    with closing(get_connection()) as db, db:
         config = '{"nodes":[],"edges":[]}'
         db.execute("INSERT INTO flows(id,name,status,owner_id,created_at,updated_at) "
                    "VALUES ('flow','history','published','1',?,?)", (DATE, DATE))
@@ -50,6 +52,7 @@ def backfill_environment(tmp_path, monkeypatch):
             discover=lambda run_id: backfill.discover_backfill_page(1, run_id),
             coverage=lambda: backfill.coverage(1),
             enqueue=lambda run_id: backfill.enqueue_backfill_extraction(1, run_id),
+            unified_preview=lambda cutoff: backfill.preview_unified_task_backfill(cutoff=cutoff),
         )
     finally:
         owner.stop()
@@ -96,3 +99,27 @@ def test_periodic_discovery_keeps_preview_read_only(backfill_environment, monkey
     assert len(coverage["runs"]) == 1
     assert coverage["runs"][0]["status"] == "preview"
     assert coverage["runs"][0]["processed"] == 0
+
+
+def test_unified_preview_excludes_undelivered_events(backfill_environment):
+    with closing(get_connection()) as db, db:
+        db.execute(
+            "INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) "
+            "VALUES ('u','task.completed','unified_task_event','delivered','{}',?)", (DATE,),
+        )
+        delivered_audit = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            "INSERT INTO unified_memory_event_delivery(audit_id,user_id,user_generation,session_ref) "
+            "VALUES (?,?,?,?)", (delivered_audit, "u_1", "g1", "unified-task-delivered"),
+        )
+        db.execute(
+            "INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) "
+            "VALUES ('u','task.completed','unified_task_event','pending','{}',?)", (DATE,),
+        )
+        pending_audit = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            "INSERT INTO unified_memory_event_delivery(audit_id,user_id,user_generation) "
+            "VALUES (?,?,?)", (pending_audit, "u_1", "g1"),
+        )
+    plan = backfill_environment.unified_preview("2026-12-02T00:00:00Z")
+    assert [item["eventId"] for item in plan["items"]] == ["delivered"]

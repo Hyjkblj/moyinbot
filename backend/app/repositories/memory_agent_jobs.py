@@ -199,8 +199,6 @@ def _unified_sources(connection, tx, started_after):
         if "no such table: unified_memory_event_delivery" not in str(error):
             raise
         return
-    if rows:
-        tx.put(cursor_key, rows[-1]["audit_id"])
     for row in rows:
         ref = unified_memory_sources.SESSION_PREFIX + row["entity_id"]
         person = {"userId": row["user_id"], "accountGeneration": row["user_generation"]}
@@ -209,7 +207,8 @@ def _unified_sources(connection, tx, started_after):
         except queries.MemoryAccessError:
             continue
         source = {"subject": person, "subjectKey": snapshot["subjectKey"], "sessionRef": ref,
-                  "events": snapshot["events"], "sessionType": unified_memory_sources.SESSION_TYPE}
+                  "events": snapshot["events"], "sessionType": unified_memory_sources.SESSION_TYPE,
+                  "auditId": row["audit_id"]}
         yield source, [source], None
 
 
@@ -249,16 +248,23 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
     with closing(get_connection()) as connection:
         candidates = _session_candidates(started_after, connection)
         unified = list(_unified_sources(connection, tx, started_after)) if settings.unified_memory_events else []
+    unified_cursor = tx.get("control/memoryAgentUnifiedAuditCursor", 0)
     for primary, sources, binding in [*unified, *_source_groups(candidates)]:
+        is_unified = primary.get("sessionType") == unified_memory_sources.SESSION_TYPE
+        audit_id = primary.get("auditId") if is_unified else None
         if queued_total >= maximum or len(active_jobs) >= MAX_QUEUED_GLOBAL:
             break
         subject = primary["subject"]
         subject_key = primary.get("subjectKey") or f"student:{subject['userId']}:{subject['accountGeneration']}"
         if tx.get("deletions/" + subject_key) is not None:
+            if is_unified:
+                unified_cursor = audit_id
             continue
         if any(job.get("subjectKey") == subject_key
                and job.get("sourceSessionRef") == primary["sessionRef"]
                and job.get("status") in {"queued", "leased"} for _, job in active_jobs):
+            if is_unified:
+                unified_cursor = audit_id
             continue
         if sum(job.get("subjectKey") == subject_key for _, job in active_jobs) >= MAX_QUEUED_PER_SUBJECT:
             continue
@@ -309,6 +315,10 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
                             "sourceFingerprint": fingerprint, "scheduledAt": now, "jobId": job_id})
         queued_total += 1
         active_jobs.append((_job_key(subject_key, job_id), job))
+        if is_unified:
+            unified_cursor = audit_id
+    if unified_cursor:
+        tx.put("control/memoryAgentUnifiedAuditCursor", unified_cursor)
     return {"queued": queued_total, "disabled": False}
 
 
