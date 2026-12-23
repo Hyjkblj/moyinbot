@@ -38,30 +38,36 @@ def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_sco
     return bool(member_orgs & allowed)
 
 
-def _version(connection, version_id, node_key, teacher_id):
+def _version(connection, version_id, node_key, teacher_id, reviewer=None):
     version = connection.execute(
         """SELECT v.* FROM flow_versions v JOIN flows f ON f.id = v.flow_id
-           WHERE v.id = ? AND f.owner_id = ? AND (
-             v.status = 'published' OR (v.status = 'preview' AND EXISTS (
+           WHERE v.id = ? AND (
+             (v.status = 'published' AND (f.owner_id = ? OR (? IS NOT NULL AND f.visibility = 'organization'))) OR
+             (v.status = 'preview' AND EXISTS (
                SELECT 1 FROM flow_preview_sessions p WHERE p.flow_version_id = v.id
-               AND p.teacher_account_id = ? AND p.status = 'active' AND p.expires_at > ?)))""",
-        (version_id, str(teacher_id), teacher_id, utc_now_iso()),
+                   AND p.teacher_account_id = ? AND p.status = 'active' AND p.expires_at > ?)))""",
+        (version_id, str(teacher_id), reviewer.get('accountId') if isinstance(reviewer, dict) else None, teacher_id, utc_now_iso()),
     ).fetchone()
     if version is None:
         raise KeyError(version_id)
+    if reviewer is not None and version['status'] == 'published':
+        flow = {'owner_id': version['owner_id'], 'visibility': version['visibility'],
+                'visibility_org_ids_json': version['visibility_org_ids_json']}
+        if not reviewer_authorized_for_flow(flow, reviewer):
+            raise KeyError(version_id)
     config = version_config(connection, version_id)
     node = node_by_key(config, node_key)
     if not has_manual_review(node):
         raise ValueError('该节点不是人工审核节点')
-    if node.get('kind') in {'file', 'confirmation'} and str(version['published_by']) != str(teacher_id):
+    if reviewer is None and node.get('kind') in {'file', 'confirmation'} and str(version['published_by']) != str(teacher_id):
         raise KeyError(version_id)
     return version, config, node
 
 
-def list_manual_reviews(version_id, node_key, teacher_id):
+def list_manual_reviews(version_id, node_key, teacher_id, reviewer=None):
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        version, config, node = _version(connection, version_id, node_key, teacher_id)
+        version, config, node = _version(connection, version_id, node_key, teacher_id, reviewer)
         if version['status'] == 'preview':
             students = connection.execute(
                 """SELECT a.id AS roster_id, a.name, a.student_no, i.id AS instance_id
@@ -96,7 +102,7 @@ def list_manual_reviews(version_id, node_key, teacher_id):
         return {'title': node['title'], 'requirement': node.get('requirement', ''), 'students': result}
 
 
-def _context(connection, node_instance_id, teacher_id):
+def _context(connection, node_instance_id, teacher_id, reviewer=None):
     row = connection.execute(
         """SELECT n.*, i.flow_version_id, i.student_account_id, a.name, a.student_no
            FROM node_instances n JOIN flow_instances i ON i.id = n.flow_instance_id
@@ -105,7 +111,7 @@ def _context(connection, node_instance_id, teacher_id):
     ).fetchone()
     if row is None:
         raise KeyError(node_instance_id)
-    version, config, node = _version(connection, row['flow_version_id'], row['node_key'], teacher_id)
+    version, config, node = _version(connection, row['flow_version_id'], row['node_key'], teacher_id, reviewer)
     assert_student_roster_access(connection, version['flow_id'], row['student_account_id'])
     sync_branch_states(connection, row['flow_instance_id'], config)
     status = connection.execute('SELECT status FROM node_instances WHERE id = ?', (node_instance_id,)).fetchone()['status']
@@ -123,19 +129,19 @@ def _capture_review_after_commit(row, status, submission_id, review_id, reviewed
         logger.exception("File review committed; Memory Session review capture failed (%s)", review_id)
 
 
-def get_manual_review(node_instance_id, teacher_id):
+def get_manual_review(node_instance_id, teacher_id, reviewer=None):
     from app.repositories.file_reviews import file_review_detail
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, config, node, status = _context(connection, node_instance_id, teacher_id)
+        row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         return file_review_detail(connection, row, config, node, status)
 
 
-def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, feedback_revision, source_node_key, source_remark):
+def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, feedback_revision, source_node_key, source_remark, reviewer=None):
     from app.repositories.file_reviews import decide_file_review
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, config, node, status = _context(connection, node_instance_id, teacher_id)
+        row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
             connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True
         )
@@ -143,11 +149,11 @@ def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, f
     return decision == "approved"
 
 
-def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_revision, source_node_key, source_remark):
+def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_revision, source_node_key, source_remark, reviewer=None):
     from app.repositories.file_reviews import decide_file_review
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, config, node, status = _context(connection, node_instance_id, teacher_id)
+        row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
             connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False
         )

@@ -53,7 +53,7 @@ class ApprovalRequest(BaseModel):
 def queue(version_id: str, node_key: str, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        return list_manual_reviews(version_id, node_key, flow_owner_id(teacher))
+        return list_manual_reviews(version_id, node_key, flow_owner_id(teacher), teacher)
     except KeyError as exc:
         raise HTTPException(404, '流程节点不存在或预览已失效') from exc
     except ValueError as exc:
@@ -64,7 +64,7 @@ def queue(version_id: str, node_key: str, teacher=Depends(get_current_flow_actor
 def detail(node_instance_id: str, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        result = get_manual_review(node_instance_id, flow_owner_id(teacher))
+        result = get_manual_review(node_instance_id, flow_owner_id(teacher), teacher)
         for source in result['sources']:
             for file in source['files']:
                 storage_key = file.pop('storage_key')
@@ -94,7 +94,7 @@ class SourceApprovalRequest(ApprovalRequest):
 def approve(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        approved = approve_manual_review(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark)
+        approved = approve_manual_review(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher)
         return {'approved': approved}
     except KeyError as exc:
         raise HTTPException(404, '审核节点不存在或预览已失效') from exc
@@ -111,7 +111,7 @@ def reject(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depend
     require_review_capability(teacher)
     try:
         reject_manual_source(node_instance_id, flow_owner_id(teacher), payload.evidenceHash,
-                             payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark)
+                             payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher)
         return {'rejected': True}
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
