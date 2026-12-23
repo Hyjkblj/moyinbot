@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import uuid
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,9 @@ from pathlib import Path
 from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import command, current_state, state_root
+from app.domain.memory_entity_graph import taxonomy_snapshot
 from app.repositories import memory_agent_queries as queries
+from app.repositories import unified_memory_sources
 
 logger = logging.getLogger(__name__)
 CHAT_IDLE_SECONDS = 30 * 60
@@ -35,6 +38,7 @@ def _job_key(subject: str, job_id: str) -> str:
 
 
 def _queue_scope(subject: dict, session_refs: list[str], watermarks: dict[str, int], binding_ref=None) -> dict:
+    taxonomy = taxonomy_snapshot()
     return {
         "taskId": uuid.uuid4().hex,
         "operationId": uuid.uuid4().hex,
@@ -44,6 +48,8 @@ def _queue_scope(subject: dict, session_refs: list[str], watermarks: dict[str, i
         **({"bindingRef": binding_ref} if binding_ref else {}),
         "authorizedSessionRefs": session_refs,
         "sourceWatermarks": watermarks,
+        "taxonomyVersion": taxonomy["taxonomyVersion"],
+        "taxonomyHash": taxonomy["taxonomyHash"],
         "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
     }
 
@@ -177,6 +183,35 @@ def _source_groups(candidates):
     return groups
 
 
+def _unified_sources(connection, tx, started_after):
+    cursor_key = "control/memoryAgentUnifiedAuditCursor"
+    try:
+        rows = connection.execute(
+            """SELECT d.audit_id, a.entity_id, d.user_id, d.user_generation
+               FROM unified_memory_event_delivery d JOIN audit_logs a ON a.id=d.audit_id
+               WHERE d.audit_id>? AND d.session_ref IS NOT NULL
+                 AND a.action='task.completed' AND a.entity_type='unified_task_event'
+                 AND a.created_at>=?
+               ORDER BY d.audit_id LIMIT 50""",
+            (tx.get(cursor_key, 0), started_after),
+        ).fetchall()
+    except sqlite3.OperationalError as error:
+        if "no such table: unified_memory_event_delivery" not in str(error):
+            raise
+        return
+    tx.put(cursor_key, rows[-1]["audit_id"] if len(rows) == 50 else 0)
+    for row in rows:
+        ref = unified_memory_sources.SESSION_PREFIX + row["entity_id"]
+        person = {"userId": row["user_id"], "accountGeneration": row["user_generation"]}
+        try:
+            snapshot = queries.load_session(_queue_scope(person, [ref], {ref: 1}), ref, connection=connection)
+        except queries.MemoryAccessError:
+            continue
+        source = {"subject": person, "subjectKey": snapshot["subjectKey"], "sessionRef": ref,
+                  "events": snapshot["events"], "sessionType": unified_memory_sources.SESSION_TYPE}
+        yield source, [source], None
+
+
 def _bounded_sources(primary, sources):
     ordered = sorted(sources, key=lambda row: row["events"][-1].get("recordedAt", ""), reverse=True)
     chosen = [primary, *(row for row in ordered if row["sessionRef"] != primary["sessionRef"])][:MAX_SESSIONS_PER_JOB]
@@ -212,11 +247,12 @@ def discover_memory_agent_jobs(limit: int = 50) -> dict:
         return {"queued": 0, "disabled": False, "capacity": True}
     with closing(get_connection()) as connection:
         candidates = _session_candidates(started_after, connection)
-    for primary, sources, binding in _source_groups(candidates):
-        if queued_total >= maximum:
+        unified = list(_unified_sources(connection, tx, started_after)) if settings.unified_memory_events else []
+    for primary, sources, binding in [*unified, *_source_groups(candidates)]:
+        if queued_total >= maximum or len(active_jobs) >= MAX_QUEUED_GLOBAL:
             break
         subject = primary["subject"]
-        subject_key = f"student:{subject['userId']}:{subject['accountGeneration']}"
+        subject_key = primary.get("subjectKey") or f"student:{subject['userId']}:{subject['accountGeneration']}"
         if tx.get("deletions/" + subject_key) is not None:
             continue
         if any(job.get("subjectKey") == subject_key
@@ -301,6 +337,25 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
         candidates.append((0 if job.get("pendingCommit") else 1,
                            job.get("nextAttemptAt", ""), key, job))
     for _, _, key, job in sorted(candidates):
+        # Upgrade only never-started legacy jobs. Pending commit recovery must
+        # retain its exact original scope and validation handle.
+        scope = job.get("scope", {})
+        if job.get("sourceSessionRef", "").startswith(unified_memory_sources.SESSION_PREFIX):
+            try:
+                snapshot = queries.load_session(scope, job["sourceSessionRef"])
+                if snapshot["sourceVersion"] != job["sourceVersion"]:
+                    raise queries.MemoryAccessError("stale_reference")
+            except queries.MemoryAccessError:
+                job.update(status="cancelled", outcome="source_changed", updatedAt=now)
+                for field in ("leaseToken", "leaseUntil", "workerId", "pendingCommit"):
+                    job.pop(field, None)
+                tx.put(key, job)
+                continue
+        if (int(job.get("attempts", 0)) == 0 and not job.get("pendingCommit")
+                and scope.get("taxonomyVersion") is None and scope.get("taxonomyHash") is None):
+            taxonomy = taxonomy_snapshot()
+            job["scope"] = {**scope, "taxonomyVersion": taxonomy["taxonomyVersion"],
+                            "taxonomyHash": taxonomy["taxonomyHash"]}
         token = uuid.uuid4().hex
         job.update(status="leased", workerId=worker_id, leaseToken=token,
                    leaseUntil=(datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)).isoformat(),
