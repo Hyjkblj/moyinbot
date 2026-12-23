@@ -100,7 +100,24 @@ def _completed_flow_events(connection, meta: dict, events: list[dict]) -> list[d
                 and isinstance(event.get("sourceRef"), dict)
                 and event["sourceRef"].get("submissionId") and queries._eligible(event)):
             through = index + 1
-    return events[:through]
+    selected = events[:through]
+    # Older ledgers used flow.completed while the unified extraction
+    # contract consumes task.completed. Adapt the in-memory projection at
+    # the discovery boundary instead of rewriting the immutable ledger. Keep
+    # the original event type, idempotency key, and source reference available
+    # for audit/debugging so a retry cannot create a second completion record.
+    for index, event in enumerate(selected):
+        if event.get("eventType") != "flow.completed":
+            continue
+        source = event.get("sourceRef")
+        adapted = {**event, "eventType": "task.completed",
+                   "legacyEventType": "flow.completed",
+                   "legacyIdempotencyKey": event.get("idempotencyKey")}
+        if isinstance(source, dict):
+            adapted["sourceRef"] = {**source, "legacyEventType": "flow.completed"}
+        selected[index] = adapted
+        break
+    return selected
 
 
 def _session_candidates(started_after: str, connection):

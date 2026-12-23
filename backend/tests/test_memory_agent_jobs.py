@@ -123,6 +123,27 @@ def test_form_hint_is_scoped_and_read_labels_are_bound_to_the_approved_snapshot(
     assert "structuredForm" not in read()["data"]
 
 
+def test_legacy_flow_completion_is_adapted_to_task_completion_without_rewriting_source(query_state):
+    tx, (first, _) = query_state
+    completed_at = _complete_flow(first)
+    records = [json.loads(line) for line in first["path"].read_text(encoding="utf-8").splitlines()]
+    completion = records[-1]
+    completion["eventType"] = "flow.completed"
+    completion["idempotencyKey"] = completion["idempotencyKey"].replace("task-completed:", "flow-completed:")
+    completion["sourceRef"] = {"entityType": "flow_instance", "flowVersionId": first["flow"]["flowVersionId"]}
+    first["path"].write_text("\n".join(json.dumps(row) for row in [records[0], *records[1:-1], completion]) + "\n", encoding="utf-8")
+
+    with closing(get_connection()) as connection:
+        events = [json.loads(line) for line in first["path"].read_text(encoding="utf-8").splitlines()][1:]
+        adapted = jobs._completed_flow_events(connection, first["meta"], events)
+
+    assert adapted[-1]["eventType"] == "task.completed"
+    assert adapted[-1]["legacyEventType"] == "flow.completed"
+    assert adapted[-1]["legacyIdempotencyKey"].startswith("flow-completed:")
+    assert adapted[-1]["sourceRef"]["entityType"] == "flow_instance"
+    assert adapted[-1]["sourceRef"]["legacyEventType"] == "flow.completed"
+    assert json.loads(first["path"].read_text(encoding="utf-8").splitlines()[-1])["eventType"] == "flow.completed"
+
 def test_missing_chat_directory_does_not_block_flow_jobs(query_state, monkeypatch):
     tx, (first, _) = query_state
     _seed_discovery_boundary(tx)
