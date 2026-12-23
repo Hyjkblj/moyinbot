@@ -34,7 +34,7 @@ def pair(user):
 def assignments(user):
     with task_transaction(user) as db:
         return [dict(row) for row in db.execute(
-            """SELECT f.id AS flowId, f.name, i.id AS instanceId, v.published_at AS publishedAt,
+            """SELECT f.id AS flowId, f.name, i.id AS instanceId, r.assignment_revision AS assignmentRevision, v.published_at AS publishedAt,
                       i.last_active_at AS lastActiveAt, COALESCE(i.status, 'not_started') AS status"""
             + ASSIGNMENTS + """
             AND v.id=(SELECT id FROM flow_versions WHERE flow_id=f.id AND status='published'
@@ -107,7 +107,7 @@ def require_supported(config):
 def enter(user, flow_id):
     with task_transaction(user, write=True) as db:
         target = db.execute(
-            "SELECT v.id AS version_id, r.id AS roster_id, i.id AS instance_id" + ASSIGNMENTS
+            "SELECT v.id AS version_id, r.id AS roster_id, r.assignment_revision AS assignment_revision, i.id AS instance_id" + ASSIGNMENTS
             + " AND f.id=? ORDER BY v.version_no DESC LIMIT 1", (*pair(user), flow_id),
         ).fetchone()
         if target is None:
@@ -229,8 +229,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     "name": owned_file["original_name"],
                     "contentType": owned_file["content_type"],
                     "size": owned_file["size_bytes"],
+                    "byteSize": owned_file["size_bytes"],
                     "sha256": owned_file["sha256"],
                     "etag": owned_file["etag"],
+                    "taskVersionId": row["version_id"],
+                    "assignmentRevision": row["assignment_revision"],
                 }
         snapshot = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         if operation is not None:
