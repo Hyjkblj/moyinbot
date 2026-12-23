@@ -254,6 +254,7 @@
 - 客户端提交的文件名、大小、摘要和版本字段不会覆盖服务端快照；同一操作仍受节点归属、实例主体和幂等键校验。
 - 本轮相关模块 py_compile 通过，定向测试共 12 项通过。
 - U1 的撤回、补交、扫描审核、撤权后的旧附件失效和双账号端到端验证仍未关闭。
+- U5 文件验收前置回归：test_workflow_capabilities.py、test_unified_management_adapters.py 与 test_flow_files_api.py 共 11 passed、5 failed；5 项失败均卡在既有 registration_allowlist 注册 403 或扫描审核流程发布 422 前置，未进入文件上传/撤回断言，不能作为文件实现回归失败证据。
 
 ### 继续完善记录（U1 提交撤回边界）
 
