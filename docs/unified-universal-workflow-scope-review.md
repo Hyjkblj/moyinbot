@@ -275,7 +275,7 @@
 - 无活动映射的统一会话返回资源不存在，不会猜测历史学生外键；旧学生入口继续使用兼容路径。
 - 本轮 audit_jobs/student_flows 相关模块 py_compile 通过，定向测试 12 项通过。
 - U2 仍需审核者主体授权、退回递增 attemptNo、审核证据失效和幂等重试的完整闭环。
-- U2 审核回归已恢复迁移一致性：测试夹具现在执行 unified identity、private task、flow actor 和 assignment 迁移；test_memory_consistency_audit.py 结果为 30 passed、1 warning。
+- U2 审核回归已恢复迁移一致性：测试夹具现在执行统一 identity、private task、flow actor 和 assignment 迁移；test_memory_consistency_audit.py 与 test_unified_management_adapters.py 组合结果为 33 passed、1 warning。
 
 ### 继续完善记录（U2 当前边界）
 
