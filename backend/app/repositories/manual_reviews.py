@@ -17,6 +17,27 @@ class ManualReviewConflict(ValueError):
     pass
 
 
+def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_scope=None) -> bool:
+    """Return whether a unified teacher may review a flow through its ACL."""
+    if not isinstance(reviewer, dict) or reviewer.get("accountType") != "teacher":
+        return False
+    if reviewer.get("accountId") is not None and str(reviewer["accountId"]) == str(flow.get("owner_id", "")):
+        return True
+    if flow.get("visibility") != "organization":
+        return False
+    import json
+    from app.repositories import organizations
+    try:
+        allowed = set(json.loads(flow.get("visibility_org_ids_json") or "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if not allowed or not reviewer.get("userId") or not reviewer.get("userGeneration"):
+        return False
+    scope = organization_scope or organizations.scope(str(reviewer["userId"]), str(reviewer["userGeneration"]))
+    member_orgs = set(scope.get("directIds", [])) | set(scope.get("ancestorIds", []))
+    return bool(member_orgs & allowed)
+
+
 def _version(connection, version_id, node_key, teacher_id):
     version = connection.execute(
         """SELECT v.* FROM flow_versions v JOIN flows f ON f.id = v.flow_id

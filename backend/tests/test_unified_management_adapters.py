@@ -3,6 +3,7 @@ from fastapi import HTTPException
 
 from app.api.routes.export_jobs import export_owner_key, require_export_capability
 from app.api.routes.manual_reviews import require_review_capability
+from app.repositories.manual_reviews import reviewer_authorized_for_flow
 
 
 def unified_teacher() -> dict[str, object]:
@@ -42,3 +43,16 @@ def test_unified_receiver_is_rejected_from_teacher_management(guard) -> None:
     assert raised.value.status_code == 422
     assert raised.value.detail["code"] == "UNSUPPORTED_CAPABILITY"
     assert raised.value.detail["diagnostics"][0]["mappingState"] == "resolved"
+def test_organization_member_is_authorized_only_by_published_flow_acl():
+    reviewer = {**unified_teacher(), "accountId": 99}
+    flow = {"owner_id": "17", "visibility": "organization", "visibility_org_ids_json": '["org-parent"]'}
+    scope = {"directIds": ["org-child"], "ancestorIds": ["org-parent"]}
+    assert reviewer_authorized_for_flow(flow, reviewer, organization_scope=scope)
+    assert not reviewer_authorized_for_flow(
+        {**flow, "visibility_org_ids_json": '["org-other"]'}, reviewer, organization_scope=scope,
+    )
+    assert not reviewer_authorized_for_flow(
+        {**flow, "visibility": "private"}, reviewer, organization_scope=scope,
+    )
+
+
