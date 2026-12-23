@@ -86,6 +86,8 @@ def get_workflow_receiver(
         user = get_current_user_session(moyin_user_session)
         if oa_session and hashlib.sha256(oa_session.encode()).hexdigest() != user["credentialSessionRef"]:
             raise HTTPException(401, "请重新登录")
+        if user.get("accountType") == "student":
+            user = {**user, "legacyRuntime": True}
         return user
     return get_current_runtime_student(preview_token, oa_session, teacher_session)
 
@@ -619,7 +621,7 @@ async def enter_student_flow(
     try:
         if "x-flow-preview-token" in request.headers:
             student = get_current_student(request.cookies.get("oa_session"))
-        if student.get("userId") is not None and student.get("userGeneration") is not None:
+        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
             return get_instance(bound_flow_runtime.enter(student, flow_id), receiver=student)
         account_id = legacy_student_account_id(student)
         instance = await asyncio.to_thread(enter_flow, flow_id, account_id)
@@ -646,7 +648,7 @@ def flow_instance(
     instance_id: str, student: dict[str, object] = Depends(get_workflow_receiver)
 ) -> dict[str, object]:
     try:
-        if student.get("userId") is not None and student.get("userGeneration") is not None:
+        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
             return get_instance(instance_id, receiver=student)
         return get_instance(instance_id, legacy_student_account_id(student))
     except TaskError as exc:
@@ -661,7 +663,7 @@ async def prepare_flow_memory(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("userId") is not None and student.get("userGeneration") is not None:
+        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
             return get_instance(instance_id, receiver=student)
         return await memory_consistency_runner.prefill_available_forms(instance_id, legacy_student_account_id(student))
     except TaskError as exc:
@@ -677,7 +679,7 @@ def put_draft(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("userId") is not None and student.get("userGeneration") is not None:
+        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
             instance_id = bound_flow_runtime.write_node(student, node_instance_id, payload.payload, payload.expectedDraftRevision)
             return get_instance(instance_id, receiver=student)
         return save_node_draft(
@@ -704,7 +706,7 @@ async def post_submit(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        if student.get("userId") is not None and student.get("userGeneration") is not None:
+        if student.get("accountType") == "teacher" and not student.get("legacyRuntime"):
             instance_id = bound_flow_runtime.write_node(
                 student, node_instance_id, payload.payload, payload.expectedDraftRevision, operation=payload.idempotencyKey,
             )
