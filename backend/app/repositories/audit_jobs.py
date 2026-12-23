@@ -960,3 +960,11 @@ def release_audit_job(job_id: str) -> None:
     with get_connection() as connection:
         connection.execute("""UPDATE audit_jobs SET status = 'pending', claimed_at = NULL,
             next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'running'""", (now, now, job_id))
+
+def retry_audit_job_for_user(node_instance_id: str, user_id: str, user_generation: str) -> str:
+    """Resolve the active legacy subject from the unified receiver identity."""
+    with get_connection() as connection:
+        row = connection.execute("SELECT i.student_account_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN student_accounts a ON a.id=i.student_account_id JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE n.id=? AND a.user_id=? AND a.user_generation=? AND a.status='active' AND r.status='active' AND r.receiver_user_id=? AND r.receiver_user_generation=?", (node_instance_id, user_id, user_generation, user_id, user_generation)).fetchone()
+    if row is None:
+        raise KeyError(node_instance_id)
+    return retry_audit_job(node_instance_id, int(row['student_account_id']))

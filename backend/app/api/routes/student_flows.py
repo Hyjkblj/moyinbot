@@ -34,7 +34,7 @@ from app.repositories.flow_files import (
     reorder_pending_scans,
     replace_uploaded_file,
 )
-from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job
+from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job, retry_audit_job_for_user
 from app.repositories import bound_flow_runtime, excel_memory_jobs
 from app.repositories.flow_instances import (
     RuntimeConflictError,
@@ -895,10 +895,11 @@ def post_audit_retry(
     node_instance_id: str,
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
-    if is_unified_receiver(student):
-        raise_legacy_capability_gap(student, "audit", "audit_retry")
-    student_id = legacy_student_account_id(student)
     try:
+        if is_unified_receiver(student):
+            instance_id = retry_audit_job_for_user(node_instance_id, str(student["userId"]), str(student["userGeneration"]))
+            return get_instance(instance_id, receiver=student)
+        student_id = legacy_student_account_id(student)
         instance_id = retry_audit_job(node_instance_id, student_id)
         return get_instance(instance_id, student_id)
     except (KeyError, RosterAccessError, AuditJobConflictError) as exc:
