@@ -17,9 +17,15 @@ from app.services.answer_sheet_authoring import (
 )
 from app.services.audit_llm_client import AuditLLMError
 from app.services.audit_model_connections import PublisherModelNotConfigured
-from app.services.security import get_current_teacher
+from app.services.security import flow_owner_id, get_current_flow_actor
 
 router = APIRouter()
+
+
+def _teacher_actor(actor: Annotated[dict, Depends(get_current_flow_actor)]) -> dict:
+    if actor.get("accountType") != "teacher":
+        raise HTTPException(status_code=401, detail="teacher session required")
+    return actor
 
 
 class AuthoringRequest(BaseModel):
@@ -40,10 +46,10 @@ def authoring_route(
     node_key: str,
     payload: AuthoringRequest,
     response: Response,
-    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher: Annotated[dict, Depends(_teacher_actor)],
 ):
     response.headers["Cache-Control"] = "no-store"
-    teacher_id = int(teacher["id"])
+    teacher_id = flow_owner_id(teacher)
     try:
         owned_authoring(flow_id, teacher_id)
         if payload.operation == "compile":
@@ -78,11 +84,11 @@ def migration_report_route(
     flow_id: str,
     node_key: str,
     response: Response,
-    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher: Annotated[dict, Depends(_teacher_actor)],
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return report(flow_id, node_key, int(teacher["id"]))
+        return report(flow_id, node_key, flow_owner_id(teacher))
     except KeyError as exc:
         raise HTTPException(404, "流程或答题卡不存在") from exc
     except ValueError as exc:
@@ -95,11 +101,11 @@ def migration_apply_route(
     node_key: str,
     payload: MigrationRequest,
     response: Response,
-    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher: Annotated[dict, Depends(_teacher_actor)],
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return apply(flow_id, node_key, int(teacher["id"]), payload.fingerprint, payload.name)
+        return apply(flow_id, node_key, flow_owner_id(teacher), payload.fingerprint, payload.name)
     except KeyError as exc:
         raise HTTPException(404, "流程或答题卡不存在") from exc
     except (MigrationConflict, DuplicateFlowNameError) as exc:
@@ -114,11 +120,11 @@ def migration_rollback_route(
     node_key: str,
     payload: MigrationRequest,
     response: Response,
-    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher: Annotated[dict, Depends(_teacher_actor)],
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return rollback(flow_id, node_key, int(teacher["id"]), payload.fingerprint)
+        return rollback(flow_id, node_key, flow_owner_id(teacher), payload.fingerprint)
     except KeyError as exc:
         raise HTTPException(404, "流程或答题卡不存在") from exc
     except MigrationConflict as exc:
@@ -132,20 +138,20 @@ def grades_route(
     flow_id: str,
     node_key: str,
     response: Response,
-    teacher: Annotated[dict, Depends(get_current_teacher)],
+    teacher: Annotated[dict, Depends(_teacher_actor)],
     format: Literal["json", "csv"] = "json",
 ):
     from app.repositories.teacher_node_exports import get_node_submission_export
 
     response.headers["Cache-Control"] = "no-store"
     try:
-        flow = owned_authoring(flow_id, int(teacher["id"]))
+        flow = owned_authoring(flow_id, flow_owner_id(teacher))
         if not flow["publishedVersionId"]:
             raise ValueError("答题卡发布后可查看成绩")
         selection = get_node_submission_export(
             flow["publishedVersionId"],
             node_key,
-            int(teacher["id"]),
+            flow_owner_id(teacher),
             grade_only=True,
         )
         rows = [

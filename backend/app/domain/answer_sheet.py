@@ -488,8 +488,8 @@ def normalize_answer_sheet_submission(
             continue
         raw_answer = raw_answers.get(question_id)
         if raw_answer is None:
-            if strict:
-                errors[question_id] = _required_answer_message(question)
+            # Required presence is checked by the final grader. Draft and
+            # optional-clear normalization may omit untouched questions.
             continue
         normalized = _normalize_question_submission(question, raw_answer, errors, strict)
         if normalized is not None:
@@ -516,7 +516,7 @@ def _normalize_question_submission(
         if (
             set(raw_answer) == {"selectedOptionId"}
             and selected in (None, "")
-            and not strict
+            and (not strict or not question.get("required", True))
         ):
             return None
         if set(raw_answer) != {"selectedOptionId"} or selected not in option_ids:
@@ -599,6 +599,18 @@ def grade_answer_sheet(
     visible_questions = visible_answer_sheet_questions(
         node, answers, form_values or {}
     )
+    missing_required = [
+        str(question["id"])
+        for question in visible_questions
+        if question.get("required", True) and str(question["id"]) not in answers
+    ]
+    if missing_required:
+        raise AnswerSheetSubmissionError({
+            question_id: _required_answer_message(
+                next(question for question in visible_questions if str(question["id"]) == question_id)
+            )
+            for question_id in missing_required
+        })
     results = [
         _grade_question(
             question,
@@ -630,7 +642,7 @@ def grade_answer_sheet(
         "graderVersion": ANSWER_SHEET_GRADERS[schema_version],
         "score": score,
         "maxScore": maximum,
-        "passed": True,
+        "passed": score >= int(node["answerSheet"]["gradingPolicy"].get("passingScore") or 0),
         "questionResults": results,
     }
 

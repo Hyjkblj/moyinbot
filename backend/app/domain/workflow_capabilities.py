@@ -26,6 +26,7 @@ _CAPABILITIES: dict[str, NodeCapability] = {
     "confirmation": NodeCapability("confirmation", "confirmation", True),
     "form": NodeCapability("form", "form", True),
     "file": NodeCapability("file", "file", True),
+    # The unified runtime validates, snapshots and grades answer sheets through the same node path.
     "answer_sheet": NodeCapability("answer_sheet", "answer_sheet"),
     "branch": NodeCapability("branch", "condition_branch", True),
     "or_gate": NodeCapability("or_gate", "dependency_gate", True),
@@ -70,7 +71,7 @@ def registered_capabilities() -> tuple[NodeCapability, ...]:
     return tuple(_CAPABILITIES[key] for key in sorted(_CAPABILITIES))
 
 
-def capability_diagnostics(config: dict[str, Any] | None) -> list[dict[str, str]]:
+def capability_diagnostics(config: dict[str, Any] | None, *, enabled_processors: set[str] | None = None) -> list[dict[str, str]]:
     """List every node whose processor is absent from the unified executor.
 
     Each item includes both the node id and node type so an API can surface a
@@ -115,7 +116,9 @@ def capability_diagnostics(config: dict[str, Any] | None) -> list[dict[str, str]
                 "processor": "",
                 "reason": "unregistered_node_type",
             })
-        elif not capability.implemented:
+        elif not capability.implemented and (
+            enabled_processors is None or capability.processor not in enabled_processors
+        ):
             diagnostics.append({
                 "nodeId": node_id,
                 "nodeType": node_type,

@@ -4,6 +4,10 @@ from uuid import uuid4
 
 from app.domain.content_templates import enabled
 from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
+from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_submission
+from app.domain.answer_sheet_context import capture_context
+from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
+from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.domain.node_assets import node_asset_references
 from app.domain.task_access import TaskError, may_show_publisher_result
 from app.domain.workflow_capabilities import capability_diagnostics
@@ -44,7 +48,7 @@ def assignments(user):
 
 def unsupported_capability_diagnostics(config):
     """Return actionable gaps in the current unified executor's handlers."""
-    diagnostics = capability_diagnostics(config)
+    diagnostics = capability_diagnostics(config, enabled_processors={"answer_sheet"})
     if not isinstance(config, dict) or not isinstance(config.get("nodes"), list):
         return diagnostics
 
@@ -153,6 +157,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         try:
             if node["kind"] == "form":
                 payload = normalize_form_answers(node, payload, strict=operation is not None)
+            elif node["kind"] == "answer_sheet":
+                payload = normalize_answer_sheet_submission(
+                    node, payload, strict=operation is not None,
+                    form_values=answer_sheet_condition_form_values(db, instance_id, config),
+                )
             elif node["kind"] == "branch":
                 from app.domain.workflow_runtime import validate_submission
 
@@ -243,9 +252,23 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     (node_id, operation),
                 ).fetchone()
                 if duplicate:
+                    # Visibility rules may prune different client fields on a
+                    # replay; the original attempt is authoritative.
+                    if node["kind"] == "answer_sheet":
+                        return instance_id
                     if json.loads(duplicate["payload_snapshot"]) != payload:
                         raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
                     return instance_id
+        if operation is not None and node["kind"] == "answer_sheet":
+            form_values = answer_sheet_condition_form_values(db, instance_id, config)
+            context = capture_context(node, payload.get("answers", {}), form_values)
+            grade_answer_sheet(
+                node,
+                get_version_answer_key(db, row["version_id"], node["id"])["gradingKey"],
+                payload,
+                form_values=form_values,
+                context=context,
+            )
         if status != "available" or state["status"] not in {"available", "draft", "locked", "scheduled", "expired"}:
             raise TaskError(409, "NODE_NOT_EDITABLE", "当前节点不可提交或保存")
         draft = db.execute("SELECT revision FROM node_drafts WHERE node_instance_id=?", (node_id,)).fetchone()
@@ -254,11 +277,19 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
             raise TaskError(409, "DRAFT_REVISION_CONFLICT", "草稿已更新，请刷新后重试")
         now = utc_now_iso()
         if operation is None:
+            draft_context = (
+                capture_context(
+                    node, payload.get("answers", {}),
+                    answer_sheet_condition_form_values(db, instance_id, config),
+                )
+                if node["kind"] == "answer_sheet" else {}
+            )
             db.execute(
-                """INSERT INTO node_drafts(node_instance_id,payload,revision,updated_at) VALUES(?,?,?,?)
+                """INSERT INTO node_drafts(node_instance_id,payload,revision,updated_at,answer_sheet_context_json) VALUES(?,?,?,?,?)
                    ON CONFLICT(node_instance_id) DO UPDATE SET
-                     payload=excluded.payload, revision=excluded.revision, updated_at=excluded.updated_at""",
-                (node_id, snapshot, revision + 1, now),
+                     payload=excluded.payload, revision=excluded.revision, updated_at=excluded.updated_at,
+                     answer_sheet_context_json=excluded.answer_sheet_context_json""",
+                (node_id, snapshot, revision + 1, now, json.dumps(draft_context, ensure_ascii=False, sort_keys=True)),
             )
             db.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
         else:
@@ -277,6 +308,15 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     }, ensure_ascii=False, sort_keys=True),
                 ),
             )
+            if node["kind"] == "answer_sheet":
+                context = capture_context(
+                    node, payload.get("answers", {}),
+                    answer_sheet_condition_form_values(db, instance_id, config),
+                )
+                db.execute(
+                    "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
+                    (json.dumps(context, ensure_ascii=False, sort_keys=True), submission_id),
+                )
             db.execute("DELETE FROM node_drafts WHERE node_instance_id=?", (node_id,))
             db.execute(
                 "UPDATE node_instances SET status='approved',attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",
