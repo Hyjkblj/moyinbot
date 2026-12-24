@@ -54,3 +54,16 @@ dist/
 
 # Local synchronization script
 /myrsync.sh
+
+# Local build outputs, runtime logs and scratch state
+/frontend-dist/
+/frontend/frontend-dist/
+/frontend/.tmp-chrome-*/
+/.runtime/
+/.runtime-*
+/storage/
+/backend/extensions-json/
+/backend/*-diag.log
+/backend/cognitive-privacy-erasures.json
+/backend/extension-deletions.json
+/.cache-notification-default/
