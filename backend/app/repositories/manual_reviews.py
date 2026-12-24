@@ -146,7 +146,8 @@ def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, f
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
-            connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True, operation_id
+            connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True, operation_id,
+            reviewer=reviewer,
         )
     _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
     return decision == "approved"
@@ -158,7 +159,8 @@ def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_r
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
-            connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False, operation_id
+            connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False, operation_id,
+            reviewer=reviewer,
         )
     _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
     return decision == "approved"

@@ -183,7 +183,7 @@ def file_review_detail(connection, row, config, node, status):
                         for item in history]}
 
 
-def decide_file_review(connection, row, config, node, status, teacher_id, evidence_hash, remark, revision, passed, operation_id=None):
+def decide_file_review(connection, row, config, node, status, teacher_id, evidence_hash, remark, revision, passed, operation_id=None, *, reviewer=None):
     from app.repositories.manual_reviews import ManualReviewConflict
     from app.repositories.manual_feedback import publish_feedback
     if len(remark) > 1000:
@@ -212,7 +212,7 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
     if not allow_finalization(connection, submission_id, amending=amending):
         connection.commit()
         raise ManualReviewConflict('记忆一致性正在重新核对，请稍后刷新')
-    publish_feedback(connection, row['id'], teacher_id, fingerprint, revision, remark)
+    publish_feedback(connection, row['id'], teacher_id, fingerprint, revision, remark, reviewer)
     now = utc_now_iso()
     review_id = str(uuid.uuid4())
     connection.execute('UPDATE audit_manual_feedback_drafts SET revision = revision + 1 WHERE node_instance_id = ?', (row['id'],))

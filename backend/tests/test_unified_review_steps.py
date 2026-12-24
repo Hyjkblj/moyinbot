@@ -1,7 +1,9 @@
 """Unified file and confirmation review steps, resubmission and completion events."""
 
 import base64
+import json
 import sqlite3
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -43,6 +45,7 @@ def env(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, TestClient, F
     monkeypatch.setattr(settings, "unified_identity_read", True)
     monkeypatch.setattr(settings, "unified_identity_write", True)
     monkeypatch.setattr(settings, "unified_task_private", True)
+    monkeypatch.setattr(settings, "unified_task_visibility", True)
     storage = FakeObjectStorage()
     monkeypatch.setattr(student_flows, "get_object_storage", lambda: storage, raising=False)
     monkeypatch.setattr(workflows, "get_object_storage", lambda: storage, raising=False)
@@ -263,6 +266,99 @@ def test_unified_manual_review_reject_resubmit_and_complete(env) -> None:
         ).fetchone()[0] == 1
 
 
+def test_unified_review_revocation_invalidates_instance_file_and_review(env) -> None:
+    teacher, student, _ = env
+    published = publish_flow(teacher, manual_review_flow_config(), name="撤权审核流程")
+    instance_id, node_id = enter(student, published["flowId"])
+    uploaded = upload_file(student, node_id)
+    submit(student, node_id, {"file": {"fileId": uploaded["fileId"]}}, "revoke-submit-1")
+    detail = manual_review_detail(teacher, node_id)
+    approve(teacher, node_id, detail, "revoke-approve-1")
+
+    with get_connection() as connection:
+        entry = connection.execute(
+            "SELECT id FROM flow_roster_entries WHERE flow_id=? AND status='active'",
+            (published["flowId"],),
+        ).fetchone()
+        assert entry is not None
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_logs WHERE action='task.access_revoked' AND entity_type='unified_task_event'"
+        ).fetchone()[0] == 0
+
+    revoked = teacher.post(
+        f"/api/workflows/{published['flowId']}/roster/revoke",
+        json={"entryIds": [entry["id"]]},
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    instance = student.get(f"/api/student/flow-instances/{instance_id}")
+    assert instance.status_code == 404, instance.text
+    download = student.get(f"/api/student/files/{uploaded['fileId']}/download")
+    assert download.status_code == 404, download.text
+    review = teacher.get(f"/api/workflow-admin/node-instances/{node_id}/manual-review")
+    assert review.status_code in {403, 404}, review.text
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_logs WHERE action='task.access_revoked' AND entity_type='unified_task_event'"
+        ).fetchone()[0] == 1
+
+
+def test_organization_member_can_review_organization_visible_flow(env) -> None:
+    teacher, student, _ = env
+    admin = TestClient(app, base_url="https://testserver")
+    member = TestClient(app, base_url="https://testserver")
+    try:
+        provision_teacher(employee_no="90001", name="组织管理员", role="super_admin")
+        provision_teacher(employee_no="14002", name="组织成员教师")
+        login_teacher(admin, employee_no="90001", name="组织管理员")
+        login_teacher(member, employee_no="14002", name="组织成员教师")
+        org_id = str(uuid.uuid4())
+        created = admin.put(
+            f"/api/organizations/{org_id}",
+            json={"name": "审核组织", "type": "organization", "parentId": None, "expectedRevision": 0},
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert created.status_code == 200, created.text
+        member_me = member.get("/api/me")
+        assert member_me.status_code == 200, member_me.text
+        member_identity = member_me.json()
+        revision = admin.get("/api/organizations").json()["organizationRevision"]
+        added = admin.put(
+            f"/api/organizations/{org_id}/members/{member_identity['userId']}",
+            json={
+                "userGeneration": member_identity["userGeneration"],
+                "active": True,
+                "expectedOrganizationRevision": revision,
+            },
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert added.status_code == 200, added.text
+
+        published = publish_flow(teacher, manual_review_flow_config(), name="组织可见审核流程")
+        with get_connection() as connection:
+            connection.execute(
+                """UPDATE flows SET visibility='organization', visibility_org_ids_json=?,
+                   include_descendants=0, acl_revision=acl_revision+1 WHERE id=?""",
+                (json.dumps([org_id]), published["flowId"]),
+            )
+        _, node_id = enter(student, published["flowId"])
+        uploaded = upload_file(student, node_id)
+        submit(student, node_id, {"file": {"fileId": uploaded["fileId"]}}, "org-review-submit-1")
+
+        denied = admin.get(f"/api/workflow-admin/node-instances/{node_id}/manual-review")
+        assert denied.status_code in {403, 404}, denied.text
+        detail = manual_review_detail(member, node_id)
+        assert detail["canReview"] is True
+        approve(member, node_id, detail, "org-review-approve-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+    finally:
+        admin.close()
+        member.close()
+
+
 def test_unified_scan_audit_submission_creates_review_job(env) -> None:
     teacher, student, _ = env
     seed_model_card()
@@ -315,6 +411,61 @@ def test_unified_scan_audit_submission_creates_review_job(env) -> None:
         ).fetchone()["submission_id"] == submission["id"]
         import json
         assert json.loads(submission["payload_snapshot"])["scans"][0]["fileId"] == scan.json()["fileId"]
+
+
+def test_unified_scan_audit_worker_completion_emits_task_completed(env) -> None:
+    teacher, student, _ = env
+    seed_model_card()
+    config = {
+        "nodes": [{
+            "id": "confirmation-node",
+            "kind": "confirmation",
+            "title": "签署安全责任书",
+            "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+            "scanAuditEnabled": True,
+            "scanAuditMode": "pass_fail",
+            "scanAuditPrompt": "检查签名和日期是否完整",
+            "auditModelCardId": "card-1",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="扫描审核完成流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    instance_id, node_id = enter(student, published["flowId"])
+    assert student.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
+    scan = student.post(
+        f"/api/student/node-instances/{node_id}/scans",
+        files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+    )
+    assert scan.status_code == 200, scan.text
+    submit(student, node_id, {"confirmed": True}, "scan-worker-submit-1")
+
+    with get_connection() as connection:
+        job = connection.execute(
+            "SELECT id FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+        ).fetchone()
+        assert job is not None
+        connection.execute(
+            "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=1 WHERE id=?",
+            (utc_now_iso(), job["id"]),
+        )
+
+    from app.repositories.audit_jobs import complete_audit_job
+    complete_audit_job(job["id"], {"passed": True, "reason": "签名完整", "details": {}})
+
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "approved"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+        assert connection.execute(
+            """SELECT COUNT(*) FROM audit_logs
+               WHERE action='task.completed' AND entity_type='unified_task_event'"""
+        ).fetchone()[0] == 1
 
 
 def test_unified_scan_filename_mismatch_is_rejected_before_submission(env) -> None:

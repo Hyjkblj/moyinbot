@@ -37,8 +37,8 @@ def published_feedback(connection, instance_id, node_key, evidence_hash):
              'files': file_items(connection, json.loads(row['files_json']))} for row in rows]
 
 
-def checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision):
-    row, config, node, status = _context(connection, node_instance_id, teacher_id)
+def checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision, reviewer=None):
+    row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
     evidence, current_hash = review_evidence(connection, row['flow_instance_id'], config, row['node_key'])
     if node.get('kind') in {'file', 'confirmation'}:
         from app.repositories.file_reviews import review_stage, can_amend_review
@@ -61,19 +61,19 @@ def assert_files_editable(row):
         raise ManualReviewConflict('审核已通过，请先退回后修改文件')
 
 
-def check_upload(node_instance_id, teacher_id, evidence_hash, revision, source_file_id):
+def check_upload(node_instance_id, teacher_id, evidence_hash, revision, source_file_id, reviewer=None):
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, evidence, _ = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision)
+        row, evidence, _ = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision, reviewer)
         assert_files_editable(row)
         if not any(file['id'] == source_file_id for source in evidence['sources'] for file in source['files']):
             raise ValueError('原文件不属于本次审核材料')
 
 
-def add_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, source_file_id, name, storage_key, size_bytes):
+def add_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, source_file_id, name, storage_key, size_bytes, reviewer=None):
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, evidence, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision)
+        row, evidence, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision, reviewer)
         assert_files_editable(row)
         source_file = next((file for source in evidence['sources'] for file in source['files'] if file['id'] == source_file_id), None)
         if source_file is None:
@@ -95,10 +95,10 @@ def add_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, sou
         return draft_feedback(connection, node_instance_id, evidence_hash)
 
 
-def remove_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, file_id):
+def remove_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, file_id, reviewer=None):
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        row, _, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision)
+        row, _, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision, reviewer)
         assert_files_editable(row)
         if file_id not in [file['id'] for file in draft['files']]:
             raise KeyError(file_id)
@@ -107,8 +107,8 @@ def remove_feedback_file(node_instance_id, teacher_id, evidence_hash, revision, 
         return draft_feedback(connection, node_instance_id, evidence_hash)
 
 
-def publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, revision, remark):
-    row, evidence, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision)
+def publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, revision, remark, reviewer=None):
+    row, evidence, draft = checked_draft(connection, node_instance_id, teacher_id, evidence_hash, revision, reviewer)
     ids = [file['id'] for file in draft['files']]
     existing = connection.execute('SELECT remark, files_json FROM audit_manual_feedback WHERE node_instance_id = ? AND evidence_hash = ? ORDER BY revision DESC LIMIT 1', (node_instance_id, evidence_hash)).fetchone()
     if existing and existing['remark'] == remark.strip() and json.loads(existing['files_json']) == ids:
@@ -128,10 +128,10 @@ def publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, re
     connection.execute('UPDATE audit_manual_feedback_drafts SET revision = revision + 1 WHERE node_instance_id = ?', (node_instance_id,))
 
 
-def save_feedback(node_instance_id, teacher_id, evidence_hash, revision, remark):
+def save_feedback(node_instance_id, teacher_id, evidence_hash, revision, remark, reviewer=None):
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
-        publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, revision, remark)
+        publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, revision, remark, reviewer)
 
 
 def feedback_download(file_id, *, teacher_id=None, student_id=None):

@@ -134,7 +134,7 @@ def feedback_error(exc):
 def publish(node_instance_id: str, payload: ApprovalRequest, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        save_feedback(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.feedbackRevision, payload.remark)
+        save_feedback(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.feedbackRevision, payload.remark, teacher)
         return {'saved': True}
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
@@ -146,7 +146,7 @@ def upload_feedback(node_instance_id: str, evidenceHash: str = Form(..., min_len
     require_review_capability(teacher)
     teacher_id = flow_owner_id(teacher)
     try:
-        check_upload(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId)
+        check_upload(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId, teacher)
         filename = PurePosixPath((file.filename or '').replace('\\', '/')).name
         if not filename:
             raise ValueError('请选择批改文件')
@@ -159,7 +159,7 @@ def upload_feedback(node_instance_id: str, evidenceHash: str = Form(..., min_len
         storage = get_object_storage()
         storage.put_object(key, file.file, file.content_type or 'application/octet-stream')
         try:
-            return add_feedback_file(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId, filename, key, size)
+            return add_feedback_file(node_instance_id, teacher_id, evidenceHash, revision, sourceFileId, filename, key, size, teacher)
         except Exception:
             try:
                 storage.delete_object(key)
@@ -179,7 +179,7 @@ class RemoveRequest(BaseModel):
 def remove_file(node_instance_id: str, file_id: str, payload: RemoveRequest, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        return remove_feedback_file(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.revision, file_id)
+        return remove_feedback_file(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.revision, file_id, teacher)
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
 
