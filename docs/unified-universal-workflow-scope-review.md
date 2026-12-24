@@ -403,7 +403,7 @@
 - 教师接收者的审核步骤和扫描审核已接入：移除 `receiver_review` 阻断；人工审核列表、详情、通过、退回和反馈附件支持 `student_account_id IS NULL` 的接收者；审核证据和审核材料读取 receiver 文件；历史学生账号为空时跳过仅适用于学生的记忆会话回写。
 - 发布者导出支持组织成员和教师接收者：非私有的确认/扫描节点导出包含接收者姓名、模板下载回执和 receiver 扫描件；进度视图此前已按接收者输出。`file` 节点仍按 `private_submission` 设计不进入节点导出和资料归档，不能把该产品边界误记为 receiver 读取缺口。
 - 视觉审核步骤任务启用重试预算：`create_audit_job` 对步骤任务设置 `max_retries=3`；`fail_audit_job` 按 1/5/15 秒退避回到待处理，超过预算后置为失败并将节点/提交标为 `audit_error`。新增教师接收扫描审核的重试与最终失败验收。
-- 统一学生 Excel 记忆入口验收：真实 XLSX 模板发布后，统一学生会话可读取 Excel 记忆状态、下载原模板并写入下载回执；真实记忆填写 worker 的独立测试继续覆盖副本生成。教师接收者仍没有历史学生账号，自动 Excel 提交继续返回 `UNSUPPORTED_CAPABILITY`。
+- 统一学生 Excel 记忆入口验收：真实 XLSX 模板发布后，统一学生会话可读取 Excel 记忆状态、下载原模板并写入下载回执。真实记忆填写 worker 已有独立测试，但该测试当前只用基础 `SCHEMA`，缺少 `assignment_revision`、`assignment_id`、`user_id`、`authoring_mode` 等迁移列，本轮未通过；产品数据库由迁移补齐这些列。教师接收者仍没有历史学生账号，自动 Excel 提交继续返回 `UNSUPPORTED_CAPABILITY`。
 - 组织成员双账号审核已有独立 API 验收；本轮未新增组织成员 Excel 双账号日志。
 - 本轮验证：`test_unified_review_steps.py`、`test_workflow_capabilities.py`、`test_flow_files_api.py`、`test_unified_management_adapters.py`、`test_excel_memory_jobs.py` 合计 43 项通过，1 个既有 Starlette/httpx 弃用警告；相关模块 `py_compile` 通过。
 
