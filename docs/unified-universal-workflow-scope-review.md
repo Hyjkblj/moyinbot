@@ -376,6 +376,7 @@
 - 新增组织成员双账号 API 验收：管理员创建组织并加入第二位教师；发布者发布组织可见流程后，组织成员可以查看并批准人工审核，非成员管理员被拒绝。
 - 新增撤权验收：人工审核通过并完成流程后撤销名单，旧实例读取、旧附件下载和人工审核详情均返回不存在/无权；统一事件账本写入一条 `task.access_revoked`。
 - 新增审核完成验收：扫描审核作业从运行态完成并返回通过后，节点与流程完成，且只写入一条统一 `task.completed`。
-- 定向回归：`test_unified_review_steps.py` 6 项、`test_workflow_capabilities.py` 14 项、`test_flow_files_api.py` 5 项、`test_unified_management_adapters.py` 5 项，合计 30 项通过，1 个既有 Starlette/httpx 弃用警告。
+- 新增多节点验收：表单提交后文件节点解锁，文件人工审核通过后流程完成；只有最终完成时写入一条 `task.completed`。
+- 定向回归：`test_unified_review_steps.py` 7 项、`test_workflow_capabilities.py` 14 项、`test_flow_files_api.py` 5 项、`test_unified_management_adapters.py` 5 项，合计 31 项通过，1 个既有 Starlette/httpx 弃用警告。
 
 仍未关闭：真实视觉审核模型调用和 worker 重试链、统一教师作为文件/扫描接收者、Excel 真实导入填写与组织成员双账号组合、U5 六步验收日志和服务器安装。

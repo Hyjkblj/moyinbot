@@ -303,6 +303,57 @@ def test_unified_review_revocation_invalidates_instance_file_and_review(env) -> 
         ).fetchone()[0] == 1
 
 
+def test_unified_flow_progresses_form_to_file_review_and_completes_once(env) -> None:
+    teacher, student, _ = env
+    config = {
+        "nodes": [
+            {
+                "id": "form-node", "kind": "form", "title": "基本信息",
+                "infoFields": [{"id": "name", "label": "姓名", "type": "text", "required": True}],
+            },
+            {
+                "id": "file-node", "kind": "file", "title": "材料审核",
+                "requirement": "上传材料", "infoFields": [], "fileExtensions": "pdf",
+                "autoApprove": False,
+                "fileReviewSteps": [{"id": "manual-1", "kind": "manual"}],
+            },
+        ],
+        "edges": [{"source": "form-node", "target": "file-node"}],
+    }
+    published = publish_flow(teacher, config, name="多节点审核流程")
+    instance_id, _ = enter(student, published["flowId"])
+    response = student.get(f"/api/student/flow-instances/{instance_id}")
+    assert response.status_code == 200, response.text
+    nodes = {item["nodeKey"]: item for item in response.json()["nodeInstances"]}
+    form_id = nodes["form-node"]["id"]
+    file_id = nodes["file-node"]["id"]
+    assert nodes["form-node"]["status"] == "available"
+    assert nodes["file-node"]["status"] == "locked"
+
+    submit(student, form_id, {"name": "审核学生"}, "multi-form-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (file_id,)
+        ).fetchone()["status"] == "available"
+        assert connection.execute(
+            """SELECT COUNT(*) FROM audit_logs
+               WHERE action='task.completed' AND entity_type='unified_task_event'"""
+        ).fetchone()[0] == 0
+
+    uploaded = upload_file(student, file_id)
+    submit(student, file_id, {"file": {"fileId": uploaded["fileId"]}}, "multi-file-1")
+    detail = manual_review_detail(teacher, file_id)
+    approve(teacher, file_id, detail, "multi-approve-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+        assert connection.execute(
+            """SELECT COUNT(*) FROM audit_logs
+               WHERE action='task.completed' AND entity_type='unified_task_event'"""
+        ).fetchone()[0] == 1
+
+
 def test_organization_member_can_review_organization_visible_flow(env) -> None:
     teacher, student, _ = env
     admin = TestClient(app, base_url="https://testserver")
