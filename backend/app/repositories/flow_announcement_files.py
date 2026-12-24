@@ -151,3 +151,39 @@ def get_student_announcement_file_for_user(instance_id: str, node_key: str, asse
     if row is None:
         raise KeyError(asset_id)
     return get_student_announcement_file(instance_id, node_key, asset_id, int(row['student_account_id']))
+
+
+def get_receiver_announcement_file(instance_id: str, node_key: str, asset_id: str, user_id: str, user_generation: str) -> dict[str, object]:
+    """Resolve an announcement attachment for a bound teacher receiver."""
+    with get_connection() as connection:
+        connection.execute("BEGIN")
+        instance = connection.execute(
+            """
+            SELECT i.flow_version_id, v.flow_id
+            FROM flow_instances i
+            JOIN flow_versions v ON v.id = i.flow_version_id
+            JOIN flow_roster_entries r ON r.id = i.assignment_id
+            JOIN teacher_accounts t ON t.user_id = i.receiver_user_id
+                AND t.user_generation = i.receiver_user_generation
+            WHERE i.id = ? AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+              AND r.status = 'active' AND r.binding_state = 'bound'
+              AND r.receiver_user_id = ? AND r.receiver_user_generation = ?
+              AND t.status = 'active' AND v.status IN ('published', 'preview')
+            """,
+            (instance_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if instance is None:
+            raise KeyError(asset_id)
+        from app.repositories.flow_runtime_state import version_config
+        node = node_by_key(version_config(connection, str(instance['flow_version_id'])), node_key)
+        if asset_id not in referenced_announcement_file_ids(node):
+            raise KeyError(asset_id)
+        row = connection.execute(
+            """SELECT id, storage_key, original_name, content_type, size_bytes
+            FROM flow_assets
+            WHERE asset_kind = 'announcement' AND flow_id = ? AND node_key = ? AND id = ?""",
+            (instance['flow_id'], node_key, asset_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(asset_id)
+        return dict(row)

@@ -44,9 +44,159 @@ def inventory(database: Path) -> tuple[dict, list]:
     }, accounts
 
 
+def _table_columns(connection, table: str) -> set[str]:
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def resource_inventory(database: Path) -> dict:
+    """Count unified-owner anchors on business resources without changing data."""
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        columns = {
+            table: _table_columns(connection, table)
+            for table in (
+                "flows", "flow_roster_entries", "flow_instances", "student_accounts",
+                "teacher_accounts", "flow_assets", "student_uploaded_files",
+                "receiver_uploaded_files", "teacher_drive_files", "task_file_snapshots",
+                "memory_flow_event_outbox", "student_memory_graph_revisions",
+            )
+            if table in tables
+        }
+
+        def count(source: str, where: str = "", joins: str = "") -> int | None:
+            table = source.split()[0]
+            if table not in tables:
+                return None
+            statement = f"SELECT COUNT(*) FROM {source} {joins}"
+            if where:
+                statement += f" WHERE {where}"
+            return int(connection.execute(statement).fetchone()[0])
+
+        resources: dict[str, dict] = {}
+        flow_columns = columns.get("flows", set())
+        flows = {"total": count("flows")}
+        if {"publisher_user_id", "publisher_user_generation"} <= flow_columns:
+            flows["missingPublisher"] = count(
+                "flows",
+                "publisher_user_id IS NULL OR publisher_user_generation IS NULL",
+            )
+        resources["flows"] = flows
+
+        roster_columns = columns.get("flow_roster_entries", set())
+        rosters = {"total": count("flow_roster_entries")}
+        if "binding_state" in roster_columns:
+            rosters["bound"] = count("flow_roster_entries", "binding_state = 'bound'")
+            rosters["legacy"] = count("flow_roster_entries", "binding_state = 'legacy'")
+            if {"receiver_user_id", "receiver_user_generation"} <= roster_columns:
+                rosters["boundMissingReceiver"] = count(
+                    "flow_roster_entries",
+                    "binding_state = 'bound' AND (receiver_user_id IS NULL OR receiver_user_generation IS NULL)",
+                )
+        resources["rosters"] = rosters
+
+        instance_columns = columns.get("flow_instances", set())
+        instances = {"total": count("flow_instances")}
+        if {"receiver_user_id", "receiver_user_generation"} <= instance_columns:
+            instances["missingReceiver"] = count(
+                "flow_instances",
+                "receiver_user_id IS NULL OR receiver_user_generation IS NULL",
+            )
+        if "assignment_id" in instance_columns:
+            instances["missingAssignment"] = count("flow_instances", "assignment_id IS NULL")
+        resources["instances"] = instances
+
+        student_files = {"total": count("student_uploaded_files")}
+        if "student_accounts" in tables:
+            student_files["unmappedOwner"] = count(
+                "student_uploaded_files AS f",
+                "a.id IS NULL OR (a.account_kind = 'normal' AND ("
+                + "a.user_id IS NULL OR a.user_generation IS NULL))",
+                "LEFT JOIN student_accounts a ON a.id = f.student_account_id",
+            )
+        resources["studentFiles"] = student_files
+
+        receiver_files = {"total": count("receiver_uploaded_files")}
+        if {"teacher_accounts", "student_accounts"} <= set(tables):
+            receiver_files["invalidOwner"] = count(
+                "receiver_uploaded_files AS f",
+                "NOT EXISTS (SELECT 1 FROM teacher_accounts t WHERE t.user_id = f.receiver_user_id "
+                "AND t.user_generation = f.receiver_user_generation) AND NOT EXISTS ("
+                "SELECT 1 FROM student_accounts a WHERE a.user_id = f.receiver_user_id "
+                "AND a.user_generation = f.receiver_user_generation)",
+            )
+        resources["receiverFiles"] = receiver_files
+
+        task_files = {"total": count("task_file_snapshots")}
+        resources["taskFiles"] = task_files
+
+        assets = {"total": count("flow_assets")}
+        asset_columns = columns.get("flow_assets", set())
+        if "teacher_accounts" in tables and "created_by" in asset_columns:
+            canonical = "a.created_by_user_id IS NULL" if "created_by_user_id" in asset_columns else "1 = 1"
+            assets["unmappedOwner"] = count(
+                "flow_assets AS a",
+                f"(a.created_by IS NULL OR t.id IS NULL OR t.user_id IS NULL OR t.user_generation IS NULL) AND {canonical}",
+                "LEFT JOIN teacher_accounts t ON t.id = a.created_by",
+            )
+        resources["assets"] = assets
+
+        drive = {"total": count("teacher_drive_files")}
+        drive_columns = columns.get("teacher_drive_files", set())
+        if {"owner_user_id", "owner_user_generation"} <= drive_columns:
+            drive["unmappedOwner"] = count(
+                "teacher_drive_files",
+                "owner_user_id IS NULL OR owner_user_generation IS NULL",
+            )
+        resources["drive"] = drive
+
+        memory: dict[str, dict] = {}
+        for table in ("memory_flow_event_outbox", "student_memory_graph_revisions"):
+            if table not in tables or "student_accounts" not in tables:
+                continue
+            memory[table] = {
+                "total": count(table),
+                "unmappedOwner": count(
+                    f"{table} AS m",
+                    "a.id IS NULL OR (a.account_kind = 'normal' AND ("
+                    + "a.user_id IS NULL OR a.user_generation IS NULL))",
+                    "LEFT JOIN student_accounts a ON a.id = m.student_account_id",
+                ),
+            }
+        resources["memory"] = memory
+        resources["foreignKeyViolations"] = len(connection.execute("PRAGMA foreign_key_check").fetchall())
+    return resources
+
+
+def reconciliation_issues(resources: dict) -> list[dict]:
+    """Return actionable blockers for switching all business to unified users."""
+    issues: list[dict] = []
+
+    def add(code: str, value: object) -> None:
+        if isinstance(value, int) and value > 0:
+            issues.append({"code": code, "count": value})
+
+    add("FLOW_PUBLISHER_MISSING", resources.get("flows", {}).get("missingPublisher"))
+    add("ROSTER_RECEIVER_MISSING", resources.get("rosters", {}).get("boundMissingReceiver"))
+    add("INSTANCE_RECEIVER_MISSING", resources.get("instances", {}).get("missingReceiver"))
+    add("INSTANCE_ASSIGNMENT_MISSING", resources.get("instances", {}).get("missingAssignment"))
+    add("STUDENT_FILE_OWNER_UNMAPPED", resources.get("studentFiles", {}).get("unmappedOwner"))
+    add("RECEIVER_FILE_OWNER_INVALID", resources.get("receiverFiles", {}).get("invalidOwner"))
+    add("ASSET_OWNER_UNMAPPED", resources.get("assets", {}).get("unmappedOwner"))
+    add("DRIVE_OWNER_UNMAPPED", resources.get("drive", {}).get("unmappedOwner"))
+    for table, value in resources.get("memory", {}).items():
+        add(f"MEMORY_OWNER_UNMAPPED:{table}", value.get("unmappedOwner"))
+    add("FOREIGN_KEY_VIOLATION", resources.get("foreignKeyViolations"))
+    return issues
+
+
 def preview(database: Path) -> dict:
     report, _ = inventory(database)
-    return {"mode": "preview", **report}
+    resources = resource_inventory(database)
+    return {"mode": "preview", **report, "resources": resources, "issues": reconciliation_issues(resources)}
 
 
 def run_migration(database: Path, mode: str, plan_id: str | None) -> dict:
@@ -92,7 +242,9 @@ def run_migration(database: Path, mode: str, plan_id: str | None) -> dict:
     after, _ = inventory(database)
     if after["planId"] != report["planId"]:
         issues.append({"code": "ACCOUNT_SNAPSHOT_CHANGED"})
-    return {"mode": mode, **after, "verified": verified, "issues": issues, "ok": not issues}
+    resources = resource_inventory(database)
+    issues.extend(reconciliation_issues(resources))
+    return {"mode": mode, **after, "resources": resources, "verified": verified, "issues": issues, "ok": not issues}
 
 
 if __name__ == "__main__":

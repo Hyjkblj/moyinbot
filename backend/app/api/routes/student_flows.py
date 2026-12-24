@@ -49,8 +49,16 @@ from app.repositories.flow_instances import (
 )
 from app.repositories.flow_roster import RosterAccessError
 from app.repositories.student_progress import list_student_progress
-from app.repositories.flow_content_assets import get_student_content_asset, get_student_content_asset_for_user
-from app.repositories.flow_announcement_files import get_student_announcement_file, get_student_announcement_file_for_user
+from app.repositories.flow_content_assets import (
+    get_receiver_content_asset,
+    get_student_content_asset,
+    get_student_content_asset_for_user,
+)
+from app.repositories.flow_announcement_files import (
+    get_receiver_announcement_file,
+    get_student_announcement_file,
+    get_student_announcement_file_for_user,
+)
 from app.repositories.flow_templates import (
     TemplateDownloadError,
     get_student_template,
@@ -458,9 +466,19 @@ def get_answer_sheet_asset(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = (get_student_content_asset_for_user(instance_id, asset_id, str(student['userId']), str(student['userGeneration']))
-                 if is_unified_receiver(student) else
-                 get_student_content_asset(instance_id, asset_id, student_account_for_actor(instance_id, student)))
+        if is_unified_receiver(student):
+            try:
+                asset = get_student_content_asset_for_user(
+                    instance_id, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+            except KeyError:
+                asset = get_receiver_content_asset(
+                    instance_id, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+        else:
+            asset = get_student_content_asset(
+                instance_id, asset_id, student_account_for_actor(instance_id, student)
+            )
         url = get_object_storage().signed_inline_url(str(asset["storage_key"]))
     except (KeyError, RosterAccessError) as exc:
         raise HTTPException(status_code=404, detail="图片不存在") from exc
@@ -485,9 +503,19 @@ def get_announcement_file_metadata(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = (get_student_announcement_file_for_user(instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration']))
-                 if is_unified_receiver(student) else
-                 get_student_announcement_file(instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)))
+        if is_unified_receiver(student):
+            try:
+                asset = get_student_announcement_file_for_user(
+                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+            except KeyError:
+                asset = get_receiver_announcement_file(
+                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+        else:
+            asset = get_student_announcement_file(
+                instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)
+            )
     except (KeyError, RosterAccessError) as exc:
         raise HTTPException(status_code=404, detail="附件不存在") from exc
     return {
@@ -504,9 +532,19 @@ def download_announcement_file(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        asset = (get_student_announcement_file_for_user(instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration']))
-                 if is_unified_receiver(student) else
-                 get_student_announcement_file(instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)))
+        if is_unified_receiver(student):
+            try:
+                asset = get_student_announcement_file_for_user(
+                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+            except KeyError:
+                asset = get_receiver_announcement_file(
+                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
+                )
+        else:
+            asset = get_student_announcement_file(
+                instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)
+            )
         url = get_object_storage().signed_download_url(
             str(asset["storage_key"]), str(asset["original_name"])
         )

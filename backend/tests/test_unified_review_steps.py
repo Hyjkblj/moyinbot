@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
 
+import pymupdf as fitz
 import pytest
 from openpyxl import Workbook, load_workbook
 from fastapi.testclient import TestClient
@@ -45,6 +46,9 @@ class FakeObjectStorage:
 
     def download_to_file(self, key, path):
         path.write_bytes(self.objects[key])
+
+    def signed_inline_url(self, key):
+        return f"https://inline.invalid/{key}"
 
     def signed_download_url(self, key, filename):
         return f"https://download.invalid/{key}?name={filename}"
@@ -644,6 +648,62 @@ def test_unified_receiver_can_download_reference_asset(env) -> None:
         student_download = student.get(f"/api/student/node-instances/{student_node}/reference/download")
         assert student_download.status_code == 200, student_download.text
         assert student_download.json()["originalName"] == "填写参考.pdf"
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_can_read_announcement_assets(env) -> None:
+    teacher, _, _ = env
+    flow = teacher.post("/api/workflows", json={"name": "教师公告资源流程"}).json()
+    config = {
+        "nodes": [{"id": "notice", "kind": "announcement", "title": "公告", "requirement": "请阅读"}],
+        "edges": [],
+    }
+    draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    document = fitz.open()
+    document.new_page()
+    pdf = document.tobytes()
+    document.close()
+    uploaded_file = teacher.post(
+        f"/api/workflows/{flow['id']}/nodes/notice/announcement-files",
+        files={"file": ("通知.pdf", pdf, "application/pdf")},
+    )
+    assert uploaded_file.status_code == 200, uploaded_file.text
+    uploaded_image = teacher.post(
+        f"/api/workflows/{flow['id']}/nodes/notice/announcement-assets",
+        files={"file": ("公告图.png", ONE_PIXEL_PNG, "image/png")},
+    )
+    assert uploaded_image.status_code == 200, uploaded_image.text
+    file_id = uploaded_file.json()["assetId"]
+    image_id = uploaded_image.json()["assetId"]
+    config["nodes"][0]["requirement"] = f"![公告图](asset://{image_id})\n[通知](asset://{file_id})"
+    draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    roster = teacher.post(
+        f"/api/workflows/{flow['id']}/roster/import",
+        json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
+    )
+    assert roster.status_code == 200, roster.text
+    published = teacher.post(f"/api/workflows/{flow['id']}/publish")
+    assert published.status_code == 201, published.text
+    receiver = add_receiver_teacher(teacher, flow["id"])
+    try:
+        instance_id, _ = enter(receiver, flow["id"])
+        metadata = receiver.get(
+            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{file_id}"
+        )
+        assert metadata.status_code == 200, metadata.text
+        assert metadata.json()["originalName"] == "通知.pdf"
+        download = receiver.get(
+            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{file_id}/download"
+        )
+        assert download.status_code == 200, download.text
+        assert download.json()["originalName"] == "通知.pdf"
+        image = receiver.get(f"/api/student/flow-instances/{instance_id}/content-assets/{image_id}")
+        assert image.status_code == 200, image.text
+        assert image.json()["contentType"] == "image/png"
+        assert image.json()["url"].startswith("https://inline.invalid/")
     finally:
         receiver.close()
 

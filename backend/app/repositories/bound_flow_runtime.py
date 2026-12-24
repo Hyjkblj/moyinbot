@@ -10,7 +10,7 @@ from app.domain.answer_sheet_context import capture_context
 from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.domain.file_review_steps import structured_steps
-from app.domain.node_assets import node_asset_references, reference_asset_ids
+from app.domain.workflow_runtime import node_by_key
 from app.domain.task_access import TaskError, may_show_publisher_result
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_capabilities import capability_diagnostics
@@ -82,17 +82,8 @@ def unsupported_capability_diagnostics(config):
         review_steps = node.get("fileReviewSteps")
         if node.get("scanAuditEnabled") is True and not review_steps:
             add_feature(node_id, kind, "scan_audit", "scan_audit")
-        # Template and reference downloads are handled by the unified executor.
-        # Keep blocking content/announcement assets until their processors exist.
-        refs = node_asset_references(node)
-        template_id = (node.get("templateAsset") or {}).get("assetId") if isinstance(node.get("templateAsset"), dict) else None
-        reference_ids = reference_asset_ids(node)
-        non_template_refs = {
-            ref for ref in refs
-            if not (ref[0] == "template" and (ref[1] == template_id or ref[1] in reference_ids))
-        }
-        if non_template_refs:
-            add_feature(node_id, kind, "assets", "task_asset_snapshot")
+        # Template, reference, content and announcement assets are resolved from the
+        # published version snapshot by the unified receiver routes.
         if enabled(node, "requirement"):
             add_feature(node_id, kind, "requirement", "node_requirement")
         if node.get("autoApprove") is False or node.get("manualReview") is True:

@@ -227,3 +227,42 @@ def get_student_content_asset_for_user(instance_id: str, asset_id: str, user_id:
     if row is None:
         raise KeyError(asset_id)
     return get_student_content_asset(instance_id, asset_id, int(row['student_account_id']))
+
+
+def get_receiver_content_asset(instance_id: str, asset_id: str, user_id: str, user_generation: str) -> dict[str, object]:
+    """Resolve content referenced by a bound teacher receiver's task version."""
+    with get_connection() as connection:
+        connection.execute("BEGIN")
+        instance = connection.execute(
+            """
+            SELECT i.flow_version_id, v.flow_id
+            FROM flow_instances i
+            JOIN flow_versions v ON v.id = i.flow_version_id
+            JOIN flow_roster_entries r ON r.id = i.assignment_id
+            JOIN teacher_accounts t ON t.user_id = i.receiver_user_id
+                AND t.user_generation = i.receiver_user_generation
+            WHERE i.id = ? AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+              AND r.status = 'active' AND r.binding_state = 'bound'
+              AND r.receiver_user_id = ? AND r.receiver_user_generation = ?
+              AND t.status = 'active' AND v.status IN ('published', 'preview')
+            """,
+            (instance_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if instance is None:
+            raise KeyError(asset_id)
+        from app.repositories.flow_runtime_state import version_config
+        config = version_config(connection, str(instance['flow_version_id']))
+        node_keys = [node['id'] for node in config['nodes']
+                     if asset_id in referenced_content_asset_ids(node)]
+        if not node_keys:
+            raise KeyError(asset_id)
+        placeholders = ','.join('?' for _ in node_keys)
+        row = connection.execute(
+            f"""SELECT id, storage_key, original_name, content_type, size_bytes
+            FROM flow_assets WHERE asset_kind = 'content' AND flow_id = ? AND id = ?
+            AND node_key IN ({placeholders})""",
+            (instance['flow_id'], asset_id, *node_keys),
+        ).fetchone()
+        if row is None:
+            raise KeyError(asset_id)
+        return dict(row)
