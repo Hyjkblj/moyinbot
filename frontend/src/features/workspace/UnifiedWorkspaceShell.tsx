@@ -49,7 +49,7 @@ export function UnifiedWorkspaceShell({
         <PersonalDriveUploadButton onUploaded={onCloudUploaded} uploadFile={unifiedDrive ? uploadWorkspaceFile : undefined} />
       </div>}
       {role === "student"
-        ? <StudentAccountMenu identity={account} onLogout={onLogout} onPasswordChanged={onPasswordChanged} />
+        ? <StudentAccountMenu identity={account} onLogout={onLogout} onPasswordChanged={onPasswordChanged} onProfile={onProfile} />
         : <TeacherAccountMenu identity={account} onProfile={onProfile} />}
     </WorkspaceSidebar>
     {children}

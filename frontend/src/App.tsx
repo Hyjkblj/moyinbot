@@ -246,8 +246,9 @@ export function App() {
   const authRestore = useRef<AbortController | null>(null);
   const [teacherIdentity, setTeacherIdentity] = useState<AuthIdentity | null>(null);
   const [studentIdentity, setStudentIdentity] = useState<AuthIdentity | null>(null);
+  const isProfilePage = window.location.pathname === "/profile";
   const isUnifiedWorkspace = window.location.pathname === "/workspace";
-  const legacySessionRole = isUnifiedWorkspace ? null : authSessionRole;
+  const legacySessionRole = isUnifiedWorkspace || isProfilePage ? null : authSessionRole;
   const [accountSession, setAccountSession] = useState<AccountSession | null>(null);
   const [workspaceError, setWorkspaceError] = useState("");
   const [driveSession, setDriveSession] = useState<{ generation: string; enabled: boolean; error: string } | null>(null);
@@ -306,7 +307,7 @@ export function App() {
     if (!authReady) return;
     const currentRoute = getRouteFromPathname();
     const inUnifiedWorkspace = window.location.pathname === "/workspace";
-    if (!inUnifiedWorkspace && TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
+    if (!inUnifiedWorkspace && currentRoute.screen !== "profile" && TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
       window.history.replaceState(null, "", signInPath("teacher"));
       applyRoute(getRouteFromPathname());
       return;
@@ -397,7 +398,7 @@ export function App() {
         if (abort.signal.aborted) return;
         setAccountSession(null);
         if (error instanceof AuthApiError && (error.status === 401 || error.status === 409)) {
-          window.history.replaceState(null, "", signInPath("student"));
+          window.history.replaceState(null, "", isProfilePage ? "/login" : signInPath("student"));
           applyRoute(getRouteFromPathname());
         } else {
           setWorkspaceError(error instanceof Error ? error.message : "工作台暂不可用");
@@ -417,7 +418,7 @@ export function App() {
       });
     }
     return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
-  }, [applyRoute, legacySessionRole]);
+  }, [applyRoute, isProfilePage, legacySessionRole]);
 
   const workspaceUserGeneration = isUnifiedWorkspace && !workspaceRestricted ? accountSession?.userGeneration : undefined;
   const currentDriveSession = driveSession?.generation === workspaceUserGeneration ? driveSession : null;
@@ -521,6 +522,7 @@ export function App() {
   };
 
   const openProfile = () => {
+    if (accountSession) setAuthRole(accountSession.accountType);
     pushAppPath("/profile");
     setScreen("profile");
   };
@@ -762,10 +764,10 @@ export function App() {
 
   const isRuntimePreview = screen === "academicFlowStudentRuntime"
     && new URLSearchParams(window.location.search).get("preview") === "1";
-  const requiresStudentIdentity = isUnifiedWorkspace ? accountSession?.accountType === "student"
-    : STUDENT_AUTHENTICATED_SCREENS.includes(screen) && !isRuntimePreview;
-  const requiresTeacherIdentity = isUnifiedWorkspace ? accountSession?.accountType === "teacher"
-    : TEACHER_AUTHENTICATED_SCREENS.includes(screen);
+  const requiresStudentIdentity = screen !== "profile" && (isUnifiedWorkspace ? accountSession?.accountType === "student"
+    : STUDENT_AUTHENTICATED_SCREENS.includes(screen) && !isRuntimePreview);
+  const requiresTeacherIdentity = screen !== "profile" && (isUnifiedWorkspace ? accountSession?.accountType === "teacher"
+    : TEACHER_AUTHENTICATED_SCREENS.includes(screen));
   if (!isUnifiedWorkspace && !authReady && (requiresTeacherIdentity || requiresStudentIdentity)) {
     return (
       <main className="auth-loading-page">
@@ -835,7 +837,21 @@ export function App() {
   }
 
   if (screen === "profile") {
-    return <ProfilePage key={teacherIdentity!.id} identity={teacherIdentity!} onBack={openAcademicFlow} onLogout={() => logoutRole("teacher")} onPasswordChanged={() => completePasswordChange("teacher")} />;
+    const profileIdentity = accountSession ?? teacherIdentity ?? studentIdentity;
+    const profileRole: AuthRole = accountSession?.accountType ?? (teacherIdentity ? "teacher" : "student");
+    if (!profileIdentity) return <main className="auth-loading-page"><strong>{workspaceError || "正在恢复账户中心…"}</strong></main>;
+    if (profileRole === "teacher" && (profileIdentity.mustChangePassword || accountSession?.restrictedActions.includes("change_password_required"))) {
+      return <main className="role-auth-page"><StudentPasswordChangeForm identity={teacherIdentity ?? profileIdentity} onChanged={setTeacherIdentity} onLogout={() => logoutRole("teacher")} /></main>;
+    }
+    return <ProfilePage
+      key={`${profileRole}:${profileIdentity.id}`}
+      identity={profileIdentity}
+      accountType={profileRole}
+      systemRole={accountSession?.systemRole ?? (teacherIdentity?.role === "super_admin" ? "system_admin" : "user")}
+      onBack={() => navigateWorkspace(profileRole === "student" ? "flows" : "academic")}
+      onLogout={() => logoutRole(profileRole)}
+      onPasswordChanged={() => completePasswordChange(profileRole)}
+    />;
   }
 
   if (screen === "adminModels") {

@@ -5,10 +5,11 @@ import type { AuthIdentity } from "./authApi";
 import { PasswordChangeButton, PhoneBindingButton } from "./SmsPasswordRecovery";
 import "./studentAccountMenu.css";
 
-export function StudentAccountMenu({ identity, onLogout, onPasswordChanged }: {
+export function StudentAccountMenu({ identity, onLogout, onPasswordChanged, onProfile }: {
   identity: AuthIdentity;
   onLogout: () => void;
   onPasswordChanged: () => void;
+  onProfile?: () => void;
 }) {
   const { collapsed, resizing, isMobile, mobileOpen, closeMobile, panelId } = useWorkspaceSidebar();
   const [open, setOpen] = useState(false);
@@ -86,7 +87,10 @@ export function StudentAccountMenu({ identity, onLogout, onPasswordChanged }: {
         <span className="student-account-avatar" aria-hidden="true">{initial}</span>
         <div><strong>{name}</strong><small>{identity.studentNo}</small></div>
       </div>
-      <div className="student-account-menu-group" role="group" aria-label="账户安全">
+      <div className="student-account-menu-group" role="group" aria-label="账户">
+        {onProfile && <button type="button" role="menuitem" onClick={() => select(onProfile)}>
+          <AccountMenuIcon kind="user" /><span>个人资料</span>
+        </button>}
         <PhoneBindingButton role="student" onClose={restoreFocus} renderTrigger={show => <button type="button" role="menuitem" onClick={() => select(show)}>
           <AccountMenuIcon kind="phone" /><span>安全手机号</span>
         </button>} />
@@ -103,11 +107,12 @@ export function StudentAccountMenu({ identity, onLogout, onPasswordChanged }: {
   </div>;
 }
 
-function AccountMenuIcon({ kind, className }: { kind: "phone" | "lock" | "logout" | "chevron"; className?: string }) {
+function AccountMenuIcon({ kind, className }: { kind: "phone" | "lock" | "logout" | "user" | "chevron"; className?: string }) {
   const paths = {
     phone: "M7 3h10v18H7zM10 17h4",
     lock: "M6 10h12v11H6zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
     logout: "M10 4H4v16h6M9 12h12m-4-4 4 4-4 4",
+    user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16 0v2",
     chevron: "m9 6 6 6-6 6",
   };
   return <svg className={className} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]} /></svg>;
