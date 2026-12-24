@@ -10,7 +10,7 @@ import {
   WorkspaceSidebarProvider,
 } from "../home/WorkspaceSidebar";
 
-export type WorkspaceSection = "flows" | "memory" | "academic" | "templates" | "oss";
+export type WorkspaceSection = "flows" | "memory" | "templates" | "oss";
 
 export function UnifiedWorkspaceShell({
   active,
@@ -42,7 +42,6 @@ export function UnifiedWorkspaceShell({
       <UnifiedWorkspaceSidebar active={active} onCreateFlow={onCreateFlow}
         onMyFlows={() => onNavigate("flows")}
         onMyMemory={() => onNavigate("memory")}
-        onAcademicFlow={() => onNavigate("academic")}
         onWorkflowTemplates={() => onNavigate("templates")}
         onOssCloud={() => onNavigate("oss")} />
       {active === "oss" && (unifiedDrive || role === "teacher") && <div className="workspace-sidebar-actions">

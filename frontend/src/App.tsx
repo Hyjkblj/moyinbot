@@ -43,6 +43,7 @@ import type {
 } from "./types";
 import { makeFileName } from "./utils/fileName";
 import { UnifiedWorkspaceShell, type WorkspaceSection } from "./features/workspace/UnifiedWorkspaceShell";
+import { FlowViewTabs, type FlowView } from "./features/workspace/FlowViewTabs";
 
 type AppRoute = {
   processId: string | null;
@@ -89,7 +90,7 @@ function getRouteFromPathname(): AppRoute {
   }
   const academicFlowMatch = window.location.pathname.match(/^\/academic-flow\/([^/]+)$/);
   if (academicFlowMatch) {
-    window.history.replaceState(null, "", `/workspace?section=academic&flowId=${academicFlowMatch[1]}`);
+    window.history.replaceState(null, "", `/workspace?section=flows&view=created&flowId=${academicFlowMatch[1]}`);
   }
   const pathname = window.location.pathname;
   const base = {
@@ -100,13 +101,21 @@ function getRouteFromPathname(): AppRoute {
   if (pathname === "/workspace") {
     const query = new URLSearchParams(window.location.search);
     const requested = query.get("section");
-    const section = requested === "memory" || requested === "academic" || requested === "templates" || requested === "oss"
+    let section = requested === "memory" || requested === "academic" || requested === "templates" || requested === "oss"
       ? requested : "flows";
-    const runtimeId = section === "flows" ? query.get("instanceId") : null;
-    const screen = runtimeId ? "academicFlowStudentRuntime" : section === "memory" || section === "flows" ? "studentHome"
-      : section === "templates" ? "workflowTemplates"
-        : section === "academic" ? (query.has("flowId") ? "academicFlowDetail" : "academicFlow")
-          : "home";
+    if (section === "academic") {
+      section = "flows";
+      query.set("section", "flows");
+      query.set("view", "created");
+      window.history.replaceState(null, "", "/workspace?" + query);
+    }
+    const view: FlowView = query.get("view") === "created" ? "created" : "received";
+    const runtimeId = section === "flows" && view === "received" ? query.get("instanceId") : null;
+    const screen = runtimeId ? "academicFlowStudentRuntime"
+      : section === "memory" || (section === "flows" && view === "received") ? "studentHome"
+        : section === "templates" ? "workflowTemplates"
+          : section === "flows" && view === "created" ? (query.has("flowId") ? "academicFlowDetail" : "academicFlow")
+            : "home";
     return {
       ...base,
       processId: screen === "academicFlowDetail" ? query.get("flowId") : null,
@@ -253,6 +262,7 @@ export function App() {
   const [workspaceError, setWorkspaceError] = useState("");
   const [driveSession, setDriveSession] = useState<{ generation: string; enabled: boolean; error: string } | null>(null);
   const [routeSearch, setRouteSearch] = useState(window.location.search);
+  const flowView: FlowView = new URLSearchParams(routeSearch).get("view") === "created" ? "created" : "received";
   const [cloudRefresh, setCloudRefresh] = useState(0);
   useStudentPresence((isUnifiedWorkspace ? !!accountSession : authReady) && authRole === "student" ? studentIdentity?.id ?? null : null);
   const [tab, setTab] = useState<Tab>("edit");
@@ -484,7 +494,7 @@ export function App() {
     setStudentIdentity(role === "student" ? identity : null);
     const target = destination
       ?? ("systemRole" in identity && identity.systemRole === "system_admin" ? "/admin/users" : null)
-      ?? "/workspace?section=academic";
+      ?? (role === "teacher" ? "/workspace?section=flows&view=created" : "/workspace?section=flows");
     pushAppPath(target);
     applyRoute(getRouteFromPathname());
   };
@@ -511,14 +521,18 @@ export function App() {
     applyRoute(getRouteFromPathname());
   };
 
+  const navigateFlowView = (view: FlowView) => {
+    pushAppPath(`/workspace?section=flows&view=${view}`);
+    applyRoute(getRouteFromPathname());
+  };
+
   const openCreateFlow = () => {
-    pushAppPath("/workspace?section=academic&create=1");
+    pushAppPath("/workspace?section=flows&view=created&create=1");
     applyRoute(getRouteFromPathname());
   };
 
   const openAcademicFlow = () => {
-    pushAppPath("/workspace?section=academic");
-    applyRoute(getRouteFromPathname());
+    navigateFlowView("created");
   };
 
   const openProfile = () => {
@@ -528,12 +542,18 @@ export function App() {
   };
 
   const openAcademicProcess = (processId: string) => {
-    pushAppPath(`/workspace?section=academic&flowId=${encodeURIComponent(processId)}`);
+    pushAppPath(`/workspace?section=flows&view=created&flowId=${encodeURIComponent(processId)}`);
     applyRoute(getRouteFromPathname());
   };
 
   const navigateWorkspace = (section: WorkspaceSection) => {
-    pushAppPath("/workspace?section=" + section);
+    if (section === "flows") {
+      const current = new URLSearchParams(window.location.search);
+      const view = current.get("section") === "flows" && current.get("view") === "created" ? "created" : "received";
+      pushAppPath(`/workspace?section=flows&view=${view}`);
+    } else {
+      pushAppPath("/workspace?section=" + section);
+    }
     applyRoute(getRouteFromPathname());
   };
 
@@ -848,7 +868,7 @@ export function App() {
       identity={profileIdentity}
       accountType={profileRole}
       systemRole={accountSession?.systemRole ?? (teacherIdentity?.role === "super_admin" ? "system_admin" : "user")}
-      onBack={() => navigateWorkspace(profileRole === "student" ? "flows" : "academic")}
+      onBack={() => navigateFlowView(profileRole === "student" ? "received" : "created")}
       onLogout={() => logoutRole(profileRole)}
       onPasswordChanged={() => completePasswordChange(profileRole)}
     />;
@@ -883,11 +903,12 @@ export function App() {
         key={flowActorKey}
         identity={receiverIdentity}
         section={section}
+        flowTabs={section === "flows" ? <FlowViewTabs value={flowView} onChange={navigateFlowView} /> : undefined}
         onOpenFlow={async (flowId) => {
           const instance = await workflowApi.enterFlow(flowId);
           setRuntimeInstance(instance);
           setActiveRuntimeInstanceId(instance.id);
-          pushAppPath(`/workspace?section=flows&instanceId=${encodeURIComponent(instance.id)}`);
+          pushAppPath(`/workspace?section=flows&view=received&instanceId=${encodeURIComponent(instance.id)}`);
           setScreen("academicFlowStudentRuntime");
         }}
       />
@@ -924,7 +945,7 @@ export function App() {
           setAcademicProcesses((current) => [imported, ...current.filter((item) => item.id !== imported.id)]);
           openAcademicProcess(imported.id);
         }}
-        key={`${flowActorKey}:${new URLSearchParams(routeSearch).get("create") ?? "academic"}`}
+        key={`${flowActorKey}:${new URLSearchParams(routeSearch).get("create") ?? "created"}`}
         initiallyCreate={new URLSearchParams(routeSearch).get("create") === "1"}
         processes={academicProcesses}
         workflowGroups={workflowGroups}
@@ -1004,6 +1025,7 @@ export function App() {
         }}
         onOpenProcess={openAcademicProcess}
         account={accountSession}
+        flowTabs={<FlowViewTabs value="created" onChange={navigateFlowView} />}
       />
     );
   }
@@ -1046,7 +1068,7 @@ export function App() {
         sequenceEnabled={accountSession?.accountType !== "teacher"}
         preview={new URLSearchParams(window.location.search).get("preview") === "1"}
         onHome={() => {
-          navigateWorkspace(isRuntimePreview ? "academic" : "flows");
+          navigateFlowView(isRuntimePreview ? "created" : "received");
         }}
       />
     );
@@ -1148,7 +1170,7 @@ export function App() {
   const content = isUnifiedWorkspace && !accountSession ? null : renderScreen();
   const activeWorkspaceSection = ((): WorkspaceSection => {
     const section = new URLSearchParams(window.location.search).get("section");
-    return section === "memory" || section === "academic" || section === "templates" || section === "oss" ? section : "flows";
+    return section === "memory" || section === "templates" || section === "oss" ? section : "flows";
   })();
   return (
     <ExportTasksProvider
@@ -1163,7 +1185,7 @@ export function App() {
         const instance = await workflowApi.enterFlow(flowId);
         setRuntimeInstance(instance);
         setActiveRuntimeInstanceId(instance.id);
-        pushAppPath(`/student/flows/${encodeURIComponent(instance.id)}`);
+        pushAppPath(`/workspace?section=flows&view=received&instanceId=${encodeURIComponent(instance.id)}`);
         setScreen("academicFlowStudentRuntime");
       }}
       visible={(isUnifiedWorkspace ? !!accountSession && !blockedWorkspace : authReady) && !assistantPreview && !!assistantIdentity

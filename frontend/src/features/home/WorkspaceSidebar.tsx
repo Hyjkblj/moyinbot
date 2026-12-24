@@ -279,14 +279,13 @@ function WorkspaceSidebarCollapseButton() {
   </button>;
 }
 
-export type UnifiedWorkspaceSection = "flows" | "memory" | "academic" | "templates" | "oss";
+export type UnifiedWorkspaceSection = "flows" | "memory" | "templates" | "oss";
 
-export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, onMyMemory, onAcademicFlow, onWorkflowTemplates, onOssCloud, onCreateFlow }: {
+export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, onMyMemory, onWorkflowTemplates, onOssCloud, onCreateFlow }: {
   active: UnifiedWorkspaceSection;
   disabled?: boolean;
   onMyFlows?: () => void;
   onMyMemory?: () => void;
-  onAcademicFlow?: () => void;
   onWorkflowTemplates?: () => void;
   onOssCloud?: () => void;
   onCreateFlow?: () => void;
@@ -294,9 +293,8 @@ export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, o
   const { isMobile, closeMobile } = useWorkspaceSidebar();
   const navigate = (callback?: () => void) => { if (disabled || !callback) return; if (isMobile) closeMobile(false); callback(); };
   const items: Array<[UnifiedWorkspaceSection, string, "flow" | "memory" | "template" | "cloud", (() => void) | undefined]> = [
-    ["flows", "我的流程", "flow", onMyFlows],
+    ["flows", "流程", "flow", onMyFlows],
     ["memory", "我的记忆", "memory", onMyMemory],
-    ["academic", "教务流程", "flow", onAcademicFlow],
     ["templates", "流程模板", "template", onWorkflowTemplates],
     ["oss", "OSS 云盘", "cloud", onOssCloud],
   ];

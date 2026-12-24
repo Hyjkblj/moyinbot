@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Reorder } from "motion/react";
 import { Skeleton } from "../../components/ui/Skeleton";
 import { WorkflowIcon } from "../home/WorkflowIcon";
@@ -14,13 +14,14 @@ type StudentAccountPageProps = {
   identity: AuthIdentity;
   section: "flows" | "memory";
   onOpenFlow: (flowId: string) => Promise<void>;
+  flowTabs?: ReactNode;
 };
 
 export function StudentAccountPage(props: StudentAccountPageProps) {
   return <StudentAccountContent key={props.identity.id} {...props} />;
 }
 
-function StudentAccountContent({ identity, section: activeSection, onOpenFlow }: StudentAccountPageProps) {
+function StudentAccountContent({ identity, section: activeSection, onOpenFlow, flowTabs }: StudentAccountPageProps) {
   const [flows, setFlows] = useState<StudentFlowSummary[]>([]);
   const [notice, setNotice] = useState("");
   const [openingFlowId, setOpeningFlowId] = useState<string | null>(null);
@@ -90,6 +91,7 @@ function StudentAccountContent({ identity, section: activeSection, onOpenFlow }:
             <WorkspaceSidebarTrigger />
             <h1>我的记忆</h1>
           </div>}
+          {activeSection === "flows" && flowTabs ? <div className="workspace-flow-tabs-row">{flowTabs}</div> : null}
           {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}
           <div className="student-account-content student-account-panels">
             <section className="student-flows-panel drive-panel academic-flow-panel" id="student-panel-flows"

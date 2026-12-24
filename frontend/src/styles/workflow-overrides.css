@@ -416,6 +416,18 @@
 .user-admin-dialog > input { width: 100%; margin-top: 14px; }
 .user-admin-dialog footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px; }
 .user-admin-dialog code { overflow-wrap: anywhere; display: block; padding: 12px; background: #f3f6fb; margin-bottom: 12px; }
+.workspace-flow-tabs-row { display: flex; align-items: center; margin: 0 0 14px; }
+.student-account-main > .workspace-flow-tabs-row { margin-bottom: 16px; }
+.flow-view-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--ui-divider); border-radius: 12px; background: var(--ui-surface); box-shadow: 0 2px 8px rgb(24 38 60 / 4%); }
+.flow-view-tabs button { border: 0; border-radius: 9px; background: transparent; color: var(--ui-secondary); padding: 8px 18px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: background var(--ui-transition), color var(--ui-transition); }
+.flow-view-tabs button:hover { background: var(--ui-hover); color: var(--ui-text); }
+.flow-view-tabs button[aria-pressed="true"] { background: var(--ui-accent-fill); color: var(--ui-accent); }
+.flow-view-tabs button:focus-visible { outline: 3px solid var(--ui-focus); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .workspace-flow-tabs-row { overflow-x: auto; }
+  .flow-view-tabs { width: 100%; }
+  .flow-view-tabs button { flex: 1 1 0; }
+}
 .profile-page { min-height: 100vh; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 28px; padding: 28px; background: radial-gradient(900px 420px at 10% -10%, #e8f1ff 0, transparent 62%), var(--ui-page); color: var(--ui-text); }
 .profile-sidebar { position: sticky; top: 28px; align-self: start; display: flex; flex-direction: column; min-height: calc(100vh - 56px); padding: 20px 14px 16px; background: var(--ui-surface); border: 1px solid var(--ui-divider); border-radius: 20px; box-shadow: 0 8px 24px rgb(24 38 60 / 4%); }
 .profile-sidebar-account { display: flex; align-items: center; gap: 12px; margin: 0 4px 16px; padding: 0 10px 16px; border-bottom: 1px solid var(--ui-divider); }
