@@ -39,7 +39,7 @@ export function UnifiedWorkspaceShell({
 
   return <WorkspaceSidebarProvider scope={role} className={role === "student" ? "home-page student-account-page student-workspace" : "home-page"}>
     <WorkspaceSidebar brandLabel="统一工作台" ariaLabel="统一工作台导航" className={role === "student" ? "student-account-sidebar" : ""}>
-      <UnifiedWorkspaceSidebar active={active} onCreateFlow={active !== "academic" ? onCreateFlow : undefined}
+      <UnifiedWorkspaceSidebar active={active} onCreateFlow={onCreateFlow}
         onMyFlows={() => onNavigate("flows")}
         onMyMemory={() => onNavigate("memory")}
         onAcademicFlow={() => onNavigate("academic")}
