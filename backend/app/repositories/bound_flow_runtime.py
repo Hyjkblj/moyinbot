@@ -9,7 +9,7 @@ from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_s
 from app.domain.answer_sheet_context import capture_context
 from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
 from app.repositories.answer_sheet_keys import get_version_answer_key
-from app.domain.file_review_steps import structured_steps
+from app.domain.file_review_steps import apply_legacy_review_steps_to_config, structured_steps
 from app.domain.task_access import TaskError, may_show_publisher_result
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_capabilities import capability_diagnostics
@@ -58,6 +58,7 @@ def assignments(user):
 
 def unsupported_capability_diagnostics(config):
     """Return actionable gaps in the current unified executor's handlers."""
+    config = apply_legacy_review_steps_to_config(config)
     diagnostics = capability_diagnostics(config, enabled_processors={"answer_sheet"})
     if not isinstance(config, dict) or not isinstance(config.get("nodes"), list):
         return diagnostics
@@ -126,7 +127,7 @@ def enter(user, flow_id):
         ).fetchone()
         if target is None:
             raise KeyError(flow_id)
-        config = version_config(db, target["version_id"])
+        config = apply_legacy_review_steps_to_config(version_config(db, target["version_id"]))
         require_supported(config)
         if target["instance_id"]:
             return target["instance_id"]
@@ -155,7 +156,7 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         ).fetchone()
         if row is None:
             raise KeyError(node_id)
-        config = version_config(db, row["version_id"])
+        config = apply_legacy_review_steps_to_config(version_config(db, row["version_id"]))
         require_supported(config)
         instance_id = row["instance_id"]
         sync_branch_states(db, instance_id, config)

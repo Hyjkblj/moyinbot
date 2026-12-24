@@ -496,3 +496,13 @@
 - 清理 `bound_flow_runtime.py` 未使用的 `node_by_key` 导入。
 - 本轮验证：`test_unified_review_steps.py`、`test_unified_migration_reconciliation.py` 和 `test_workflow_capabilities.py` 定向组合 **38 passed**（1 个既有 Starlette/httpx 弃用警告）；改动模块 `py_compile` 通过。完整后端测试套件未执行。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（旧式人工审核兼容）
+
+- `domain/file_review_steps.py` 新增 `legacy_manual_steps` / `apply_legacy_review_steps_to_config`：对没有 `fileReviewSteps` 的 file/confirmation 节点，如果配置了 `manualReview` 或 `autoApprove=False`，按只读视图合成一个稳定的 manual 审核步骤；空中列表同样归一化。
+- 统一执行器 `bound_flow_runtime` 在进入流程、草稿/提交和能力诊断前应用该视图；人工审核仓库 `file_reviews.has_manual_review` 和证据步骤索引同步识别旧式配置，避免运行时与教师审核界面各自判断。
+- 新合成的步骤只用于运行时和审核 UI，不回写发布版本、不改历史配置；同一旧节点再次提交时步骤 ID 稳定，不会产生重复审核结构。
+- 仍保持门禁：form 节点的 `manualReview`/`autoApprove=False`、`auditScriptId` 无步骤、`scanAuditEnabled` 无步骤、`memoryFill` 和动态正文。
+- 新增 `test_unified_legacy_manual_review_steps_are_synthesized`（统一学生旧式人工审核通过并完成流程）以及教师接收者的 legacy/structured 双参数用例；`test_workflow_capabilities.py` 改为接受 file 旧式人工审核、继续阻挡 form 旧式人工审核。
+- 本轮验证：`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **37 passed**（1 个既有 Starlette/httpx 弃用警告）；完整后端测试套件未执行。
+- 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

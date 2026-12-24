@@ -9,6 +9,42 @@ def structured_steps(node):
     return isinstance(steps, list) and bool(steps) and isinstance(steps[0], dict)
 
 
+def legacy_manual_steps(node):
+    """Synthesize the manual step implied by legacy node-level review settings."""
+    if node.get('kind') not in {'file', 'confirmation'}:
+        return None
+    node_id = node.get('id')
+    if not isinstance(node_id, str) or not node_id:
+        return None
+    steps = node.get('fileReviewSteps')
+    if structured_steps(node) or (isinstance(steps, list) and steps):
+        return None
+    if node.get('auditScriptId') or node.get('scanAuditEnabled') is True:
+        return None
+    if node.get('manualReview') is True or node.get('autoApprove') is False:
+        return [{'id': f'legacy-manual-{node_id}', 'kind': 'manual'}]
+    return None
+
+
+def apply_legacy_review_steps(node):
+    """Return a read-only node view with a synthesized manual review step."""
+    steps = legacy_manual_steps(node)
+    return {**node, 'fileReviewSteps': steps} if steps else node
+
+
+def apply_legacy_review_steps_to_config(config):
+    """Normalize legacy manual review nodes for runtime and review consumers."""
+    if not isinstance(config, dict):
+        return config
+    nodes = config.get('nodes')
+    if not isinstance(nodes, list):
+        return config
+    return {**config, 'nodes': [
+        apply_legacy_review_steps(node) if isinstance(node, dict) else node
+        for node in nodes
+    ]}
+
+
 def step_kind(step):
     return step.get('kind') if isinstance(step, dict) else step
 

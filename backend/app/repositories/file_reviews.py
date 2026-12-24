@@ -8,7 +8,7 @@ from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
 from app.domain.node_assets import asset_entries
 
 from app.domain.workflow_runtime import node_by_key
-from app.domain.file_review_steps import step_kind, structured_steps
+from app.domain.file_review_steps import legacy_manual_steps, step_kind, structured_steps
 from app.services.security import utc_now_iso
 from app.services.notification_events import enqueue_review_event
 
@@ -18,8 +18,11 @@ def has_manual_review(node):
     # nodes. Do not infer privacy from the node kind here: a file node without a
     # manual step stays automatic, while a configured manual step is a deliberate
     # publisher decision to let an authorized reviewer see the material.
-    return (node.get('kind') in {'file', 'confirmation'}
-            and any(step_kind(step) == 'manual' for step in node.get('fileReviewSteps', [])))
+    if node.get('kind') in {'file', 'confirmation'} and any(
+        step_kind(step) == 'manual' for step in node.get('fileReviewSteps', [])
+    ):
+        return True
+    return bool(legacy_manual_steps(node))
 
 
 def review_stage(connection, submission_id):
@@ -121,7 +124,8 @@ def file_review_evidence(connection, instance_id, config, node_key):
               'files': [dict(file) for file in files]}
     run = connection.execute('SELECT step_index, steps_json, status FROM audit_runs WHERE submission_id = ?', (submission_id,)).fetchone()
     evidence = {'nodeKey': node_key, 'sources': [source]}
-    if structured_steps(node) and run:
+    review_steps = node.get('fileReviewSteps') if structured_steps(node) else legacy_manual_steps(node)
+    if review_steps and run:
         evidence['reviewStepIndex'] = min(run['step_index'], len(json.loads(run['steps_json'])) - 1)
     identity = evidence
     if node.get('kind') in {'file', 'confirmation'}:

@@ -130,9 +130,19 @@ def test_unified_runtime_accepts_confirmation_scan_audit_steps() -> None:
     })
 
 
-def test_unified_runtime_keeps_manual_review_without_steps_blocked() -> None:
+def test_unified_runtime_accepts_legacy_file_manual_review() -> None:
+    require_unified_runtime_support({
+        "nodes": [{"id": "upload", "kind": "file", "autoApprove": False}],
+    })
     diagnostics = unsupported_capability_diagnostics({
         "nodes": [{"id": "upload", "kind": "file", "autoApprove": False}],
+    })
+    assert diagnostics == []
+
+
+def test_unified_runtime_keeps_form_manual_review_without_steps_blocked() -> None:
+    diagnostics = unsupported_capability_diagnostics({
+        "nodes": [{"id": "collect", "kind": "form", "autoApprove": False}],
     })
     assert diagnostics[0]["feature"] == "manual_review"
 

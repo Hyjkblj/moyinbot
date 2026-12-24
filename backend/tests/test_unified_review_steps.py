@@ -281,6 +281,55 @@ def manual_review_flow_config() -> dict:
     }
 
 
+def legacy_manual_review_flow_config() -> dict:
+    return {
+        "nodes": [{
+            "id": "file-node",
+            "kind": "file",
+            "title": "旧式材料审核",
+            "requirement": "上传材料",
+            "infoFields": [],
+            "fileExtensions": "pdf",
+            "autoApprove": False,
+        }],
+        "edges": [],
+    }
+
+
+def test_unified_legacy_manual_review_steps_are_synthesized(env) -> None:
+    teacher, student, _ = env
+    published = publish_flow(teacher, legacy_manual_review_flow_config(), name="旧式人工审核流程")
+    instance_id, node_id = enter(student, published["flowId"])
+
+    uploaded = upload_file(student, node_id)
+    submit(student, node_id, {"file": {"fileId": uploaded["fileId"]}}, "legacy-submit-1")
+    with get_connection() as connection:
+        submission = connection.execute(
+            "SELECT id, status FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        assert submission["status"] == "reviewing"
+        run = connection.execute(
+            "SELECT steps_json FROM audit_runs WHERE submission_id=?", (submission["id"],)
+        ).fetchone()
+        assert json.loads(run["steps_json"]) == [
+            {"id": "legacy-manual-file-node", "kind": "manual"}
+        ]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+        ).fetchone()[0] == 0
+
+    detail = manual_review_detail(teacher, node_id)
+    approve(teacher, node_id, detail, "legacy-approve-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "approved"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+
+
 def test_unified_manual_review_reject_resubmit_and_complete(env) -> None:
     teacher, student, _ = env
     published = publish_flow(teacher, manual_review_flow_config(), name="人工审核流程")
@@ -870,7 +919,8 @@ def test_unified_student_can_create_and_publish_task(env) -> None:
     assert published.json()["versionNo"] == 1
 
 
-def test_unified_teacher_receiver_can_complete_manual_review(env) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unified_teacher_receiver_can_complete_manual_review(env, legacy: bool) -> None:
     teacher, _, _ = env
     config = {
         "nodes": [{
@@ -881,6 +931,8 @@ def test_unified_teacher_receiver_can_complete_manual_review(env) -> None:
         }],
         "edges": [],
     }
+    if legacy:
+        config["nodes"][0].pop("fileReviewSteps")
     published = publish_flow(teacher, config, name="教师接收人工审核流程")
     receiver = add_receiver_teacher(teacher, published["flowId"])
     try:
