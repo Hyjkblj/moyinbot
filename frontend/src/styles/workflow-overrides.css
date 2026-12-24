@@ -428,7 +428,7 @@
 .profile-sidebar nav button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: none; color: var(--ui-secondary); text-align: left; font-size: 14px; cursor: pointer; transition: background var(--ui-transition), color var(--ui-transition); }
 .profile-sidebar nav button:hover { background: var(--ui-hover); color: var(--ui-text); }
 .profile-sidebar nav button[aria-current="page"] { background: var(--ui-accent-fill); color: var(--ui-accent); font-weight: 650; }
-.profile-sidebar nav .profile-sidebar-back { margin-top: 8px; }
+.profile-sidebar nav .profile-sidebar-back { margin-bottom: 8px; }
 .profile-sidebar-bottom { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--ui-divider); display: grid; gap: 4px; }
 .profile-sidebar-bottom button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 14px; cursor: pointer; transition: background var(--ui-transition); }
 .profile-sidebar .profile-logout { color: var(--ui-danger); }
