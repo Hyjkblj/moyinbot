@@ -5,9 +5,11 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Iterator
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from openpyxl import Workbook, load_workbook
 from fastapi.testclient import TestClient
 
 from app.api.routes import manual_reviews, student_flows, workflows
@@ -35,6 +37,12 @@ class FakeObjectStorage:
     def delete_object(self, key):
         self.objects.pop(key, None)
 
+    def read_object_bounded(self, key, size):
+        data = self.objects[key]
+        if len(data) > size:
+            raise ValueError("object exceeds expected size")
+        return data
+
     def signed_download_url(self, key, filename):
         return f"https://download.invalid/{key}?name={filename}"
 
@@ -50,6 +58,13 @@ def env(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, TestClient, F
     monkeypatch.setattr(student_flows, "get_object_storage", lambda: storage, raising=False)
     monkeypatch.setattr(workflows, "get_object_storage", lambda: storage, raising=False)
     monkeypatch.setattr(manual_reviews, "get_object_storage", lambda: storage, raising=False)
+
+    from app.services import audit_job_worker
+
+    async def no_worker_loop(stop_event):
+        return None
+
+    monkeypatch.setattr(audit_job_worker, "_worker_loop", no_worker_loop)
     with TestClient(app) as teacher:
         provision_teacher(employee_no="14001", name="测试教师")
         login_teacher(teacher, employee_no="14001", name="测试教师")
@@ -130,6 +145,38 @@ def publish_flow(teacher: TestClient, config: dict, *, name: str, template: tupl
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
         )
         assert uploaded.status_code == 200, uploaded.text
+    roster = teacher.post(
+        f"/api/workflows/{flow['id']}/roster/import",
+        json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
+    )
+    assert roster.status_code == 200, roster.text
+    published = teacher.post(f"/api/workflows/{flow['id']}/publish")
+    assert published.status_code == 201, published.text
+    return published.json()
+
+
+def publish_excel_flow(teacher: TestClient, *, name: str) -> dict:
+    flow = teacher.post("/api/workflows", json={"name": name}).json()
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "记忆填写",
+            "requirement": "下载模板并填写", "infoFields": [], "fileExtensions": "xlsx",
+        }],
+        "edges": [],
+    }
+    draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    workbook = Workbook()
+    workbook.active["A1"] = "姓名"
+    workbook.active["B1"] = ""
+    output = BytesIO()
+    workbook.save(output)
+    uploaded = teacher.post(
+        f"/api/workflows/{flow['id']}/nodes/file-node/template",
+        files={"file": ("记忆填写模板.xlsx", output.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
     roster = teacher.post(
         f"/api/workflows/{flow['id']}/roster/import",
         json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
@@ -426,6 +473,26 @@ def test_organization_member_can_review_organization_visible_flow(env) -> None:
         member.close()
 
 
+def test_unified_student_excel_memory_entry_uses_unified_session(env) -> None:
+    teacher, student, _ = env
+    published = publish_excel_flow(teacher, name="统一 Excel 记忆填写流程")
+    _, node_id = enter(student, published["flowId"])
+    state = student.get(f"/api/student/node-instances/{node_id}/excel-memory")
+    assert state.status_code == 200, state.text
+    assert state.json()["status"] in {"queued", "running", "empty", "ready"}
+    download = student.get(
+        f"/api/student/node-instances/{node_id}/excel-memory/original/file"
+    )
+    assert download.status_code == 200, download.text
+    token = download.headers["X-Excel-Download-Receipt"]
+    receipt = student.post(
+        f"/api/student/node-instances/{node_id}/excel-memory/original/receipt",
+        json={"token": token},
+    )
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["originalDownloaded"] is True
+
+
 def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -> None:
     teacher, _, _ = env
     config = {
@@ -467,6 +534,174 @@ def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -
             ).fetchone()[0] == 1
         download = receiver.get(f"/api/student/files/{file_id}/download")
         assert download.status_code == 200, download.text
+        progress = teacher.get(
+            f"/api/workflow-admin/versions/{published['flowVersionId']}/progress"
+        )
+        assert progress.status_code == 200, progress.text
+        assert any(item["name"] == "接收教师" for item in progress.json()["students"])
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_can_complete_manual_review(env) -> None:
+    teacher, _, _ = env
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "材料审核",
+            "requirement": "上传材料", "infoFields": [], "fileExtensions": "pdf",
+            "autoApprove": False,
+            "fileReviewSteps": [{"id": "manual-1", "kind": "manual"}],
+        }],
+        "edges": [],
+    }
+    published = publish_flow(teacher, config, name="教师接收人工审核流程")
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        uploaded = receiver.post(
+            f"/api/student/node-instances/{node_id}/file",
+            files={"file": ("材料.pdf", b"pdf-content", "application/pdf")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        submit(receiver, node_id, {"file": {"fileId": uploaded.json()["fileId"]}}, "teacher-review-submit-1")
+        detail = manual_review_detail(teacher, node_id)
+        assert detail["canReview"] is True
+        approve(teacher, node_id, detail, "teacher-review-approve-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+            assert connection.execute(
+                """SELECT COUNT(*) FROM audit_logs
+                   WHERE action='task.completed' AND entity_type='unified_task_event'"""
+            ).fetchone()[0] == 1
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_scan_audit_worker_completes(env) -> None:
+    teacher, _, _ = env
+    seed_model_card()
+    config = {
+        "nodes": [{
+            "id": "confirmation-node", "kind": "confirmation",
+            "title": "签署安全责任书", "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+            "scanAuditEnabled": True, "scanAuditMode": "pass_fail",
+            "scanAuditPrompt": "检查签名和日期是否完整",
+            "auditModelCardId": "card-1",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="教师接收扫描审核流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    receiver = add_receiver_teacher(teacher, published["flowId"], employee_no="14004", name="扫描审核接收教师")
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        assert receiver.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
+        scan = receiver.post(
+            f"/api/student/node-instances/{node_id}/scans",
+            files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+        )
+        assert scan.status_code == 200, scan.text
+        submit(receiver, node_id, {"confirmed": True}, "teacher-scan-audit-submit-1")
+        with get_connection() as connection:
+            job = connection.execute(
+                "SELECT id FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+            ).fetchone()
+            assert job is not None
+            connection.execute(
+                "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=1 WHERE id=?",
+                (utc_now_iso(), job["id"]),
+            )
+        from app.repositories.audit_jobs import complete_audit_job
+        complete_audit_job(job["id"], {"passed": True, "reason": "签名完整", "details": {}})
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+            assert connection.execute(
+                """SELECT COUNT(*) FROM audit_logs
+                   WHERE action='task.completed' AND entity_type='unified_task_event'"""
+            ).fetchone()[0] == 1
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_visual_audit_retries_then_errors(env) -> None:
+    teacher, _, _ = env
+    seed_model_card()
+    config = {
+        "nodes": [{
+            "id": "confirmation-node", "kind": "confirmation",
+            "title": "签署安全责任书", "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+            "scanAuditEnabled": True, "scanAuditMode": "pass_fail",
+            "scanAuditPrompt": "检查签名和日期是否完整",
+            "auditModelCardId": "card-1",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="教师接收扫描重试流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    receiver = add_receiver_teacher(teacher, published["flowId"], employee_no="14005", name="重试接收教师")
+    try:
+        _, node_id = enter(receiver, published["flowId"])
+        assert receiver.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
+        scan = receiver.post(
+            f"/api/student/node-instances/{node_id}/scans",
+            files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+        )
+        assert scan.status_code == 200, scan.text
+        submit(receiver, node_id, {"confirmed": True}, "teacher-scan-retry-submit-1")
+        with get_connection() as connection:
+            job = connection.execute(
+                "SELECT id, max_retries FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+            ).fetchone()
+            assert job["max_retries"] == 3
+            job_id = job["id"]
+        from app.repositories.audit_jobs import fail_audit_job
+        for attempt in (1, 2, 3):
+            with get_connection() as connection:
+                connection.execute(
+                    "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=? WHERE id=?",
+                    (utc_now_iso(), attempt, job_id),
+                )
+            fail_audit_job(job_id, "视觉模型超时", retry=True)
+            with get_connection() as connection:
+                row = connection.execute(
+                    "SELECT status, next_attempt_at FROM audit_jobs WHERE id=?", (job_id,)
+                ).fetchone()
+                assert row["status"] == "pending"
+                assert row["next_attempt_at"] > utc_now_iso()
+                assert connection.execute(
+                    "SELECT status FROM node_instances WHERE id=?", (node_id,)
+                ).fetchone()["status"] == "reviewing"
+        with get_connection() as connection:
+            connection.execute(
+                "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=4 WHERE id=?",
+                (utc_now_iso(), job_id),
+            )
+        fail_audit_job(job_id, "视觉模型超时", retry=True)
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM audit_jobs WHERE id=?", (job_id,)
+            ).fetchone()["status"] == "failed"
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "audit_error"
+            assert connection.execute(
+                "SELECT status FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
+                (node_id,),
+            ).fetchone()["status"] == "audit_error"
     finally:
         receiver.close()
 
@@ -504,6 +739,14 @@ def test_unified_teacher_receiver_can_upload_scans_and_submit(env) -> None:
             assert connection.execute(
                 "SELECT submission_id FROM receiver_uploaded_files WHERE id=?", (scan.json()["fileId"],)
             ).fetchone()["submission_id"] is not None
+        export = teacher.get(
+            f"/api/workflow-admin/versions/{published['flowVersionId']}/nodes/confirmation-node/submissions/export"
+        )
+        assert export.status_code == 200, export.text
+        sheet = load_workbook(BytesIO(export.content)).active
+        values = [cell.value for row in sheet.iter_rows() for cell in row]
+        assert "扫描接收教师" in values
+        assert "安全责任书第1页.jpg" in values
     finally:
         receiver.close()
 

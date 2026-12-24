@@ -195,20 +195,30 @@ def get_node_submission_export(
 
         rows = connection.execute(
             f"""
-            SELECT r.id AS roster_entry_id, COALESCE(r.student_no, a.student_no, '') AS student_no,
-                   r.name, i.id AS flow_instance_id,
+            SELECT r.id AS roster_entry_id,
+                   COALESCE(r.student_no, a.student_no, t.employee_no, '') AS student_no,
+                   COALESCE(r.name, a.name, t.name) AS name, i.id AS flow_instance_id,
                    s.id AS submission_id, s.status AS submission_status,
                    s.submitted_at, s.payload_snapshot,
                    n.attempt_no,
                    j.status AS audit_job_status, j.result_json,
                    j.effective_params_json,
-                   e.downloaded_at AS template_downloaded_at
+                   COALESCE(e.downloaded_at, re.downloaded_at) AS template_downloaded_at
             FROM flow_roster_entries r
             LEFT JOIN student_accounts a
               ON {student_roster_match_sql()}
              AND a.account_kind = 'normal'
+            LEFT JOIN teacher_accounts t
+              ON t.user_id = r.receiver_user_id AND t.user_generation = r.receiver_user_generation
+             AND t.status = 'active'
             LEFT JOIN flow_instances i
-              ON i.flow_version_id = ? AND i.student_account_id = a.id
+              ON i.flow_version_id = ? AND (
+                  (r.binding_state = 'legacy' AND i.student_account_id = a.id)
+                  OR (r.binding_state = 'bound' AND (a.id IS NOT NULL OR t.id IS NOT NULL)
+                      AND i.assignment_id = r.id
+                      AND i.receiver_user_id = r.receiver_user_id
+                      AND i.receiver_user_generation = r.receiver_user_generation)
+              )
             LEFT JOIN node_instances n
               ON n.flow_instance_id = i.id AND n.node_key = ?
             LEFT JOIN node_submissions s
@@ -219,6 +229,11 @@ def get_node_submission_export(
               ON e.node_instance_id = n.id
              AND e.template_asset_id = ?
              AND e.student_account_id = a.id
+            LEFT JOIN receiver_template_download_events re
+              ON re.node_instance_id = n.id
+             AND re.template_asset_id = ?
+             AND re.receiver_user_id = r.receiver_user_id
+             AND re.receiver_user_generation = r.receiver_user_generation
             WHERE r.flow_id = ? AND r.status = 'active'{roster_filter}
             ORDER BY student_no
             """,
@@ -226,6 +241,7 @@ def get_node_submission_export(
                 version_id,
                 node_key,
                 *CURRENT_SUBMISSION_STATUSES,
+                template['id'] if template else None,
                 template['id'] if template else None,
                 version["flow_id"],
                 *roster_params,
@@ -242,28 +258,22 @@ def get_node_submission_export(
         review_steps = get_review_step_exports(connection, submission_ids, node)
         files_by_submission: dict[str, list[TeacherNodeExportFile]] = {}
         if submission_ids:
-            placeholders = ", ".join("?" for _ in submission_ids)
-            file_rows = connection.execute(
-                f"""
-                SELECT id, submission_id, original_name, content_type, size_bytes,
-                       page_count, storage_key
-                FROM student_uploaded_files
-                WHERE submission_id IN ({placeholders})
-                ORDER BY submission_id, display_order, created_at, id
-                """,
-                tuple(submission_ids),
-            ).fetchall()
             from app.repositories.effective_files import effective_files
-            for file_row in effective_files(connection, file_rows):
-                files_by_submission.setdefault(str(file_row["submission_id"]), []).append(
-                    TeacherNodeExportFile(
-                        content_type=str(file_row["content_type"]),
-                        original_name=str(file_row["original_name"]),
-                        page_count=int(file_row["page_count"]),
-                        size_bytes=int(file_row["size_bytes"]),
-                        storage_key=str(file_row["storage_key"]),
+            from app.repositories.submission_files import rows as submission_file_rows
+
+            for submission_id in submission_ids:
+                for file_row in effective_files(
+                    connection, submission_file_rows(connection, submission_id, order="display_order, created_at, id"),
+                ):
+                    files_by_submission.setdefault(str(file_row["submission_id"]), []).append(
+                        TeacherNodeExportFile(
+                            content_type=str(file_row["content_type"]),
+                            original_name=str(file_row["original_name"]),
+                            page_count=int(file_row["page_count"]),
+                            size_bytes=int(file_row["size_bytes"]),
+                            storage_key=str(file_row["storage_key"]),
+                        )
                     )
-                )
         answer_key = (
             get_version_answer_key(connection, version_id, node_key)["gradingKey"]
             if node.get("kind") == "answer_sheet"

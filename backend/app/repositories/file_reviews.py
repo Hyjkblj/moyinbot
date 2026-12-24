@@ -106,8 +106,12 @@ def file_review_evidence(connection, instance_id, config, node_key):
         ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
         WHERE n.flow_instance_id = ? AND n.node_key = ?''', (instance_id, node_key)).fetchone()
     submission_id = row['id'] if row else None
-    files = connection.execute('''SELECT id, original_name, content_type, size_bytes, storage_key
-        FROM student_uploaded_files WHERE submission_id = ? ORDER BY created_at, id''', (submission_id,)).fetchall()
+    from app.repositories.submission_files import rows as submission_file_rows
+
+    files = [
+        {key: row[key] for key in ('id', 'original_name', 'content_type', 'size_bytes', 'storage_key')}
+        for row in submission_file_rows(connection, submission_id)
+    ]
     # Neither AI results nor mutable node status belong in the teacher's evidence.
     source = {'nodeKey': node_key, 'title': node['title'], 'kind': node['kind'],
               'requirement': node.get('requirement', ''), 'infoFields': [], 'answerSheet': None,

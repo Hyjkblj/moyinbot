@@ -72,6 +72,12 @@ def _assert_assignment(connection: Any, node_instance_id: str, user_id: str, use
         raise ReceiverFileError("当前统一用户无权访问该文件节点")
 
 
+def assert_receiver_assignment(connection: Any, node_instance_id: str, user_id: str, user_generation: str) -> None:
+    """Recheck that a teacher receiver still owns the active assignment."""
+
+    _assert_assignment(connection, node_instance_id, user_id, user_generation)
+
+
 def has_student_account(node_instance_id: str, user_id: str, user_generation: str) -> bool:
     with closing(get_connection()) as connection:
         row = connection.execute(

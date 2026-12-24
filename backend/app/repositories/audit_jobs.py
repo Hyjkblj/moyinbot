@@ -76,7 +76,7 @@ def create_audit_job(
             job_id, submission_id, node_instance_id, flow_id, node_key, script_id,
             script_generation, script_content_hash, policy_generation, policy_hash,
             canonical_json(script_params), canonical_json(script_settings), step_index, canonical_json(snapshot or {}),
-            3 if step_index is None or script_id == CONSISTENCY_SCRIPT_ID else 0, now, now, now,
+            3, now, now, now,
         ),
     )
     return job_id
@@ -172,13 +172,11 @@ def claim_next_audit_job() -> ClaimedAuditJob | None:
                    'snapshot_json': canonical_json(binding.get('snapshot', {}))}
             _record_execution(connection, 'audit_job', job_id,
                               {**dict(job), 'modelCardId': model_id}, now)
-        file_rows = connection.execute(
-            """
-            SELECT id, original_name, storage_key, content_type, size_bytes, sha256, page_count
-            FROM student_uploaded_files WHERE submission_id = ? ORDER BY display_order, created_at, id
-            """,
-            (job["submission_id"],),
-        ).fetchall()
+        from app.repositories.submission_files import rows as submission_file_rows
+
+        file_rows = submission_file_rows(
+            connection, str(job["submission_id"]), order="display_order, created_at, id",
+        )
         materials = [
             AuditMaterial(
                 id=file["id"], name=file["original_name"], storage_key=file["storage_key"],
@@ -248,7 +246,7 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
             state = connection.execute(
                 "SELECT status FROM node_submissions WHERE id = ?", (job["submission_id"],)
             ).fetchone()
-            if state is not None and state["status"] in {"approved", "rejected"}:
+            if state is not None and state["status"] in {"approved", "rejected"} and job["student_account_id"] is not None:
                 review_capture = (
                     int(job["student_account_id"]), str(job["node_instance_id"]),
                     str(job["submission_id"]), str(job_id), "system", str(state["status"]), now,
@@ -273,7 +271,7 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
                 complete_flow_if_ready(connection, job["flow_instance_id"], now)
                 from app.repositories.unified_task_completion import record_task_completed
                 record_task_completed(connection, job["flow_instance_id"], now)
-            if updated == 1:
+            if updated == 1 and job["student_account_id"] is not None:
                 review_capture = (
                     int(job["student_account_id"]), str(job["node_instance_id"]),
                     str(job["submission_id"]), str(job_id), "system", next_status, now,
@@ -336,10 +334,9 @@ def manual_approve_audit_job(
             raise AuditJobConflictError("当前提交状态不可人工通过")
         if int(row["submission_attempt"]) != int(row["node_attempt"]):
             raise AuditJobConflictError("学生提交已变化，请刷新后重新审核")
-        file_count = connection.execute(
-            "SELECT COUNT(*) AS count FROM student_uploaded_files WHERE submission_id = ?",
-            (submission_id,),
-        ).fetchone()["count"]
+        from app.repositories.submission_files import rows as submission_file_rows
+
+        file_count = len(submission_file_rows(connection, submission_id))
         if int(file_count) == 0:
             raise AuditJobConflictError("当前提交没有可审核材料")
 
@@ -404,10 +401,12 @@ def manual_approve_audit_job(
                 now,
             ),
         )
-        review_capture = (
-            int(row["student_account_id"]), str(node_instance_id), str(submission_id),
-            "manual-audit-approval:" + str(submission_id) + ":" + now, "teacher", "approved", now,
-        )
+        review_capture = None
+        if row["student_account_id"] is not None:
+            review_capture = (
+                int(row["student_account_id"]), str(node_instance_id), str(submission_id),
+                "manual-audit-approval:" + str(submission_id) + ":" + now, "teacher", "approved", now,
+            )
         result = running_job_ids
     try:
         from app.repositories.memory_flow_sessions import capture_review_transition

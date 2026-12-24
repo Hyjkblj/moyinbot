@@ -406,15 +406,6 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
                     (json.dumps(context, ensure_ascii=False, sort_keys=True), submission_id),
                 )
-            if review_steps and row["student_account_id"] is None:
-                raise TaskError(
-                    422, "UNSUPPORTED_CAPABILITY", "统一教师接收者的审核步骤尚未接入",
-                    diagnostics=[{
-                        "nodeId": str(node["id"]), "nodeType": str(node["kind"]),
-                        "feature": "receiver_review", "processor": "receiver_review",
-                        "reason": "missing_processor",
-                    }],
-                )
             if review_steps:
                 db.execute(
                     "INSERT INTO audit_runs (submission_id, steps_json, status) VALUES (?, ?, 'active')",

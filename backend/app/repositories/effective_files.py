@@ -7,14 +7,16 @@ def effective_files(connection, rows, *, id_key='id'):
     """Keep original IDs as authorized resource handles; replace only file metadata."""
     result = []
     revisions = {}
+    from app.repositories.submission_files import by_id as submission_file
+
     for original in rows:
         item = dict(original)
         source_id = item[id_key]
-        context = connection.execute('''SELECT n.id FROM student_uploaded_files u
-            JOIN node_submissions s ON s.id = u.submission_id
+        source = submission_file(connection, str(source_id))
+        context = connection.execute('''SELECT n.id FROM node_submissions s
             JOIN node_instances n ON n.id = s.node_instance_id
-            WHERE u.id = ? AND s.attempt_no = n.attempt_no
-              AND s.status = 'approved' AND n.status = 'approved' ''', (source_id,)).fetchone()
+            WHERE s.id = ? AND s.attempt_no = n.attempt_no
+              AND s.status = 'approved' AND n.status = 'approved' ''', (source['submission_id'],)).fetchone() if source and source['submission_id'] else None
         if context:
             node_id = context['id']
             if node_id not in revisions:
@@ -47,7 +49,9 @@ def effective_submission(connection, payload, submission_id):
     payload = dict(payload)
     if not submission_id:
         return payload
-    rows = connection.execute('SELECT * FROM student_uploaded_files WHERE submission_id = ?', (submission_id,)).fetchall()
+    from app.repositories.submission_files import rows as submission_file_rows
+
+    rows = submission_file_rows(connection, submission_id)
     resolved = {row['id']: row for row in effective_files(connection, rows)}
 
     def project(file):

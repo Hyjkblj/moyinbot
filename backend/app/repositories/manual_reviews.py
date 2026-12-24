@@ -80,11 +80,19 @@ def list_manual_reviews(version_id, node_key, teacher_id, reviewer=None):
             ).fetchall()
         else:
             students = connection.execute(
-                f"""SELECT r.id AS roster_id, r.name, COALESCE(r.student_no, a.student_no, '') AS student_no,
+                f"""SELECT r.id AS roster_id, COALESCE(a.name, t.name, r.name) AS name,
+                          COALESCE(r.student_no, a.student_no, t.employee_no, '') AS student_no,
                           i.id AS instance_id
                    FROM flow_roster_entries r
                    LEFT JOIN student_accounts a ON {student_roster_match_sql()} AND a.account_kind = 'normal'
-                   LEFT JOIN flow_instances i ON i.student_account_id = a.id AND i.flow_version_id = ?
+                   LEFT JOIN teacher_accounts t ON t.user_id = r.receiver_user_id
+                        AND t.user_generation = r.receiver_user_generation AND t.status = 'active'
+                   LEFT JOIN flow_instances i ON i.flow_version_id = ? AND (
+                       i.student_account_id = a.id
+                       OR (r.binding_state = 'bound' AND i.assignment_id = r.id
+                           AND i.receiver_user_id = r.receiver_user_id
+                           AND i.receiver_user_generation = r.receiver_user_generation)
+                   )
                    WHERE r.flow_id = ? AND r.status = 'active' ORDER BY student_no""",
                 (version_id, version['flow_id']),
             ).fetchall()
@@ -107,22 +115,38 @@ def list_manual_reviews(version_id, node_key, teacher_id, reviewer=None):
 
 def _context(connection, node_instance_id, teacher_id, reviewer=None):
     row = connection.execute(
-        """SELECT n.*, i.flow_version_id, i.student_account_id, a.name, a.student_no
+        """SELECT n.*, i.flow_version_id, i.student_account_id,
+                  i.receiver_user_id, i.receiver_user_generation,
+                  COALESCE(a.name, t.name, r.name) AS name,
+                  COALESCE(a.student_no, t.employee_no, r.student_no, '') AS student_no
            FROM node_instances n JOIN flow_instances i ON i.id = n.flow_instance_id
-           JOIN student_accounts a ON a.id = i.student_account_id WHERE n.id = ?""",
+           LEFT JOIN student_accounts a ON a.id = i.student_account_id
+           LEFT JOIN teacher_accounts t ON t.user_id = i.receiver_user_id
+                AND t.user_generation = i.receiver_user_generation AND t.status = 'active'
+           LEFT JOIN flow_roster_entries r ON r.id = i.assignment_id
+                AND r.flow_id = (SELECT flow_id FROM flow_versions WHERE id = i.flow_version_id)
+           WHERE n.id = ?""",
         (node_instance_id,),
     ).fetchone()
     if row is None:
         raise KeyError(node_instance_id)
     version, config, node = _version(connection, row['flow_version_id'], row['node_key'], teacher_id, reviewer)
-    assert_student_roster_access(connection, version['flow_id'], row['student_account_id'])
+    if row['student_account_id'] is not None:
+        assert_student_roster_access(connection, version['flow_id'], row['student_account_id'])
+    else:
+        from app.repositories.receiver_files import assert_receiver_assignment
+
+        assert_receiver_assignment(
+            connection, node_instance_id,
+            str(row['receiver_user_id']), str(row['receiver_user_generation']),
+        )
     sync_branch_states(connection, row['flow_instance_id'], config)
     status = connection.execute('SELECT status FROM node_instances WHERE id = ?', (node_instance_id,)).fetchone()['status']
     return row, config, node, status
 
 
 def _capture_review_after_commit(row, status, submission_id, review_id, reviewed_at):
-    if status not in {"approved", "rejected"}:
+    if status not in {"approved", "rejected"} or row["student_account_id"] is None:
         return
     try:
         from app.repositories.memory_flow_sessions import capture_review_transition

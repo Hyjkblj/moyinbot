@@ -23,11 +23,15 @@ def draft_feedback(connection, node_instance_id, evidence_hash):
 
 
 def file_items(connection, ids):
+    from app.repositories.submission_files import by_id as submission_file
+
     result = []
     for file_id in ids:
-        row = connection.execute('SELECT f.id, f.source_file_id, f.source_name, f.original_name, f.size_bytes, n.node_key AS source_node_key FROM audit_manual_feedback_files f LEFT JOIN student_uploaded_files u ON u.id = f.source_file_id LEFT JOIN node_instances n ON n.id = u.node_instance_id WHERE f.id = ?', (file_id,)).fetchone()
+        row = connection.execute('SELECT f.id, f.source_file_id, f.source_name, f.original_name, f.size_bytes FROM audit_manual_feedback_files f WHERE f.id = ?', (file_id,)).fetchone()
         if row:
-            result.append({'id': row['id'], 'sourceFileId': row['source_file_id'], 'sourceNodeKey': row['source_node_key'], 'sourceName': row['source_name'], 'name': row['original_name'], 'sizeBytes': row['size_bytes']})
+            source = submission_file(connection, row['source_file_id'])
+            node = connection.execute('SELECT node_key FROM node_instances WHERE id = ?', (source['node_instance_id'],)).fetchone() if source else None
+            result.append({'id': row['id'], 'sourceFileId': row['source_file_id'], 'sourceNodeKey': node['node_key'] if node else None, 'sourceName': row['source_name'], 'name': row['original_name'], 'sizeBytes': row['size_bytes']})
     return result
 
 
