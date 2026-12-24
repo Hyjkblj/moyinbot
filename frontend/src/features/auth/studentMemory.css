@@ -88,7 +88,7 @@
 /* Shared sphere canvas with a neutral surface for personal memory data. */
 .student-memory-stage {
   position: relative;
-  height: 460px;
+  height: clamp(520px, 62vh, 680px);
   isolation: isolate;
   overflow: hidden;
 }
@@ -323,6 +323,6 @@
   .student-memory-stat { border-top: 1px solid var(--ui-divider); }
   .student-memory-deck { grid-template-columns: minmax(0, 1fr); }
   .student-memory-pane + .student-memory-pane { border-left: 0; border-top: 1px solid var(--ui-divider); }
-  .student-memory-stage { height: 340px; }
+  .student-memory-stage { height: 400px; }
 }
 
