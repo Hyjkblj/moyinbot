@@ -3,6 +3,7 @@ import json
 from uuid import uuid4
 
 from app.domain.content_templates import enabled
+from app.domain.excel_memory import automatic_excel
 from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
 from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_submission
 from app.domain.answer_sheet_context import capture_context
@@ -139,7 +140,7 @@ def enter(user, flow_id):
 def write_node(user, node_id, payload, expected_revision, *, operation=None):
     with task_transaction(user, write=True) as db:
         row = db.execute(
-            "SELECT i.id AS instance_id, v.id AS version_id" + ASSIGNMENTS
+            "SELECT i.id AS instance_id, i.student_account_id, v.id AS version_id" + ASSIGNMENTS
             + " AND EXISTS(SELECT 1 FROM node_instances WHERE id=? AND flow_instance_id=i.id)",
             (*pair(user), node_id),
         ).fetchone()
@@ -215,6 +216,21 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     if isinstance(previous_file, dict) and previous_file.get("fileId") == str(file_id):
                         return instance_id
                     raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
+                if automatic_excel(config, node):
+                    from app.repositories.excel_memory_jobs import submit_gate
+
+                    account_id = row["student_account_id"]
+                    if account_id is None:
+                        raise TaskError(
+                            422,
+                            "UNSUPPORTED_CAPABILITY",
+                            "当前 Excel 节点缺少历史接收主体映射",
+                        )
+                    gate = submit_gate(
+                        db, node_id, int(account_id), row["version_id"], node
+                    )
+                    if gate:
+                        raise TaskError(409, "EXCEL_SUBMISSION_GATE", gate)
                 owned_file = db.execute(
                     """SELECT id, original_name, content_type, size_bytes, sha256, etag
                        FROM student_uploaded_files

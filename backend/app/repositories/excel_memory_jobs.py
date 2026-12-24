@@ -41,7 +41,7 @@ def _target(connection, account_id, version_id, node, version=None):
            FROM node_instances n
            JOIN flow_instances i ON i.id=n.flow_instance_id
            JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=?
-             AND r.status='active' AND r.binding_state='bound'
+             AND r.status='active'
            WHERE i.flow_version_id=? AND i.student_account_id=? AND n.node_key=?""",
         (version["flow_id"], version_id, account_id, node["id"]),
     ).fetchone()

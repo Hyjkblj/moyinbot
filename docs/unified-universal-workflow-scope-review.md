@@ -313,7 +313,7 @@
 
 ### 继续完善记录（U3 Excel 版本与组织授权）
 
-- Excel 记忆任务快照新增 assignmentRevision，并在队列复用、worker 完成回写和下载前重新核对。分配撤销、重新绑定或修订变化会使旧任务和旧产物重新排队，不能继续作为当前接收者的填写副本。
+- Excel 记忆任务快照新增 assignmentRevision，并在队列复用、worker 完成回写和下载前重新核对。分配撤销、重新绑定或修订变化会使旧任务和旧产物重新排队，不能继续作为当前接收者的填写副本。统一执行器提交 automatic Excel 节点时复用模板下载、记忆副本生成和复制确认闸门，不能绕过旧学生入口的提交前置条件。
 - 答题卡成绩导出不再只接受流程 owner。发布者仍可直接读取，组织可见流程的组织成员按统一用户组织 ACL 读取；私有流程和非成员继续返回资源不存在。
 - 定向验证：test_excel_memory_jobs.py、test_answer_sheet_authoring_integration.py、test_unified_management_adapters.py、test_workflow_capabilities.py 共 31 passed、1 warning。
 - U3 尚未关闭：Excel真实导入/填写处理器和发布者/组织成员双账号端到端日志仍待完成。
