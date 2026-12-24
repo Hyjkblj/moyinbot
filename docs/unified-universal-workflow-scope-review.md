@@ -379,7 +379,7 @@
 - 新增多节点验收：表单提交后文件节点解锁，文件人工审核通过后流程完成；只有最终完成时写入一条 `task.completed`。
 - 定向回归：`test_unified_review_steps.py` 7 项、`test_workflow_capabilities.py` 14 项、`test_flow_files_api.py` 5 项、`test_unified_management_adapters.py` 5 项，合计 31 项通过，1 个既有 Starlette/httpx 弃用警告。
 - 修复已有本地数据库启动失败：`audit_manual_reviews.operation_id` 唯一索引原先由基础 SCHEMA 在迁移加列之前创建。移除基础 SCHEMA 中的索引，统一由迁移步骤在加列后创建；旧库和全新测试库均可初始化。
-- 本地 `bash deploy/run_dev.sh` 启动验证通过：`GET /api/health` 返回 200 与 `{"status":"ok"}`，`/student` 和 `/login` 均返回 200；验证后已停止本次启动的进程。
+- 本地 `bash deploy/run_dev.sh` 启动验证通过：`GET /api/health` 返回 200 与 `{"status":"ok"}`，`/student` 和 `/login` 均返回 200；当前开发服务保持运行（后端 127.0.0.1:9000，前端 127.0.0.1:6173）。
 
 仍未关闭：真实视觉审核模型调用和 worker 重试链、统一教师作为文件/扫描接收者、Excel 真实导入填写与组织成员双账号组合、U5 六步验收日志和服务器安装。
 
