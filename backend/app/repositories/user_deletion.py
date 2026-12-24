@@ -11,7 +11,8 @@ from app.services.security import utc_now_iso
 # Order is child-first, including the RESTRICT references between assets/versions.
 ORDER = ['audit_manual_feedback_context', 'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
-         'task_file_snapshots', 'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
+         'task_file_snapshots', 'receiver_uploaded_files', 'receiver_template_download_events',
+         'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
          'flow_versions',
          'flow_assets', 'flow_roster_entries', 'flows',
@@ -64,6 +65,10 @@ def scope(db, kind, account_id):
             select('teacher_drive_files', 'owner_user_id=? AND owner_user_generation=?',
                    (unified_user, unified_generation))
             select('user_file_operations', 'actor_id=? AND actor_generation=?', (unified_user, unified_generation))
+            select('receiver_uploaded_files', 'receiver_user_id=? AND receiver_user_generation=?',
+                   (unified_user, unified_generation))
+            select('receiver_template_download_events', 'receiver_user_id=? AND receiver_user_generation=?',
+                   (unified_user, unified_generation))
     if unified_schema:
         select('flows', "authoring_mode='simple' AND publisher_user_id=? AND publisher_user_generation=?",
                (unified_user, unified_generation))
@@ -86,7 +91,9 @@ def scope(db, kind, account_id):
             children(table, 'node_instance_id', 'node_instances')
     for table in ['audit_manual_reviews', 'audit_manual_feedback_files', 'audit_manual_feedback', 'node_deadline_overrides']:
         children(table, 'flow_instance_id', 'flow_instances')
-    for table in ['audit_manual_feedback_drafts', 'node_drafts', 'student_uploaded_files', 'node_template_download_events', 'audit_jobs']:
+    for table in ['audit_manual_feedback_drafts', 'node_drafts', 'student_uploaded_files',
+                  'receiver_uploaded_files', 'node_template_download_events',
+                  'receiver_template_download_events', 'audit_jobs']:
         children(table, 'node_instance_id', 'node_instances')
     for table in ['audit_runs', 'audit_manual_feedback_context']:
         children(table, 'submission_id', 'node_submissions')
