@@ -534,3 +534,18 @@
 - 新增统一学生真实动态正文、教师接收者 fallback、撤权后 404 测试；`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **44 passed**；前端 TypeScript/Vite 生产构建通过。
 - 当前统一执行器主要配置门禁已清空；form 节点的旧式人工审核仍按 `flow_import` 的无效配置处理。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### U5 本地验收记录（2026-12-24，隔离合成数据）
+
+- 新增 `backend/tests/test_unified_u5_acceptance.py`，在临时 SQLite、合成教师/学生/流程上执行，不读写真实业务数据。
+- 覆盖：
+  - 统一学生与统一教师接收者分别办理同一流程：表单 → 条件分支 → 文件人工审核 → 确认完成；
+  - 审核退回、重新提交、批准、撤回已批准提交、再次提交与完成；
+  - 撤权后实例、文件、人工审核和旧兼容入口均拒绝读取，并写入 `task.access_revoked`；
+  - 旧 `oa_session` 学生入口读取同一实例与统一入口状态一致；
+  - 截止时间为过去的节点提交被拒绝；
+  - 配置模型连通性探测。
+- 结果：`test_unified_u5_acceptance.py` 在 `MOYIN_ACCEPTANCE_REAL_MODEL=1` 下 **3 passed**；与 `test_unified_review_steps.py`、`test_workflow_capabilities.py`、`test_unified_migration_reconciliation.py` 组合 **51 passed**（1 个既有 Starlette/httpx 弃用警告）。`py_compile` 通过；本地 `9000/api/health` 为 ok，`6173/student` 与 `/login` 均 200。
+- 真实模型：本机 `.env` 存在 `ASSISTANT_CHAT_*` 的 Key 和模型，`assistant_chat_enabled=false`；验收测试仅在进程内临时开启并调用固定合成 JSON 提示，确认连通性，未改 `.env`、未发送真实学生数据，也未验证审核模型卡的业务语义。
+- 未覆盖：真实浏览器视觉、企微/QQ 实收、真实记忆语义映射、真实视觉审核 worker、主流程内 Excel 节点（由既有 Excel 定向测试覆盖）、服务器迁移与线上数据。
+- 结论：本地 API/数据库级 U5 主链通过；不能据此宣称线上验收或真实客户端验收完成。
