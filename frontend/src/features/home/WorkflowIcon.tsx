@@ -12,6 +12,7 @@ const paths = {
   flow: "M8 3h8v5H8V3Zm0 13h8v5H8v-5Zm4-8v8M3 12h18",
   eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
   eyeOff: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM3 3l18 18",
+  check: "m5 12 4 4L19 6",
 };
 
 export function WorkflowIcon({ name }: { name: keyof typeof paths | "grip" }) {

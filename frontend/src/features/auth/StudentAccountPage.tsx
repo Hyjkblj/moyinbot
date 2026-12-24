@@ -119,10 +119,10 @@ function StudentAccountContent({ identity, section: activeSection, onOpenFlow }:
               <span>状态</span>
               <div className={`workflow-menu${openListMenu === "status" ? " is-open" : ""}`}>
                 <button aria-expanded={openListMenu === "status"} aria-haspopup="listbox" className="workflow-menu-trigger" type="button" onClick={() => setOpenListMenu(current => current === "status" ? null : "status")}>
-                  {STATUS_OPTIONS.find(option => option.value === flowFilter)?.label}<span aria-hidden="true">⌄</span>
+                  {STATUS_OPTIONS.find(option => option.value === flowFilter)?.label}<WorkflowIcon name="chevron" />
                 </button>
                 {openListMenu === "status" ? <div className="workflow-menu-popover" role="listbox" aria-label="状态">
-                  {STATUS_OPTIONS.map(option => <button className={option.value === flowFilter ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === flowFilter} type="button" onClick={() => { setFlowFilter(option.value); setOpenListMenu(null); }}>{option.label}<span aria-hidden="true">{option.value === flowFilter ? "✓" : ""}</span></button>)}
+                  {STATUS_OPTIONS.map(option => <button className={option.value === flowFilter ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === flowFilter} type="button" onClick={() => { setFlowFilter(option.value); setOpenListMenu(null); }}>{option.label}{option.value === flowFilter ? <WorkflowIcon name="check" /> : null}</button>)}
                 </div> : null}
               </div>
             </div>
@@ -130,10 +130,10 @@ function StudentAccountContent({ identity, section: activeSection, onOpenFlow }:
               <span>排序</span>
               <div className={`workflow-menu${openListMenu === "sort" ? " is-open" : ""}`}>
                 <button aria-expanded={openListMenu === "sort"} aria-haspopup="listbox" className="workflow-menu-trigger" type="button" onClick={() => setOpenListMenu(current => current === "sort" ? null : "sort")}>
-                  {SORT_OPTIONS.find(option => option.value === flowSort)?.label}<span aria-hidden="true">⌄</span>
+                  {SORT_OPTIONS.find(option => option.value === flowSort)?.label}<WorkflowIcon name="chevron" />
                 </button>
                 {openListMenu === "sort" ? <div className="workflow-menu-popover" role="listbox" aria-label="排序">
-                  {SORT_OPTIONS.map(option => <button className={option.value === flowSort ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === flowSort} type="button" onClick={() => { setFlowSort(option.value); setOpenListMenu(null); }}>{option.label}<span aria-hidden="true">{option.value === flowSort ? "✓" : ""}</span></button>)}
+                  {SORT_OPTIONS.map(option => <button className={option.value === flowSort ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === flowSort} type="button" onClick={() => { setFlowSort(option.value); setOpenListMenu(null); }}>{option.label}{option.value === flowSort ? <WorkflowIcon name="check" /> : null}</button>)}
                 </div> : null}
               </div>
             </div>

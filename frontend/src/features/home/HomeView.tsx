@@ -485,9 +485,9 @@ export function AcademicFlowView({
               {listMenuOptions.map(({ key, label, value, options }) => <div className="workflow-control-field" key={key}>
                 <span>{label}</span>
                 <div className={`workflow-menu${openListMenu === key ? " is-open" : ""}`}>
-                  <button aria-expanded={openListMenu === key} aria-haspopup="listbox" className="workflow-menu-trigger" type="button" onClick={() => setOpenListMenu((current) => current === key ? null : key)}>{options.find((option) => option.value === value)?.label}<span aria-hidden="true">⌄</span></button>
+                  <button aria-expanded={openListMenu === key} aria-haspopup="listbox" className="workflow-menu-trigger" type="button" onClick={() => setOpenListMenu((current) => current === key ? null : key)}>{options.find((option) => option.value === value)?.label}<WorkflowIcon name="chevron" /></button>
                   {openListMenu === key ? <div className="workflow-menu-popover" role="listbox" aria-label={label}>
-                    {options.map((option) => <button className={option.value === value ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === value} type="button" onClick={() => { if (key === "status") setStatusFilter(option.value as typeof statusFilter); else setSortMode(option.value as typeof sortMode); setOpenListMenu(null); }}>{option.label}<span aria-hidden="true">{option.value === value ? "✓" : ""}</span></button>)}
+                    {options.map((option) => <button className={option.value === value ? "is-selected" : ""} key={option.value} role="option" aria-selected={option.value === value} type="button" onClick={() => { if (key === "status") setStatusFilter(option.value as typeof statusFilter); else setSortMode(option.value as typeof sortMode); setOpenListMenu(null); }}>{option.label}{option.value === value ? <WorkflowIcon name="check" /> : null}</button>)}
                   </div> : null}
                 </div>
               </div>)}
