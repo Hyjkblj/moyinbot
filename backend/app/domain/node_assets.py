@@ -71,6 +71,14 @@ def referenced_announcement_file_ids(node: dict[str, Any]) -> set[str]:
     return references
 
 
+def reference_asset_ids(node: dict) -> set[str]:
+    return {
+        str(asset["assetId"])
+        for asset in reference_assets(node)
+        if isinstance(asset, dict) and asset.get("assetId")
+    }
+
+
 def node_asset_references(node: dict) -> set[tuple[str, str]]:
     references = {('template', asset['assetId']) for _, asset in asset_entries(node)}
     references.update(('content', asset_id) for asset_id in referenced_content_asset_ids(node))

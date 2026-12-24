@@ -136,7 +136,14 @@ def seed_model_card() -> None:
         )
 
 
-def publish_flow(teacher: TestClient, config: dict, *, name: str, template: tuple[str, str] | None = None) -> dict:
+def publish_flow(
+    teacher: TestClient,
+    config: dict,
+    *,
+    name: str,
+    template: tuple[str, str] | None = None,
+    reference: tuple[str, str] | None = None,
+) -> dict:
     flow = teacher.post("/api/workflows", json={"name": name}).json()
     draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
     assert draft.status_code == 200, draft.text
@@ -146,6 +153,13 @@ def publish_flow(teacher: TestClient, config: dict, *, name: str, template: tupl
             f"/api/workflows/{flow['id']}/nodes/{node_id}/template",
             files={"file": (original_name, b"template-content",
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+    if reference is not None:
+        node_id, original_name = reference
+        uploaded = teacher.post(
+            f"/api/workflows/{flow['id']}/nodes/{node_id}/reference",
+            files={"file": (original_name, b"%PDF-1.4\nreference-content", "application/pdf")},
         )
         assert uploaded.status_code == 200, uploaded.text
     roster = teacher.post(
@@ -600,6 +614,36 @@ def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -
         )
         assert progress.status_code == 200, progress.text
         assert any(item["name"] == "接收教师" for item in progress.json()["students"])
+    finally:
+        receiver.close()
+
+
+def test_unified_receiver_can_download_reference_asset(env) -> None:
+    teacher, student, _ = env
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "参考材料",
+            "requirement": "查看参考后上传", "infoFields": [], "fileExtensions": "pdf",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="教师参考文件流程", reference=("file-node", "填写参考.pdf"),
+    )
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        _, receiver_node = enter(receiver, published["flowId"])
+        downloaded = receiver.get(f"/api/student/node-instances/{receiver_node}/reference/download")
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.json()["originalName"] == "填写参考.pdf"
+        browser = receiver.get(f"/api/student/downloads/reference/{receiver_node}")
+        assert browser.status_code == 200, browser.text
+        assert browser.content == b"%PDF-1.4\nreference-content"
+
+        _, student_node = enter(student, published["flowId"])
+        student_download = student.get(f"/api/student/node-instances/{student_node}/reference/download")
+        assert student_download.status_code == 200, student_download.text
+        assert student_download.json()["originalName"] == "填写参考.pdf"
     finally:
         receiver.close()
 

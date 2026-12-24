@@ -144,12 +144,11 @@ def test_unified_runtime_keeps_scan_audit_without_steps_blocked() -> None:
     assert diagnostics[0]["feature"] == "scan_audit"
 
 
-def test_unified_runtime_keeps_reference_assets_blocked() -> None:
-    diagnostics = unsupported_capability_diagnostics({
+def test_unified_runtime_accepts_reference_assets() -> None:
+    require_unified_runtime_support({
         "nodes": [{"id": "upload", "kind": "file", "templateAsset": {"assetId": "template-1"},
                    "referenceAsset": {"assetId": "reference-1"}}],
     })
-    assert diagnostics[0]["feature"] == "assets"
 
 
 @pytest.mark.parametrize(("node", "feature", "processor"), [
