@@ -1,12 +1,12 @@
 .workspace-sidebar-layout {
   display: grid;
-  grid-template-columns: var(--workspace-sidebar-width, 292px) minmax(0, 1fr);
+  grid-template-columns: var(--workspace-sidebar-width, 280px) minmax(0, 1fr);
   min-height: 100vh;
   transition: grid-template-columns 220ms cubic-bezier(.2,.8,.2,1);
 }
 
 .workspace-sidebar-layout[data-sidebar-collapsed="true"] { grid-template-columns: 84px minmax(0, 1fr); }
-.workspace-sidebar-layout.student-account-page.student-workspace { grid-template-columns: var(--workspace-sidebar-width, 292px) minmax(0, 1fr); }
+.workspace-sidebar-layout.student-account-page.student-workspace { grid-template-columns: var(--workspace-sidebar-width, 280px) minmax(0, 1fr); }
 .workspace-sidebar-layout.student-account-page.student-workspace[data-sidebar-collapsed="true"] { grid-template-columns: 84px minmax(0, 1fr); }
 
 .workspace-sidebar-layout > .workspace-sidebar {
@@ -14,12 +14,12 @@
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   box-sizing: border-box;
   width: 100%;
   height: 100vh;
   min-height: 100vh;
-  padding: 18px 16px;
+  padding: 20px 18px;
   overflow-x: hidden;
   overflow-y: auto;
   z-index: 2;
@@ -46,30 +46,30 @@
 .workspace-sidebar .logo-mark { flex-shrink: 0; }
 .workspace-sidebar-brand .logo-mark {
   display: block;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: 0;
   background: transparent;
   object-fit: contain;
 }
 .workspace-sidebar-content { min-width: 0; }
 .workspace-sidebar-layout[data-sidebar-role="teacher"] > .workspace-sidebar { gap: 6px; }
-.workspace-sidebar-actions { display: grid; gap: 6px; width: 100%; margin-top: 8px; }
+.workspace-sidebar-actions { display: grid; gap: 8px; width: 100%; margin-top: 10px; }
 .workspace-sidebar .drive-primary,
 .workspace-sidebar .drive-secondary {
-  display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box;
-  width: 100%; min-width: 0; height: 46px; min-height: 46px; padding: 0 10px; margin-bottom: 0;
+  display: flex; align-items: center; justify-content: flex-start; gap: 11px; box-sizing: border-box;
+  width: 100%; min-width: 0; height: 50px; min-height: 50px; padding: 0 12px; margin-bottom: 0;
   border: 0; border-radius: 999px; background: transparent; color: var(--ui-text);
-  font-size: 15px; font-weight: 560; text-align: left; cursor: pointer;
+  font-size: 16px; font-weight: 560; text-align: left; cursor: pointer;
 }
-.workspace-sidebar .drive-primary svg,.workspace-sidebar .drive-secondary svg { width: 16px; height: 16px; flex: 0 0 16px; }
+.workspace-sidebar .drive-primary svg,.workspace-sidebar .drive-secondary svg { width: 18px; height: 18px; flex: 0 0 18px; }
 .workspace-sidebar :is(.drive-primary,.drive-secondary,.drive-nav button):hover:not(:disabled):not([aria-current="page"]):not([aria-selected="true"]) { background: var(--ui-fill); }
 .workspace-sidebar :is(.drive-primary,.drive-secondary):focus-visible { outline: 3px solid #3973c9; outline-offset: 2px; }
 .workspace-sidebar .workspace-sidebar-actions + .drive-nav { margin-top: 0; }
-.workspace-sidebar .drive-nav { margin-top: 10px; }
-.workspace-sidebar .drive-nav button { min-width: 0; min-height: 46px; overflow: hidden; border-radius: 999px; font-size: 15px; font-weight: 560; }
+.workspace-sidebar .drive-nav { margin-top: 12px; gap: 8px; }
+.workspace-sidebar .drive-nav button { min-width: 0; min-height: 50px; overflow: hidden; border-radius: 999px; font-size: 16px; font-weight: 560; }
 .workspace-sidebar .drive-nav button:is([aria-current="page"], [aria-selected="true"]) { background: var(--ui-accent-fill); color: var(--ui-accent); font-weight: 650; }
-.workspace-sidebar .drive-nav button > svg { flex: 0 0 16px; }
+.workspace-sidebar .drive-nav button > svg { flex: 0 0 18px; width: 18px; height: 18px; }
 .workspace-sidebar-backdrop { display: none; }
 .workspace-sidebar-resize { position: absolute; inset: 0 0 0 auto; width: 8px; cursor: col-resize; touch-action: none; z-index: 3; }
 .workspace-sidebar-resize::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 2px; background: transparent; transition: background 120ms; }
@@ -121,7 +121,7 @@
     display: block; min-height: 100vh;
   }
   .workspace-sidebar-layout > .workspace-sidebar {
-    position: fixed; inset: 0 auto 0 0; width: min(292px, calc(100vw - 48px)); height: 100dvh; min-height: 0;
+    position: fixed; inset: 0 auto 0 0; width: min(280px, calc(100vw - 48px)); height: 100dvh; min-height: 0;
     padding: 16px; background: var(--ui-sidebar); box-shadow: 12px 0 36px #10244426;
     transform: translateX(-105%); visibility: hidden; z-index: 1201;
   }
@@ -212,7 +212,7 @@
   font-family:
     system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     "Noto Sans SC", sans-serif;
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 700;
   letter-spacing: .01em;
   line-height: 1.1;
@@ -277,24 +277,24 @@
 /* Nested flow-task views in the workspace rail. */
 .workspace-sidebar .workspace-flow-group { display: grid; gap: 2px; }
 .workspace-sidebar .workspace-flow-group.is-active > .workspace-flow-parent { color: var(--ui-accent); }
-.workspace-sidebar .workspace-flow-chevron { flex: 0 0 14px; width: 14px; height: 14px; color: var(--ui-secondary); }
+.workspace-sidebar .workspace-flow-chevron { flex: 0 0 15px; width: 15px; height: 15px; color: var(--ui-secondary); }
 .workspace-sidebar .drive-nav .workspace-flow-parent {
-  min-height: 42px;
-  padding: 0 10px;
-  gap: 8px;
+  min-height: 46px;
+  padding: 0 12px;
+  gap: 9px;
   border-radius: 8px;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
 }
-.workspace-sidebar .workspace-flow-subnav { display: grid; gap: 1px; padding: 1px 0 4px; }
+.workspace-sidebar .workspace-flow-subnav { display: grid; gap: 2px; padding: 2px 0 5px; }
 .workspace-sidebar .drive-nav .workspace-flow-subnav button {
-  min-height: 34px;
+  min-height: 38px;
   height: auto;
-  padding: 0 10px;
-  gap: 8px;
+  padding: 0 12px;
+  gap: 9px;
   border-radius: 8px;
   color: var(--ui-secondary);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
 }
 .workspace-sidebar .workspace-flow-subnav .workspace-flow-chevron { color: #98a2b3; }

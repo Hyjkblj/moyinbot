@@ -1,7 +1,7 @@
 .home-page {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 292px minmax(0, 1fr);
+  grid-template-columns: 280px minmax(0, 1fr);
   background: var(--ui-page);
 }
 

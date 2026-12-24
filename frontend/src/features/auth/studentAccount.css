@@ -1,6 +1,6 @@
 .student-account-page.student-workspace {
   display: grid;
-  grid-template-columns: 292px minmax(0, 1fr);
+  grid-template-columns: var(--workspace-sidebar-width, 280px) minmax(0, 1fr);
   background: var(--ui-page);
 }
 

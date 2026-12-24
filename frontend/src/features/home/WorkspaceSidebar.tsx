@@ -25,12 +25,12 @@ const SidebarContext = createContext<SidebarContextValue | null>(null);
 /**
  * Both rails open at this width, so teacher and student match by default.
  *
- * 220 is the clamp floor, not a value picked for looks: the student rail had
- * been dragged all the way left, and this pins that as the shared default.
+ * 280 is the shared default after the workspace rail was enlarged for the
+ * newer type scale; 260 remains the clamp floor.
  */
-const DEFAULT_SIDEBAR_WIDTH = 220;
+const DEFAULT_SIDEBAR_WIDTH = 280;
 
-const clampWidth = (width: number) => Math.max(220, Math.min(420, width));
+const clampWidth = (width: number) => Math.max(260, Math.min(440, width));
 
 function readWidth(scope: SidebarScope) {
   try {
@@ -218,7 +218,7 @@ function WorkspaceSidebarResizeHandle() {
   const { width, resizing, setWidth, setResizing } = useWorkspaceSidebar();
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   return <div className="workspace-sidebar-resize" role="separator" tabIndex={0}
-    aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={220} aria-valuemax={420} aria-valuenow={width}
+    aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={260} aria-valuemax={440} aria-valuenow={width}
     title="左右拖动调整宽度，双击恢复默认"
     onPointerDown={event => {
       if (event.button !== 0) return;
@@ -246,7 +246,7 @@ function WorkspaceSidebarResizeHandle() {
         setWidth(clampWidth(width + (event.key === "ArrowRight" ? 10 : -10)));
       } else if (event.key === "Home" || event.key === "End") {
         event.preventDefault();
-        setWidth(event.key === "Home" ? 220 : 420);
+        setWidth(event.key === "Home" ? 260 : 440);
       }
     }} />;
 }

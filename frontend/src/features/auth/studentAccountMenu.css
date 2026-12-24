@@ -1,15 +1,15 @@
 .student-sidebar-account { width: 100%; min-width: 0; margin-top: auto; padding-top: 14px; border-top: 1px solid #dfe6ee; }
 .student-sidebar-account .student-account-trigger {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 68px;
-  padding: 10px; border: 0; border-radius: 12px; background: transparent; color: #263449;
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px;
+  padding: 11px; border: 0; border-radius: 12px; background: transparent; color: #263449;
   text-align: left; font: inherit; cursor: pointer; transition: background 140ms ease;
 }
 .student-sidebar-account .student-account-trigger:hover,
 .student-sidebar-account .student-account-trigger[aria-expanded="true"] { background: #e2eaf5; }
-.student-account-avatar { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; background: #dceaff; color: #175cd3; font-size: 17px; font-weight: 650; }
+.student-account-avatar { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; background: #dceaff; color: #175cd3; font-size: 18px; font-weight: 650; }
 .student-account-summary { flex: 1; }
-.student-account-summary strong,.student-account-popover-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 1.6; }
-.student-account-summary small,.student-account-popover-identity small { display: block; color: #59697c; font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.student-account-summary strong,.student-account-popover-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; line-height: 1.6; }
+.student-account-summary small,.student-account-popover-identity small { display: block; color: #59697c; font-size: 14px; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .student-account-chevron { flex: 0 0 16px; width: 16px; color: #708097; }
 .student-account-popover {
   position: fixed; z-index: 1300; box-sizing: border-box; width: min(304px,calc(100vw - 24px)); max-height: calc(100dvh - 24px);
