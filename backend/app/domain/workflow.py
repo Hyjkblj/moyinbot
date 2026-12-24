@@ -23,6 +23,36 @@ def confirmation_requires_scans(node: dict[str, Any]) -> bool:
     )
 
 
+def validate_flow_draft(config: dict[str, Any]) -> None:
+    """Validate only the structure a draft editor must preserve.
+
+    Incomplete nodes, cycles and unbound audit parameters are allowed in a
+    draft; publication runs the full validator and rejects them.
+    """
+
+    nodes = config.get("nodes")
+    edges = config.get("edges")
+    if not isinstance(nodes, list) or not isinstance(edges, list):
+        raise FlowValidationError("流程配置必须包含节点和连线数组")
+    if not nodes:
+        raise FlowValidationError("流程至少需要一个节点")
+    node_ids = [node.get("id") for node in nodes if isinstance(node, dict)]
+    if len(node_ids) != len(nodes) or any(not node_id for node_id in node_ids):
+        raise FlowValidationError("每个节点必须具有稳定标识")
+    if len(set(node_ids)) != len(node_ids):
+        raise FlowValidationError("节点标识不能重复")
+    allowed_kinds = {"branch", "or_gate", "announcement", "answer_sheet", "confirmation", "file", "form"}
+    for node in nodes:
+        if node.get("kind") not in allowed_kinds:
+            raise FlowValidationError("不支持的节点类型，请使用文件上传节点配置人工审核")
+    for edge in edges:
+        if not isinstance(edge, dict):
+            raise FlowValidationError("连线配置格式错误")
+        source, target = edge.get("source"), edge.get("target")
+        if source not in node_ids or target not in node_ids or source == target:
+            raise FlowValidationError("连线必须连接两个不同的有效节点")
+
+
 def validate_flow_config(
     config: dict[str, Any], *, require_publishable: bool = False
 ) -> None:

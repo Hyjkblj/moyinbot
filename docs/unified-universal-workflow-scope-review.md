@@ -429,3 +429,12 @@
 - 更宽 legacy workflow 回归仍有既有失败（注册 allowlist 前置、旧断言与当前发布语义不一致），本轮未将其归因于统一角色适配，也未声称全系统回归绿灯。
 
 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（草稿保存语义与旧工作流回归）
+
+- 草稿保存改用 `validate_flow_draft`：允许未完成扫描审核、循环 DAG 和已发布节点之间的连线编辑；删除已发布节点仍在草稿保存时拒绝。发布、修订影响和发布校验继续执行完整 `validate_flow_config(require_publishable=True)`。
+- 发布流程先比较 `expectedDraftConfigHash`，再执行 DAG/审核脚本等完整校验；草稿哈希过期时优先返回 `409 草稿已变更，请重新确认修订影响`，不再先被循环 DAG 等 422 覆盖。
+- 旧工作流回归从 10 passed / 27 failed 改善到 13 passed / 25 failed；`test_incomplete_scan_audit_can_be_saved_as_draft_but_not_published` 和 `test_republish_checks_stale_hash_before_validating_changed_dag` 已通过。
+- 剩余旧工作流失败主要集中在注册 allowlist 前置（403）、旧断言对草稿/修订行为的预期以及测试环境；这些失败不是统一教师/学生入口的阻断。
+
+仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

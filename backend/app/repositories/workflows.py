@@ -19,7 +19,7 @@ from app.repositories.flow_runtime_state import (
     version_config,
     version_deadlines,
 )
-from app.domain.workflow import FlowValidationError, validate_flow_config
+from app.domain.workflow import FlowValidationError, validate_flow_config, validate_flow_draft
 from app.domain.workflow_revision import (
     PublishedNodeMutationError,
     analyze_revision,
@@ -943,8 +943,11 @@ def save_draft(
         if flow["status"] == "archived":
             raise ArchivedFlowError("已归档流程不可编辑")
         apply_node_parameters(connection, flow_id, config)
-        _bind_confirmation_visual_audits(config)
-        validate_flow_config(config)
+        validate_flow_draft(config)
+        try:
+            _bind_confirmation_visual_audits(config)
+        except FlowValidationError:
+            pass
         supplied_keys = (
             answer_sheet_keys
             if answer_sheet_keys is not None
@@ -959,7 +962,7 @@ def save_draft(
             retain_private_manuscripts(config, json.loads(flow["draft_config"]), supplied_keys)
         except ValueError as exc:
             raise FlowValidationError(str(exc)) from exc
-        _assert_valid_published_revision(connection, flow_id, config)
+        _assert_no_published_structure_deletions(connection, flow_id, config)
         try:
             assert_published_answer_keys_unchanged(connection, flow_id, config, supplied_keys)
             validate_content_assets(connection, flow_id, config)
@@ -968,8 +971,12 @@ def save_draft(
             raise PublishedNodeMutationError(str(exc)) from exc
         except (ContentAssetError, AnnouncementFileError) as exc:
             raise FlowValidationError(str(exc)) from exc
-        _refresh_file_audit_script_configs(config)
-        _validate_audit_script_nodes(config)
+        try:
+            _refresh_file_audit_script_configs(config)
+        except FlowValidationError:
+            pass
+        # Audit script parameters are validated at publication, not while a
+        # teacher is still filling in an incomplete draft.
         validate_flow_models(connection, flow_id, config)
         validate_version_templates(connection, flow_id, config)
         cursor = connection.execute(
@@ -1411,7 +1418,20 @@ def publish_flow(
         if flow["status"] == "archived":
             raise ArchivedFlowError("已归档流程不可发布")
         config = supplied_config if supplied_config is not None else json.loads(flow["draft_config"])
-        prepare_runtime_config(connection, flow_id, config)
+        early_keys = (
+            supplied_answer_sheet_keys
+            if supplied_answer_sheet_keys is not None
+            else get_draft_answer_keys(connection, flow_id)
+        )
+        early_hash = composite_draft_hash(config, early_keys)
+        try:
+            prepare_runtime_config(connection, flow_id, config)
+        except FlowValidationError:
+            # A stale confirmation must win over DAG/audit validation errors so
+            # the browser can show the required re-preview state.
+            if expected_draft_config_hash is not None and expected_draft_config_hash != early_hash:
+                raise DraftRevisionConflictError("草稿已变更，请重新确认修订影响")
+            raise
         current_keys = (
             supplied_answer_sheet_keys
             if supplied_answer_sheet_keys is not None
