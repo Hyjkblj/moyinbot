@@ -254,3 +254,73 @@ def read_content(instance_id, account_id, target, retry=False):
             current_state().put(job["key"], job)
         fallback = {"format": catalog["fallback"]["format"], "nodes": catalog["fallback"]["nodes"], "sources": []}
         return {"status": job["status"], "renderRevision": job["renderRevision"], "content": fallback}
+
+
+@command(read_only=True)
+def read_catalog(version_id, target):
+    return current_state().get(_catalog_key(version_id, target))
+
+
+def read_receiver_content(instance_id, user_id, user_generation, target, retry=False):
+    """Read unified content; teacher receivers get the template fallback only."""
+    with closing(get_connection()) as connection:
+        instance = connection.execute(
+            """SELECT i.flow_version_id, i.student_account_id, v.flow_id, f.description
+               FROM flow_instances i
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN flows f ON f.id=v.flow_id
+               JOIN flow_roster_entries r ON r.id=i.assignment_id
+               WHERE i.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                 AND r.status='active' AND r.binding_state='bound'
+                 AND r.receiver_user_id=? AND r.receiver_user_generation=?
+                 AND r.flow_id=v.flow_id
+                 AND v.status IN ('published','disabled')
+                 AND f.status='published' AND f.kind='normal'
+                 AND (
+                   EXISTS (SELECT 1 FROM teacher_accounts t
+                           WHERE t.user_id=i.receiver_user_id
+                             AND t.user_generation=i.receiver_user_generation AND t.status='active')
+                   OR EXISTS (SELECT 1 FROM student_accounts a
+                              WHERE a.id=i.student_account_id
+                                AND a.user_id=i.receiver_user_id
+                                AND a.user_generation=i.receiver_user_generation
+                                AND a.status='active' AND a.account_kind='normal')
+                 )""",
+            (instance_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if instance is None:
+            raise PermissionError("流程内容不存在或无权访问")
+        if instance["student_account_id"] is not None:
+            student = connection.execute(
+                "SELECT user_id,user_generation FROM student_accounts WHERE id=?",
+                (instance["student_account_id"],),
+            ).fetchone()
+            if (student is not None and student["user_id"] == user_id
+                    and student["user_generation"] == user_generation):
+                return read_content(instance_id, int(instance["student_account_id"]), target, retry=retry)
+        from app.repositories.flow_runtime_state import version_config
+
+        config = version_config(connection, str(instance["flow_version_id"]))
+        templates = template_sources(config, instance["description"] or "")
+        if target not in templates:
+            raise KeyError("未启用动态内容")
+        if target != "_flow":
+            node = connection.execute(
+                "SELECT status FROM node_instances WHERE flow_instance_id=? AND node_key=?",
+                (instance_id, target),
+            ).fetchone()
+            if node is None or node["status"] in {"locked", "scheduled", "skipped"}:
+                raise PermissionError("当前节点尚不可查看")
+        source = templates[target]
+        catalog = read_catalog(str(instance["flow_version_id"]), target)
+        fallback = catalog.get("fallback") if catalog and catalog.get("sourceHash") == source["sourceHash"] else None
+        if not fallback:
+            from app.services.content_template_engine import compile_source
+
+            fallback = compile_source(source["source"])["fallback"]
+        return {
+            "status": "fallback",
+            "renderRevision": 0,
+            "content": {"format": fallback["format"], "nodes": fallback["nodes"], "sources": []},
+            "personalization": "unavailable",
+        }

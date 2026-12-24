@@ -531,6 +531,60 @@ def test_unified_teacher_receiver_can_manually_submit_memory_fill_form(env) -> N
         receiver.close()
 
 
+def dynamic_content_flow_config() -> dict:
+    return {
+        "nodes": [{
+            "id": "notice", "kind": "announcement", "title": "动态公告",
+            "requirement": "你好，{{学生姓名 | default(\"同学\")}}。",
+        }],
+        "edges": [],
+    }
+
+
+def test_unified_student_can_read_dynamic_content(env) -> None:
+    teacher, student, _ = env
+    published = publish_flow(teacher, dynamic_content_flow_config(), name="学生动态正文流程")
+    instance_id, _ = enter(student, published["flowId"])
+    response = student.get(f"/api/student/flow-instances/{instance_id}/content?target=notice")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] in {"queued", "ready", "partial"}
+    assert data.get("personalization") != "unavailable"
+
+
+def test_unified_teacher_receiver_gets_dynamic_content_fallback(env) -> None:
+    teacher, _, _ = env
+    published = publish_flow(teacher, dynamic_content_flow_config(), name="教师动态正文流程")
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        instance_id, _ = enter(receiver, published["flowId"])
+        response = receiver.get(f"/api/student/flow-instances/{instance_id}/content?target=notice")
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["status"] == "fallback"
+        assert data["personalization"] == "unavailable"
+        rendered = "".join(node["text"] for node in data["content"]["nodes"])
+        assert "同学" in rendered
+
+        with get_connection() as connection:
+            receiver_user_id = connection.execute(
+                "SELECT user_id FROM teacher_accounts WHERE employee_no='14002'"
+            ).fetchone()["user_id"]
+            entry = connection.execute(
+                "SELECT id FROM flow_roster_entries WHERE flow_id=? AND receiver_user_id=?",
+                (published["flowId"], receiver_user_id),
+            ).fetchone()
+        revoked = teacher.post(
+            f"/api/workflows/{published['flowId']}/roster/revoke",
+            json={"entryIds": [entry["id"]]},
+        )
+        assert revoked.status_code == 200, revoked.text
+        denied = receiver.get(f"/api/student/flow-instances/{instance_id}/content?target=notice")
+        assert denied.status_code == 404, denied.text
+    finally:
+        receiver.close()
+
+
 def test_unified_flow_progresses_form_to_file_review_and_completes_once(env) -> None:
     teacher, student, _ = env
     config = {

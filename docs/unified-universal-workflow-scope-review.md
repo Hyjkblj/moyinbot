@@ -523,3 +523,14 @@
 - 保持门禁：动态正文 `contentTemplates`、form 节点的旧式人工审核；教师接收者的个性化记忆内容仍按学生主体边界处理。
 - 新增统一学生 `memory-fill/prefill` 与手动提交、教师接收者预填 403 后手动提交、旧版 pass_fail/score 扫描审核放行测试；`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **42 passed**（1 个既有 Starlette/httpx 弃用警告）。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（动态正文统一接收）
+
+- 移除统一执行器对 `contentTemplates` 的 `description` / `requirement` 能力门禁；动态正文由发布版本快照和现有 `content_template_jobs` 队列解释，不再阻止统一会话进入流程。
+- 内容读取入口改用 `get_workflow_receiver`：统一学生通过 `read_receiver_content` 解析活动历史学生主体后复用 `read_content`，读取本人真实个性化正文；旧学生入口保持原路径。
+- 教师接收者没有学生记忆主体时只返回发布时编译的模板 fallback（变量默认值/“未提供”），并附带 `personalization: unavailable` 标记；不读取、不返回任何学生真实记忆或个性化渲染结果。
+- 新增 `read_catalog` 只读 JSON owner 命令供 fallback 读取；catalog 缺失或来源变化时在 API 进程按当前发布快照重新编译 fallback，仍受目标节点可见性、名单绑定、接收者代次和教师账号状态校验。
+- 前端 `PersonalizedContent` 识别 `fallback` 状态，显示“当前账号没有学生记忆，以下为模板默认内容”并停止轮询；统一学生仍按 queued/partial/ready 轮询刷新。
+- 新增统一学生真实动态正文、教师接收者 fallback、撤权后 404 测试；`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **44 passed**；前端 TypeScript/Vite 生产构建通过。
+- 当前统一执行器主要配置门禁已清空；form 节点的旧式人工审核仍按 `flow_import` 的无效配置处理。
+- 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

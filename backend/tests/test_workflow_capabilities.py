@@ -53,7 +53,7 @@ def test_runtime_can_register_a_processor_without_identity_fields() -> None:
         register_node_capability("file", "file", implemented=True)
 
 
-def test_unified_runtime_uses_registry_and_reports_missing_features() -> None:
+def test_unified_runtime_accepts_dynamic_content() -> None:
     config = {
         "description": "{{name}}",
         "contentTemplates": {"description": {"format": "memory-markdown-v1"}},
@@ -66,28 +66,8 @@ def test_unified_runtime_uses_registry_and_reports_missing_features() -> None:
         }],
     }
 
-    diagnostics = unsupported_capability_diagnostics(config)
-    assert diagnostics == [
-        {
-            "nodeId": "workflow",
-            "nodeType": "workflow",
-            "feature": "description",
-            "processor": "flow_description",
-            "reason": "missing_processor",
-        },
-        {
-            "nodeId": "collect",
-            "nodeType": "form",
-            "feature": "requirement",
-            "processor": "node_requirement",
-            "reason": "missing_processor",
-        },
-    ]
-
-    with pytest.raises(TaskError) as raised:
-        require_unified_runtime_support(config)
-    assert raised.value.code == "UNSUPPORTED_CAPABILITY"
-    assert raised.value.diagnostics == diagnostics
+    require_unified_runtime_support(config)
+    assert unsupported_capability_diagnostics(config) == []
 
 
 def test_unified_runtime_accepts_registered_form_and_branch_handlers() -> None:

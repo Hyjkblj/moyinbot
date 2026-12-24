@@ -4,6 +4,7 @@ import { AnnouncementMarkdown } from "./AnnouncementMarkdown";
 
 type ContentResponse = {
   status: string;
+  personalization?: string;
   content: { nodes: { kind: "markdown" | "text"; text: string }[] };
 };
 
@@ -31,7 +32,7 @@ export function PersonalizedContent({ instanceId, target = "_flow" }: { instance
         failures = 0;
         setResult({ identity, data });
         // Keep ready results fresh after memory corrections or source revocation.
-        if (data.status !== "failed") timer = setTimeout(() => void load(), ["ready", "partial"].includes(data.status) ? 30000 : 3000);
+        if (data.status !== "failed" && data.status !== "fallback") timer = setTimeout(() => void load(), ["ready", "partial"].includes(data.status) ? 30000 : 3000);
       } catch {
         if (!active) return;
         setResult({ identity, failed: true });
@@ -43,7 +44,12 @@ export function PersonalizedContent({ instanceId, target = "_flow" }: { instance
   }, [identity, instanceId, target, retry]);
   const current = result?.identity === identity ? result : undefined;
   if (current?.failed || current?.data?.status === "failed") return <div role="status">个性化内容暂不可用。<button type="button" onClick={() => { setResult(undefined); setRetry((value) => value + 1); }}>重试</button></div>;
-  if (!current?.data || !["ready", "partial"].includes(current.data.status)) return <p role="status">正在准备个性化内容…</p>;
+  if (!current?.data || !["ready", "partial", "fallback"].includes(current.data.status)) return <p role="status">正在准备个性化内容…</p>;
   const source = current.data.content.nodes.map((node) => node.kind === "text" ? literal(node.text) : node.text).join("");
-  return <AnnouncementMarkdown instanceId={instanceId} nodeId={target}>{source}</AnnouncementMarkdown>;
+  return <>
+    {current.data.status === "fallback"
+      ? <p role="status">当前账号没有学生记忆，以下为模板默认内容。</p>
+      : null}
+    <AnnouncementMarkdown instanceId={instanceId} nodeId={target}>{source}</AnnouncementMarkdown>
+  </>;
 }

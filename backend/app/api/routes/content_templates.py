@@ -11,7 +11,8 @@ from app.core.extension_state import StateUnavailable
 from app.repositories import content_template_jobs as jobs
 from app.repositories.flow_roster import RosterAccessError
 from app.services.content_template_engine import TemplateValidationError, preview
-from app.services.security import get_current_teacher, get_current_student
+from app.services.security import get_current_teacher
+from app.api.routes.student_flows import get_workflow_receiver, is_unified_receiver
 
 
 class PrivateRoute(APIRoute):
@@ -51,10 +52,14 @@ async def teacher_preview(payload: CheckRequest, response: Response, teacher=Dep
 
 
 @student_router.get("/flow-instances/{instance_id}/content")
-def student_content(instance_id: str, target: str = "_flow", retry: bool = False, student=Depends(get_current_student)):
+def student_content(instance_id: str, target: str = "_flow", retry: bool = False, student=Depends(get_workflow_receiver)):
     if len(target) > 256:
         raise HTTPException(status_code=422, detail="节点标识无效")
     try:
+        if is_unified_receiver(student):
+            return jobs.read_receiver_content(
+                instance_id, str(student["userId"]), str(student["userGeneration"]), target, retry=retry,
+            )
         return jobs.read_content(instance_id, int(student["id"]), target, retry=retry)
     except (KeyError, PermissionError, RosterAccessError) as error:
         raise HTTPException(status_code=404, detail="内容不存在或无权查看") from error

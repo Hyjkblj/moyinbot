@@ -2,9 +2,8 @@
 import json
 from uuid import uuid4
 
-from app.domain.content_templates import enabled
-from app.domain.excel_memory import automatic_excel
 from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
+from app.domain.excel_memory import automatic_excel
 from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_submission
 from app.domain.answer_sheet_context import capture_context
 from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
@@ -72,8 +71,6 @@ def unsupported_capability_diagnostics(config):
             "reason": "missing_processor",
         })
 
-    if enabled(config, "description"):
-        add_feature("workflow", "workflow", "description", "flow_description")
     for node in config["nodes"]:
         if not isinstance(node, dict):
             continue
@@ -84,8 +81,6 @@ def unsupported_capability_diagnostics(config):
             add_feature(node_id, kind, "scan_audit", "scan_audit")
         # Template, reference, content and announcement assets are resolved from the
         # published version snapshot by the unified receiver routes.
-        if enabled(node, "requirement"):
-            add_feature(node_id, kind, "requirement", "node_requirement")
         if node.get("autoApprove") is False or node.get("manualReview") is True:
             if not (kind in {"file", "confirmation"} and review_steps):
                 add_feature(node_id, kind, "manual_review", "review_assignment")
