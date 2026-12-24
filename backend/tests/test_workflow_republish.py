@@ -63,8 +63,18 @@ BASE_CONFIG = {
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
+def client(tmp_path: Path, monkeypatch) -> Iterator[TestClient]:
     settings.database_path = str(tmp_path / "test.db")
+    from app.services import audit_job_worker, extension_worker
+
+    async def no_worker_loop(_stop_event):
+        return None
+
+    async def no_extension_worker(_stop_event):
+        return None
+
+    monkeypatch.setattr(audit_job_worker, "_worker_loop", no_worker_loop)
+    monkeypatch.setattr(extension_worker, "run_extension_worker", no_extension_worker)
     with TestClient(app) as test_client:
         provision_teacher(employee_no="11001", name="测试教师")
         login_teacher(test_client, employee_no="11001", name="测试教师")
