@@ -48,9 +48,6 @@ def validate_flow_draft(config: dict[str, Any]) -> None:
     for edge in edges:
         if not isinstance(edge, dict):
             raise FlowValidationError("连线配置格式错误")
-        source, target = edge.get("source"), edge.get("target")
-        if source not in node_ids or target not in node_ids or source == target:
-            raise FlowValidationError("连线必须连接两个不同的有效节点")
 
 
 def validate_flow_config(

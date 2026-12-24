@@ -15,7 +15,7 @@ from app.main import app
 from app.repositories.flow_runtime_state import version_config
 from app.repositories import flow_instances
 from app.repositories.workflows import canonical_json, publish_flow
-from tests.teacher_auth_helpers import login_teacher, provision_teacher
+from tests.teacher_auth_helpers import allow_student_registration, bind_student_phone, login_teacher, provision_teacher
 
 
 BASE_CONFIG = {
@@ -102,22 +102,35 @@ def _completed_flow(
         },
     )
     assert roster.status_code == 200
+    allow_student_registration([{"studentNo": "20260001", "name": "迁移学生"}])
     published = client.post(f"/api/workflows/{flow['id']}/publish").json()
     registered = client.post(
         "/api/auth/register",
         json={"studentNo": "20260001", "name": "迁移学生", "password": "Pass1234"},
     )
     assert registered.status_code == 201
+    bind_student_phone("20260001")
     instance = client.post(f"/api/student/flows/{published['flowId']}/enter").json()
     for node_key in ("root", "left", "right", "join"):
         instance = _submit(client, instance["id"], node_key)
     assert instance["status"] == "completed"
+    login_teacher(client, employee_no="11001", name="测试教师")
     return {"flow": flow, "published": published, "instance": instance}
+
+
+
+def _login_student(client: TestClient, student_no: str = "20260001", name: str = "迁移学生") -> None:
+    response = client.post(
+        "/api/auth/login",
+        json={"studentNo": student_no, "name": name, "password": "Pass1234"},
+    )
+    assert response.status_code == 200, response.text
 
 
 def _save_and_republish(
     client: TestClient, context: dict[str, object], config: dict[str, object]
 ) -> dict[str, object]:
+    login_teacher(client, employee_no="11001", name="测试教师")
     flow = context["flow"]
     saved = client.put(
         f"/api/workflows/{flow['id']}/draft",  # type: ignore[index]
@@ -135,6 +148,7 @@ def _save_and_republish(
         },
     )
     assert response.status_code == 201
+    _login_student(client)
     return response.json()
 
 
@@ -534,12 +548,14 @@ def test_multiple_published_versions_and_duplicate_students_are_normalized(
         },
     )
     assert roster.status_code == 200
+    allow_student_registration([{"studentNo": "20260002", "name": "历史版本学生"}])
     client.post("/api/auth/logout")
     registered = client.post(
         "/api/auth/register",
         json={"studentNo": "20260002", "name": "历史版本学生", "password": "Pass1234"},
     )
     assert registered.status_code == 201
+    bind_student_phone("20260002")
     old_only = client.post(f"/api/student/flows/{flow_id}/enter").json()
     client.post("/api/auth/logout")
     logged_in = client.post(
@@ -699,6 +715,7 @@ def test_student_enter_after_republish_creates_only_a_new_version_instance(
         },
     )
     assert roster.status_code == 200
+    allow_student_registration([{"studentNo": "20260003", "name": "迟到学生"}])
     republished = _save_and_republish(client, context, deepcopy(BASE_CONFIG))
     client.post("/api/auth/logout")
     registered = client.post(
@@ -706,6 +723,7 @@ def test_student_enter_after_republish_creates_only_a_new_version_instance(
         json={"studentNo": "20260003", "name": "迟到学生", "password": "Pass1234"},
     )
     assert registered.status_code == 201
+    bind_student_phone("20260003")
 
     entered = client.post(f"/api/student/flows/{flow_id}/enter").json()
 

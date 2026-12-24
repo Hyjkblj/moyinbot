@@ -100,7 +100,8 @@ def _bind_confirmation_visual_audits(config: dict[str, Any]) -> None:
                     "auditScriptAcceptedExtensions": list(record.accepted_extensions),
                     "auditModelCardId": node.get("auditModelCardId"),
                 })
-            node["fileReviewSteps"] = steps
+            if steps:
+                node["fileReviewSteps"] = steps
         for key in (
             "scanAuditEnabled", "scanAuditMode", "scanAuditPrompt", "scanAuditThreshold",
             "auditScriptId", "auditScriptAcceptedExtensions", "auditScriptParams", "auditModelCardId",

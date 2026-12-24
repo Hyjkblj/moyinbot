@@ -23,6 +23,43 @@ def provision_teacher(
         )
 
 
+def bind_student_phone(student_no: str, phone: str | None = None) -> None:
+    if phone is None:
+        digits = "".join(ch for ch in student_no if ch.isdigit())[-8:].rjust(8, "0")
+        phone = "138" + digits
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE student_accounts SET phone=?, phone_verified_at=? WHERE student_no=?",
+            (phone, utc_now_iso(), student_no),
+        )
+
+
+def allow_student_registration(entries: list[dict[str, str]]) -> None:
+    """Seed the administrator-owned registration allowlist for a test roster."""
+
+    now = utc_now_iso()
+    with get_connection() as connection:
+        for entry in entries:
+            student_no = str(entry.get("studentNo", "")).strip()
+            name = str(entry.get("name", "")).strip()
+            if not student_no or not name:
+                continue
+            existing = connection.execute(
+                "SELECT id FROM registration_allowlist WHERE student_no = ?",
+                (student_no,),
+            ).fetchone()
+            if existing:
+                connection.execute(
+                    "UPDATE registration_allowlist SET name = ?, class_name = COALESCE(class_name, '') WHERE id = ?",
+                    (name, existing["id"]),
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO registration_allowlist (class_name, student_no, name, created_at) VALUES ('', ?, ?, ?)",
+                    (student_no, name, now),
+                )
+
+
 def login_teacher(
     client: TestClient,
     *,

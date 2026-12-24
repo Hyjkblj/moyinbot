@@ -438,3 +438,14 @@
 - 剩余旧工作流失败主要集中在注册 allowlist 前置（403）、旧断言对草稿/修订行为的预期以及测试环境；这些失败不是统一教师/学生入口的阻断。
 
 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（已发布节点参数归属与测试环境对齐）
+
+- 依据 `docs/superpowers/specs/2026-10-15-node-config-consolidation-design.md`，已发布节点的 `title/requirement/startAt/deadlineAt` 由专用参数接口实时修改；整份草稿保存保留服务端最新参数，避免旧页面覆盖。测试改为通过 `form-parameters` / `confirmation-parameters` / `file-parameters` 验证真实编辑路径。
+- 修复普通确认节点被草稿保存无端写入 `fileReviewSteps: []` 的问题，减少无意义配置漂移。
+- 草稿校验继续放宽：允许悬空连线，发布和修订影响仍严格拒绝非法 DAG。
+- 测试环境补齐注册 allowlist、学生手机号绑定和教师/学生会话切换，避免旧工作流用例在进入业务前被 403 阻断。
+- `tests/test_workflows.py`：**23 passed**；统一角色定向回归：**45 passed**。
+- `tests/test_workflow_republish.py` 仍有 14 条失败：这些旧用例用已发布节点的标题/要求/布局变化触发新版本，而当前设计把这类修改定义为实时参数、不再触发版本迁移。要恢复它们，需要把用例改成结构性变更（如新增节点/连线）并调整节点断言，而不是放宽草稿覆盖保护。
+
+仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

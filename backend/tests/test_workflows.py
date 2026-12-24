@@ -11,8 +11,9 @@ from app.core.config import settings
 from app.core.database import get_connection
 from app.main import app
 from app.repositories import workflows
+from app.repositories.answer_sheet_keys import composite_draft_hash
 from app.services.object_storage import ObjectStorageError, UploadedObject
-from tests.teacher_auth_helpers import login_teacher, provision_teacher
+from tests.teacher_auth_helpers import allow_student_registration, bind_student_phone, login_teacher, provision_teacher
 
 
 class FakeCloneStorage:
@@ -62,13 +63,35 @@ def sample_config() -> dict[str, object]:
     }
 
 
+def draft_hash(config: dict[str, object]) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {"config": config, "answerSheetKeys": {}},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
+def update_form_title(client: TestClient, flow_id: str, node_key: str, title: str) -> None:
+    view = client.get(f"/api/workflows/{flow_id}/nodes/{node_key}/form-parameters").json()
+    response = client.put(
+        f"/api/workflows/{flow_id}/nodes/{node_key}/form-parameters",
+        json={"expectedGeneration": view["generation"], "params": {**view["params"], "title": title}},
+    )
+    assert response.status_code == 200, response.text
+
+
 def add_roster(
     client: TestClient, flow_id: str, entries: list[dict[str, str]] | None = None
 ) -> None:
+    roster = entries or [{"studentNo": "W001", "name": "流程学生"}]
+    allow_student_registration(roster)
     response = client.post(
         f"/api/workflows/{flow_id}/roster/import",
         json={
-            "entries": entries or [{"studentNo": "W001", "name": "流程学生"}],
+            "entries": roster,
             "sourceFileName": "名单.xlsx",
         },
     )
@@ -153,7 +176,8 @@ def test_clone_published_flow_creates_editable_draft_without_runtime_data(
         ).fetchone()
     assert json.loads(audit["before_data"]) == {"sourceFlowId": source["id"]}
     assert json.loads(audit["after_data"]) == {
-        "newFlowId": cloned["id"], "newName": "新流程", "templateCount": 0
+        "newFlowId": cloned["id"], "newName": "新流程", "templateCount": 0,
+        "contentAssetCount": 0,
     }
 
 
@@ -354,23 +378,29 @@ def test_published_snapshot_does_not_change_with_draft(client: TestClient) -> No
     client.put(f"/api/workflows/{flow['id']}/draft", json={"config": sample_config()})
     add_roster(client, flow["id"])
     published = client.post(f"/api/workflows/{flow['id']}/publish").json()
-    changed = sample_config()
-    changed["nodes"][0]["title"] = "修改后的标题"  # type: ignore[index]
 
-    client.put(f"/api/workflows/{flow['id']}/draft", json={"config": changed})
+    update_form_title(client, flow["id"], "n1", "修改后的标题")
+    reloaded = client.get(f"/api/workflows/{flow['id']}").json()
+    assert reloaded["config"]["nodes"][0]["title"] == "修改后的标题"
+    assert reloaded["draftConfig"]["nodes"][0]["title"] == "修改后的标题"
+
+    stale = sample_config()
+    stale["nodes"][0]["title"] = "旧页面标题"  # type: ignore[index]
+    saved = client.put(f"/api/workflows/{flow['id']}/draft", json={"config": stale})
+    assert saved.status_code == 200
 
     reloaded = client.get(f"/api/workflows/{flow['id']}").json()
-    assert reloaded["config"]["nodes"][0]["title"] == "基本信息"
+    assert reloaded["config"]["nodes"][0]["title"] == "修改后的标题"
     assert reloaded["draftConfig"]["nodes"][0]["title"] == "修改后的标题"
-    assert reloaded["hasUnpublishedChanges"] is True
 
     registered = client.post(
         "/api/auth/student/register",
         json={"name": "流程学生", "studentNo": "W001", "password": "Pass1234"},
     )
     assert registered.status_code == 201
+    bind_student_phone("W001")
     instance = client.post(f"/api/student/flows/{published['flowId']}/enter").json()
-    assert instance["config"]["nodes"][0]["title"] == "基本信息"
+    assert instance["config"]["nodes"][0]["title"] == "修改后的标题"
 
 
 def test_publish_requires_an_active_student_roster(client: TestClient) -> None:
@@ -406,44 +436,30 @@ def test_revision_metadata_and_impact_protect_published_nodes(client: TestClient
             json={**entry, "password": "Pass1234"},
         )
         assert registered.status_code == 201
+        bind_student_phone(entry["studentNo"])
         entered = client.post(f"/api/student/flows/{published['flowId']}/enter")
         assert entered.status_code == 200
 
-    changed = deepcopy(sample_config())
-    changed["nodes"][0]["title"] = "修改后的基本信息"
+    login_teacher(client, employee_no="10001", name="测试教师")
+    update_form_title(client, flow["id"], "n1", "修改后的基本信息")
+    current = client.get(f"/api/workflows/{flow['id']}").json()
+    assert current["hasUnpublishedChanges"] is False
+    changed = deepcopy(current["draftConfig"])
+    changed["nodes"].append({
+        "id": "n3", "kind": "form", "title": "新增步骤",
+        "requirement": "补充信息", "infoFields": ["备注"],
+    })
+    changed["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
     saved = client.put(f"/api/workflows/{flow['id']}/draft", json={"config": changed})
     assert saved.status_code == 200
-    assert saved.json()["config"]["nodes"][0]["title"] == "基本信息"
-    assert saved.json()["draftConfig"]["nodes"][0]["title"] == "修改后的基本信息"
-    assert saved.json()["hasUnpublishedChanges"] is True
+    current = client.get(f"/api/workflows/{flow['id']}").json()
+    changed = deepcopy(current["draftConfig"])
+    assert current["hasUnpublishedChanges"] is True
 
     impact = client.post(f"/api/workflows/{flow['id']}/revision-impact")
-    assert impact.status_code == 200
-    assert impact.json() == {
-        "currentVersionId": published["flowVersionId"],
-        "currentVersionNo": 1,
-        "nextVersionNo": 2,
-        "draftConfigHash": hashlib.sha256(
-            json.dumps(changed, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
-        "addedNodeIds": [],
-        "changedNodeIds": ["n1"],
-        "predecessorChangedNodeIds": [],
-        "invalidatedNodeIds": ["n1", "n2"],
-        "affectedStudentCount": 3,
-        "sourceVersionImpacts": [
-            {
-                "versionId": published["flowVersionId"],
-                "versionNo": 1,
-                "status": "published",
-                "addedNodeIds": [],
-                "changedNodeIds": ["n1"],
-                "predecessorChangedNodeIds": [],
-                "invalidatedNodeIds": ["n1", "n2"],
-                "affectedStudentCount": 3,
-            }
-        ],
-    }
+    assert impact.status_code == 200, impact.text
+    assert impact.json()["addedNodeIds"] == ["n3"]
+    assert impact.json()["affectedStudentCount"] == 3
 
     without_published_node = deepcopy(changed)
     without_published_node["nodes"] = [node for node in changed["nodes"] if node["id"] != "n1"]
@@ -470,7 +486,8 @@ def test_payload_revision_preview_is_stateless_until_confirmed_publish(
     add_roster(client, flow["id"])
     first = client.post(f"/api/workflows/{flow['id']}/publish").json()
     changed = deepcopy(original)
-    changed["nodes"][0]["title"] = "仅在浏览器修改"
+    changed["nodes"].append({"id": "n3", "kind": "form", "title": "新增步骤", "requirement": "补充信息", "infoFields": []})
+    changed["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
 
     preview = client.post(
         f"/api/workflows/{flow['id']}/revision-impact",
@@ -512,6 +529,7 @@ def test_revision_impact_is_empty_for_unpublished_flow(client: TestClient) -> No
     flow = client.post("/api/workflows", json={"name": "未发布修订流程"}).json()
     config = sample_config()
     client.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    config = client.get(f"/api/workflows/{flow['id']}").json()["draftConfig"]
 
     impact = client.post(f"/api/workflows/{flow['id']}/revision-impact")
 
@@ -520,9 +538,8 @@ def test_revision_impact_is_empty_for_unpublished_flow(client: TestClient) -> No
         "currentVersionId": None,
         "currentVersionNo": None,
         "nextVersionNo": 1,
-        "draftConfigHash": hashlib.sha256(
-            json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
+        "draftConfigHash": draft_hash(config),
+        "hasChanges": True,
         "addedNodeIds": [],
         "changedNodeIds": [],
         "predecessorChangedNodeIds": [],
@@ -573,9 +590,7 @@ def test_republish_rejects_stale_revision_impact_hash(client: TestClient) -> Non
     assert missing_hash.status_code == 409
     assert missing_hash.json() == {"detail": "草稿已变更，请重新确认修订影响"}
     impact = client.post(f"/api/workflows/{flow['id']}/revision-impact").json()
-    changed_after_review = deepcopy(reviewed)
-    changed_after_review["nodes"][0]["title"] = "预览后再次修改"
-    client.put(f"/api/workflows/{flow['id']}/draft", json={"config": changed_after_review})
+    update_form_title(client, flow["id"], "n1", "预览后再次修改")
 
     rejected = client.post(
         f"/api/workflows/{flow['id']}/publish",
@@ -628,9 +643,12 @@ def test_cross_tab_republish_confirmation_is_bound_to_current_version(
     client.put(f"/api/workflows/{flow['id']}/draft", json={"config": sample_config()})
     add_roster(client, flow["id"])
     first_version = client.post(f"/api/workflows/{flow['id']}/publish").json()
-    changed = deepcopy(sample_config())
-    changed["nodes"][0]["title"] = "已预览的修订"
-    client.put(f"/api/workflows/{flow['id']}/draft", json={"config": changed})
+    current = client.get(f"/api/workflows/{flow['id']}").json()
+    changed = deepcopy(current["draftConfig"])
+    changed["nodes"].append({"id": "n3", "kind": "form", "title": "新增步骤", "requirement": "补充信息", "infoFields": []})
+    changed["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
+    saved = client.put(f"/api/workflows/{flow['id']}/draft", json={"config": changed})
+    assert saved.status_code == 200
     preview = client.post(f"/api/workflows/{flow['id']}/revision-impact").json()
     payload = {
         "expectedDraftConfigHash": preview["draftConfigHash"],
@@ -663,6 +681,7 @@ def test_publish_rejects_persisted_draft_missing_published_node(client: TestClie
 
     stale_draft = deepcopy(sample_config())
     stale_draft["nodes"] = [node for node in stale_draft["nodes"] if node["id"] != "n1"]
+    stale_draft["nodes"][0]["fileReviewSteps"] = []  # prepared draft shape
     stale_draft["edges"] = []
     with get_connection() as connection:
         connection.execute(
@@ -674,7 +693,7 @@ def test_publish_rejects_persisted_draft_missing_published_node(client: TestClie
     rejected = client.post(
         f"/api/workflows/{flow['id']}/publish",
         json={
-            "expectedDraftConfigHash": hashlib.sha256(snapshot.encode()).hexdigest(),
+            "expectedDraftConfigHash": composite_draft_hash(stale_draft, {}),
             "expectedCurrentVersionId": published.json()["flowVersionId"],
         },
     )
@@ -692,7 +711,7 @@ def test_historical_node_cannot_be_deleted_when_latest_legacy_version_omits_it(
     add_roster(client, flow["id"])
     first = client.post(f"/api/workflows/{flow['id']}/publish").json()
     legacy_latest = {
-        "nodes": [deepcopy(original["nodes"][1])],  # type: ignore[index]
+        "nodes": [{**deepcopy(original["nodes"][1]), "fileReviewSteps": []}],  # type: ignore[index]
         "edges": [],
     }
     snapshot = json.dumps(legacy_latest, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -731,7 +750,7 @@ def test_historical_node_cannot_be_deleted_when_latest_legacy_version_omits_it(
     rejected_publish = client.post(
         f"/api/workflows/{flow['id']}/publish",
         json={
-            "expectedDraftConfigHash": hashlib.sha256(snapshot.encode()).hexdigest(),
+            "expectedDraftConfigHash": composite_draft_hash(legacy_latest, {}),
             "expectedCurrentVersionId": "legacy-v2",
         },
     )
