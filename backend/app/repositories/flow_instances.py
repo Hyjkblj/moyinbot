@@ -370,11 +370,19 @@ def get_instance(instance_id: str, student_id: int | None = None, *, receiver: d
                         (status, utc_now_iso() if status == "available" else row["opened_at"], row["id"]),
                     )
             template = get_node_template(connection, instance['flow_id'], config_node)
-            downloaded = connection.execute(
-                """SELECT downloaded_at FROM node_template_download_events
-                   WHERE node_instance_id = ? AND template_asset_id = ? AND student_account_id = ?""",
-                (row['id'], template['id'], instance['student_account_id']),
-            ).fetchone() if template else None
+            if template and instance["student_account_id"] is None:
+                downloaded = connection.execute(
+                    """SELECT downloaded_at FROM receiver_template_download_events
+                       WHERE node_instance_id = ? AND template_asset_id = ?
+                         AND receiver_user_id = ? AND receiver_user_generation = ?""",
+                    (row['id'], template['id'], instance["receiver_user_id"], instance["receiver_user_generation"]),
+                ).fetchone()
+            else:
+                downloaded = connection.execute(
+                    """SELECT downloaded_at FROM node_template_download_events
+                       WHERE node_instance_id = ? AND template_asset_id = ? AND student_account_id = ?""",
+                    (row['id'], template['id'], instance['student_account_id']),
+                ).fetchone() if template else None
             requires_resubmission = int(row["attempt_reset_no"]) > 0 and row["attempt_no"] == row["attempt_reset_no"]
             answer_key = (
                 get_version_answer_key(connection, str(instance["flow_version_id"]), str(row["node_key"]))["gradingKey"]

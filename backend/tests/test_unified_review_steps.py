@@ -84,6 +84,22 @@ def unified_student_client(student_id: int) -> TestClient:
     return client
 
 
+def add_receiver_teacher(owner: TestClient, flow_id: str, employee_no: str = "14002", name: str = "接收教师") -> TestClient:
+    provision_teacher(employee_no=employee_no, name=name)
+    client = TestClient(app, base_url="https://testserver")
+    login_teacher(client, employee_no=employee_no, name=name)
+    with get_connection() as connection:
+        teacher_id = connection.execute(
+            "SELECT id FROM teacher_accounts WHERE employee_no=?", (employee_no,)
+        ).fetchone()["id"]
+    response = owner.post(
+        f"/api/workflows/{flow_id}/roster/teachers",
+        json={"teacherIds": [teacher_id]},
+    )
+    assert response.status_code == 200, response.text
+    return client
+
+
 def teacher_id() -> int:
     with get_connection() as connection:
         return int(connection.execute(
@@ -408,6 +424,88 @@ def test_organization_member_can_review_organization_visible_flow(env) -> None:
     finally:
         admin.close()
         member.close()
+
+
+def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -> None:
+    teacher, _, _ = env
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "材料提交",
+            "requirement": "上传材料", "infoFields": [], "fileExtensions": "docx",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="教师接收文件流程", template=("file-node", "材料模板.docx"),
+    )
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        downloaded = receiver.post(f"/api/student/node-instances/{node_id}/template/download")
+        assert downloaded.status_code == 200, downloaded.text
+        uploaded = receiver.post(
+            f"/api/student/node-instances/{node_id}/file",
+            files={"file": ("材料模板-填写.docx", b"docx-content",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        file_id = uploaded.json()["fileId"]
+        submit(receiver, node_id, {"file": {"fileId": file_id}}, "teacher-file-submit-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+            assert connection.execute(
+                "SELECT submission_id FROM receiver_uploaded_files WHERE id=?", (file_id,)
+            ).fetchone()["submission_id"] is not None
+            assert connection.execute(
+                """SELECT COUNT(*) FROM audit_logs
+                   WHERE action='task.completed' AND entity_type='unified_task_event'"""
+            ).fetchone()[0] == 1
+        download = receiver.get(f"/api/student/files/{file_id}/download")
+        assert download.status_code == 200, download.text
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_can_upload_scans_and_submit(env) -> None:
+    teacher, _, _ = env
+    config = {
+        "nodes": [{
+            "id": "confirmation-node", "kind": "confirmation",
+            "title": "签署安全责任书", "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="教师接收扫描流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    receiver = add_receiver_teacher(teacher, published["flowId"], employee_no="14003", name="扫描接收教师")
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        assert receiver.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
+        scan = receiver.post(
+            f"/api/student/node-instances/{node_id}/scans",
+            files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+        )
+        assert scan.status_code == 200, scan.text
+        submit(receiver, node_id, {"confirmed": True}, "teacher-scan-submit-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+            assert connection.execute(
+                "SELECT submission_id FROM receiver_uploaded_files WHERE id=?", (scan.json()["fileId"],)
+            ).fetchone()["submission_id"] is not None
+    finally:
+        receiver.close()
 
 
 def test_unified_scan_audit_submission_creates_review_job(env) -> None:

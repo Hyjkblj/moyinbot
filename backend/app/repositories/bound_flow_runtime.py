@@ -23,6 +23,7 @@ from app.repositories.flow_files import (
     get_pending_scans_for_submit,
 )
 from app.repositories.flow_templates import get_version_template_original_name
+from app.repositories import receiver_files
 from app.repositories.flow_runtime_state import (
     advance_downstream, complete_flow_if_ready, effective_deadline, initialize_node_instances, version_config,
 )
@@ -225,12 +226,14 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                 ).fetchone()
                 if duplicate:
                     return instance_id
-                account_id = row["student_account_id"]
-                if account_id is None:
-                    raise TaskError(
-                        422, "UNSUPPORTED_CAPABILITY", "当前确认节点缺少历史接收主体映射",
+                if row["student_account_id"] is None:
+                    uploaded_scans = receiver_files.get_receiver_pending_scans_for_submit(
+                        db, node_id, str(user["userId"]), str(user["userGeneration"]),
                     )
-                uploaded_scans = get_pending_scans_for_submit(db, node_id, int(account_id))
+                else:
+                    uploaded_scans = get_pending_scans_for_submit(
+                        db, node_id, int(row["student_account_id"]),
+                    )
                 if not uploaded_scans:
                     raise TaskError(422, "FILE_REQUIRED", "请先上传扫描件")
                 template_filename = get_version_template_original_name(
@@ -286,13 +289,18 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     )
                     if gate:
                         raise TaskError(409, "EXCEL_SUBMISSION_GATE", gate)
-                owned_file = db.execute(
-                    """SELECT id, original_name, content_type, size_bytes, sha256, etag
-                       FROM student_uploaded_files
-                       WHERE id=? AND node_instance_id=? AND submission_id IS NULL
-                         AND student_account_id=(SELECT student_account_id FROM flow_instances WHERE id=?)""",
-                    (str(file_id), node_id, instance_id),
-                ).fetchone()
+                if row["student_account_id"] is None:
+                    owned_file = receiver_files.get_receiver_uploaded_file_for_node(
+                        db, str(file_id), node_id, str(user["userId"]), str(user["userGeneration"]),
+                    )
+                else:
+                    owned_file = db.execute(
+                        """SELECT id, original_name, content_type, size_bytes, sha256, etag
+                           FROM student_uploaded_files
+                           WHERE id=? AND node_instance_id=? AND submission_id IS NULL
+                             AND student_account_id=(SELECT student_account_id FROM flow_instances WHERE id=?)""",
+                        (str(file_id), node_id, instance_id),
+                    ).fetchone()
                 if owned_file is None:
                     raise TaskError(409, "FILE_NOT_AVAILABLE", "文件不存在、已提交或已失效")
                 from app.domain.workflow_runtime import validate_file_metadata
@@ -398,6 +406,15 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
                     (json.dumps(context, ensure_ascii=False, sort_keys=True), submission_id),
                 )
+            if review_steps and row["student_account_id"] is None:
+                raise TaskError(
+                    422, "UNSUPPORTED_CAPABILITY", "统一教师接收者的审核步骤尚未接入",
+                    diagnostics=[{
+                        "nodeId": str(node["id"]), "nodeType": str(node["kind"]),
+                        "feature": "receiver_review", "processor": "receiver_review",
+                        "reason": "missing_processor",
+                    }],
+                )
             if review_steps:
                 db.execute(
                     "INSERT INTO audit_runs (submission_id, steps_json, status) VALUES (?, ?, 'active')",
@@ -452,15 +469,25 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
             )
             if node["kind"] == "file":
                 try:
-                    attach_uploaded_file(db, str(payload["file"]["fileId"]), submission_id)
-                except FileContextError as exc:
+                    if row["student_account_id"] is None:
+                        receiver_files.attach_receiver_files(
+                            db, [str(payload["file"]["fileId"])], submission_id,
+                        )
+                    else:
+                        attach_uploaded_file(db, str(payload["file"]["fileId"]), submission_id)
+                except (FileContextError, receiver_files.ReceiverFileError) as exc:
                     raise TaskError(409, "FILE_NOT_AVAILABLE", str(exc)) from exc
             if uploaded_scans:
                 try:
-                    attach_uploaded_files(
-                        db, [str(item["id"]) for item in uploaded_scans], submission_id,
-                    )
-                except FileContextError as exc:
+                    if row["student_account_id"] is None:
+                        receiver_files.attach_receiver_files(
+                            db, [str(item["id"]) for item in uploaded_scans], submission_id,
+                        )
+                    else:
+                        attach_uploaded_files(
+                            db, [str(item["id"]) for item in uploaded_scans], submission_id,
+                        )
+                except (FileContextError, receiver_files.ReceiverFileError) as exc:
                     raise TaskError(409, "FILE_NOT_AVAILABLE", str(exc)) from exc
             if submission_status == "approved":
                 advance_downstream(db, instance_id, row["version_id"], config)

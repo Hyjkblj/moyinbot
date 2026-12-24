@@ -35,7 +35,7 @@ from app.repositories.flow_files import (
     replace_uploaded_file,
 )
 from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job, retry_audit_job_for_user
-from app.repositories import bound_flow_runtime, excel_memory_jobs
+from app.repositories import bound_flow_runtime, excel_memory_jobs, receiver_files
 from app.repositories.flow_instances import (
     RuntimeConflictError,
     RuntimeDeadlineError,
@@ -386,21 +386,36 @@ def download_node_template(
 ) -> dict[str, object]:
     try:
         unified = is_unified_receiver(student)
+        receiver_mode = unified and not receiver_files.has_student_account(
+            node_instance_id, str(student['userId']), str(student['userGeneration']),
+        )
         student_id = None if unified else student_account_for_actor(node_instance_id, student)
-        record = (get_student_template_for_user(node_instance_id, str(student['userId']), str(student['userGeneration']))
-                  if unified else get_student_template(node_instance_id, student_id))
+        if receiver_mode:
+            record = receiver_files.get_receiver_template(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+        elif unified:
+            record = get_student_template_for_user(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+        else:
+            record = get_student_template(node_instance_id, student_id)
         if record["automatic_excel"]:
             raise HTTPException(409, "请从当前节点下载模板并完成下载回执")
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
         )
-        if unified:
+        if receiver_mode:
+            receiver_files.record_receiver_template_download(
+                node_instance_id, str(record["asset_id"]), str(student['userId']), str(student['userGeneration']),
+            )
+        elif unified:
             record_template_download_for_user(node_instance_id, str(record["asset_id"]), str(student['userId']), str(student['userGeneration']))
         else:
             record_template_download(node_instance_id, str(record["asset_id"]), student_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="当前节点未配置模板") from exc
-    except (RosterAccessError, TemplateDownloadError) as exc:
+    except (RosterAccessError, TemplateDownloadError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
     except HTTPException:
         raise
@@ -489,10 +504,19 @@ def upload_node_file(
     file: UploadFile = File(...),
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
+    receiver_mode = is_unified_receiver(student) and not receiver_files.has_student_account(
+        node_instance_id, str(student['userId']), str(student['userGeneration']),
+    )
     try:
-        student_id = student_account_for_actor(node_instance_id, student)
-        context = upload_context_for_actor(node_instance_id, student)
-    except (KeyError, RosterAccessError, FileContextError) as exc:
+        if receiver_mode:
+            context = receiver_files.get_upload_context_for_receiver(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+            student_id = None
+        else:
+            student_id = student_account_for_actor(node_instance_id, student)
+            context = upload_context_for_actor(node_instance_id, student)
+    except (KeyError, RosterAccessError, FileContextError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
 
     filename = PurePosixPath(str(file.filename or "").replace("\\", "/")).name
@@ -500,7 +524,7 @@ def upload_node_file(
         raise HTTPException(status_code=422, detail="请选择文件后再上传")
     authoritative_filename = filename
     filename_warnings: list[str] = []
-    identity_rule = context.config_node.get("fileIdentityRule")
+    identity_rule = None if receiver_mode else context.config_node.get("fileIdentityRule")
     if identity_rule is not None:
         try:
             rule = normalize_file_identity_rule(identity_rule)
@@ -549,18 +573,24 @@ def upload_node_file(
         raise HTTPException(status_code=502, detail="OSS 上传失败，请稍后重试") from exc
 
     try:
-        record, old_keys = replace_uploaded_file(
-            node_instance_id=node_instance_id,
-            student_id=student_id,
-            storage_key=storage_key,
-            original_name=authoritative_filename,
-            content_type=content_type,
-            size_bytes=size_bytes,
-            sha256=sha256,
-            etag=uploaded.etag,
-            **file_user_scope(student),
-        )
-    except FileContextError as exc:
+        if receiver_mode:
+            record, old_keys = receiver_files.replace_receiver_file(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+                storage_key, authoritative_filename, content_type, size_bytes, sha256, uploaded.etag,
+            )
+        else:
+            record, old_keys = replace_uploaded_file(
+                node_instance_id=node_instance_id,
+                student_id=student_id,
+                storage_key=storage_key,
+                original_name=authoritative_filename,
+                content_type=content_type,
+                size_bytes=size_bytes,
+                sha256=sha256,
+                etag=uploaded.etag,
+                **file_user_scope(student),
+            )
+    except (FileContextError, receiver_files.ReceiverFileError) as exc:
         try:
             get_object_storage().delete_object(storage_key)
         except Exception:
@@ -590,12 +620,21 @@ def upload_node_scan(
     file: UploadFile = File(...),
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
+    receiver_mode = is_unified_receiver(student) and not receiver_files.has_student_account(
+        node_instance_id, str(student['userId']), str(student['userGeneration']),
+    )
     try:
-        student_id = student_account_for_actor(node_instance_id, student)
-        context = upload_context_for_actor(node_instance_id, student)
+        if receiver_mode:
+            context = receiver_files.get_upload_context_for_receiver(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+            student_id = None
+        else:
+            student_id = student_account_for_actor(node_instance_id, student)
+            context = upload_context_for_actor(node_instance_id, student)
         if context.upload_mode != "scan_set":
             raise FileContextError("当前节点不支持扫描件")
-    except (KeyError, RosterAccessError, FileContextError) as exc:
+    except (KeyError, RosterAccessError, FileContextError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
     filename = PurePosixPath(str(file.filename or "").replace("\\", "/")).name
     if not filename:
@@ -634,12 +673,18 @@ def upload_node_scan(
     try:
         storage = get_object_storage()
         uploaded = storage.put_object(storage_key, upload_stream, content_type)
+        if receiver_mode:
+            return receiver_files.add_receiver_scan(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+                storage_key, filename, content_type, size_bytes, sha256, uploaded.etag,
+                inspection.page_count,
+            )
         return add_pending_scan(
             node_instance_id, student_id, storage_key, filename, content_type,
             size_bytes, sha256, uploaded.etag, inspection.page_count,
             **file_user_scope(student),
         )
-    except FileContextError as exc:
+    except (FileContextError, receiver_files.ReceiverFileError) as exc:
         try:
             get_object_storage().delete_object(storage_key)
         except Exception:
@@ -660,11 +705,21 @@ def get_node_scans(
     node_instance_id: str,
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
+    receiver_mode = is_unified_receiver(student) and not receiver_files.has_student_account(
+        node_instance_id, str(student['userId']), str(student['userGeneration']),
+    )
     try:
+        if receiver_mode:
+            receiver_files.get_upload_context_for_receiver(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+            return receiver_files.list_receiver_scans(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
         student_id = student_account_for_actor(node_instance_id, student)
         upload_context_for_actor(node_instance_id, student)
         return list_pending_scans(node_instance_id, student_id, **file_user_scope(student))
-    except (KeyError, RosterAccessError, FileContextError) as exc:
+    except (KeyError, RosterAccessError, FileContextError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
 
 
@@ -674,15 +729,26 @@ def remove_node_scan(
     file_id: str,
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, bool]:
+    receiver_mode = is_unified_receiver(student) and not receiver_files.has_student_account(
+        node_instance_id, str(student['userId']), str(student['userGeneration']),
+    )
     try:
-        student_id = student_account_for_actor(node_instance_id, student)
-        upload_context_for_actor(node_instance_id, student)
-        storage_key = delete_pending_scan(
-            node_instance_id, student_id, file_id, **file_user_scope(student),
-        )
+        if receiver_mode:
+            receiver_files.get_upload_context_for_receiver(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+            storage_key = receiver_files.delete_receiver_scan(
+                node_instance_id, str(student['userId']), str(student['userGeneration']), file_id,
+            )
+        else:
+            student_id = student_account_for_actor(node_instance_id, student)
+            upload_context_for_actor(node_instance_id, student)
+            storage_key = delete_pending_scan(
+                node_instance_id, student_id, file_id, **file_user_scope(student),
+            )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="扫描件不存在") from exc
-    except (RosterAccessError, FileContextError) as exc:
+    except (RosterAccessError, FileContextError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
     try:
         get_object_storage().delete_object(storage_key)
@@ -697,13 +763,23 @@ def put_node_scan_order(
     payload: ScanOrderRequest,
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> list[dict[str, object]]:
+    receiver_mode = is_unified_receiver(student) and not receiver_files.has_student_account(
+        node_instance_id, str(student['userId']), str(student['userGeneration']),
+    )
     try:
+        if receiver_mode:
+            receiver_files.get_upload_context_for_receiver(
+                node_instance_id, str(student['userId']), str(student['userGeneration']),
+            )
+            return receiver_files.reorder_receiver_scans(
+                node_instance_id, str(student['userId']), str(student['userGeneration']), payload.fileIds,
+            )
         student_id = student_account_for_actor(node_instance_id, student)
         upload_context_for_actor(node_instance_id, student)
         return reorder_pending_scans(
             node_instance_id, student_id, payload.fileIds, **file_user_scope(student),
         )
-    except (KeyError, RosterAccessError, FileContextError) as exc:
+    except (KeyError, RosterAccessError, FileContextError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
 
 
@@ -714,9 +790,14 @@ def download_node_file(
 ) -> dict[str, object]:
     try:
         if is_unified_receiver(student):
-            record = get_uploaded_file_for_user(
-                file_id, str(student["userId"]), str(student["userGeneration"]),
-            )
+            try:
+                record = get_uploaded_file_for_user(
+                    file_id, str(student["userId"]), str(student["userGeneration"]),
+                )
+            except KeyError:
+                record = receiver_files.get_receiver_uploaded_file_for_user(
+                    file_id, str(student["userId"]), str(student["userGeneration"]),
+                )
         else:
             record = get_uploaded_file_for_download(file_id, legacy_student_account_id(student))
         url = get_object_storage().signed_download_url(

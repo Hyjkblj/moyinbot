@@ -684,6 +684,41 @@ CREATE TABLE IF NOT EXISTS node_template_download_events (
     FOREIGN KEY(template_asset_id, asset_kind) REFERENCES flow_assets(id, asset_kind) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS receiver_uploaded_files (
+    id TEXT PRIMARY KEY,
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    receiver_user_id TEXT NOT NULL,
+    receiver_user_generation TEXT NOT NULL,
+    submission_id TEXT REFERENCES node_submissions(id) ON DELETE SET NULL,
+    storage_key TEXT NOT NULL UNIQUE,
+    original_name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+    sha256 TEXT NOT NULL,
+    etag TEXT NOT NULL,
+    page_count INTEGER NOT NULL DEFAULT 1 CHECK(page_count > 0),
+    display_order INTEGER NOT NULL DEFAULT 0 CHECK(display_order >= 0),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS receiver_template_download_events (
+    node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+    template_asset_id TEXT NOT NULL,
+    receiver_user_id TEXT NOT NULL,
+    receiver_user_generation TEXT NOT NULL,
+    downloaded_at TEXT NOT NULL,
+    PRIMARY KEY(node_instance_id, template_asset_id, receiver_user_id, receiver_user_generation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_receiver_files_node
+    ON receiver_uploaded_files(node_instance_id, receiver_user_id, receiver_user_generation);
+
+CREATE INDEX IF NOT EXISTS idx_receiver_files_submission
+    ON receiver_uploaded_files(submission_id);
+
+CREATE INDEX IF NOT EXISTS idx_receiver_template_download_events
+    ON receiver_template_download_events(node_instance_id, receiver_user_id, receiver_user_generation);
+
 CREATE TRIGGER IF NOT EXISTS memory_graph_uploaded_file_update
 AFTER UPDATE ON student_uploaded_files
 BEGIN
