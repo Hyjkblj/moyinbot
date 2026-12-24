@@ -45,6 +45,19 @@ def resolve_student_account_for_user(node_instance_id: str, user_id: str, user_g
     return int(row["student_account_id"])
 
 
+def resolve_student_account_for_unified_user(user_id: str, user_generation: str) -> int:
+    """Resolve the active student storage account for routes without a node id."""
+    with closing(get_connection()) as connection:
+        row = connection.execute(
+            """SELECT id FROM student_accounts
+               WHERE user_id=? AND user_generation=? AND status='active' AND account_kind='normal'""",
+            (user_id, user_generation),
+        ).fetchone()
+    if row is None:
+        raise FileContextError("当前统一用户没有可用的学生主体")
+    return int(row["id"])
+
+
 def _assert_user_file_assignment(
     connection: Any, node_instance_id: str, student_id: int,
     user_id: str | None, user_generation: str | None,

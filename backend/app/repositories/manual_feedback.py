@@ -138,7 +138,7 @@ def save_feedback(node_instance_id, teacher_id, evidence_hash, revision, remark,
         publish_feedback(connection, node_instance_id, teacher_id, evidence_hash, revision, remark, reviewer)
 
 
-def feedback_download(file_id, *, teacher_id=None, student_id=None):
+def feedback_download(file_id, *, teacher_id=None, student_id=None, user_id=None, user_generation=None):
     with get_connection() as connection:
         file = connection.execute('''SELECT f.*, i.student_account_id, i.flow_version_id,
             v.flow_id, n.node_key FROM audit_manual_feedback_files f
@@ -160,9 +160,14 @@ def feedback_download(file_id, *, teacher_id=None, student_id=None):
                 raise KeyError(file_id)
             assert_student_roster_access(connection, file['flow_id'], file['student_account_id'])
         else:
-            if file['student_account_id'] != student_id:
-                raise KeyError(file_id)
-            assert_student_roster_access(connection, file['flow_id'], student_id)
+            if user_id is not None or user_generation is not None:
+                from app.repositories.receiver_files import assert_receiver_assignment
+
+                assert_receiver_assignment(connection, file['node_instance_id'], str(user_id), str(user_generation))
+            else:
+                if file['student_account_id'] != student_id:
+                    raise KeyError(file_id)
+                assert_student_roster_access(connection, file['flow_id'], student_id)
             visible = connection.execute('SELECT 1 FROM audit_manual_feedback m, json_each(m.files_json) j WHERE m.flow_instance_id = ? AND j.value = ? LIMIT 1', (file['flow_instance_id'], file_id)).fetchone()
             if not visible:
                 raise KeyError(file_id)

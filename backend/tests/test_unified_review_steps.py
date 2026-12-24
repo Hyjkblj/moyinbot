@@ -496,6 +496,28 @@ def test_unified_student_excel_memory_entry_uses_unified_session(env) -> None:
     assert receipt.json()["originalDownloaded"] is True
 
 
+def test_unified_student_presence_progress_and_filling_preview_are_available(env) -> None:
+    teacher, student, _ = env
+    config = {
+        "nodes": [{
+            "id": "form-node", "kind": "form", "title": "基本信息",
+            "requirement": "填写基本信息",
+            "infoFields": [{"id": "name", "label": "姓名", "type": "text", "required": True}],
+        }],
+        "edges": [],
+    }
+    published = publish_flow(teacher, config, name="统一学生进度流程")
+    _, node_id = enter(student, published["flowId"])
+    heartbeat = student.post("/api/student/presence/heartbeat")
+    assert heartbeat.status_code == 200, heartbeat.text
+    assert heartbeat.json()["status"] == "ok"
+    progress = student.get("/api/student/progress-summary")
+    assert progress.status_code == 200, progress.text
+    assert progress.json()["snapshots"]
+    preview = student.get(f"/api/student/node-instances/{node_id}/filling-preview")
+    assert preview.status_code != 422, preview.text
+
+
 def test_unified_teacher_receiver_can_complete_excel_node_manually(env) -> None:
     teacher, _, _ = env
     published = publish_excel_flow(teacher, name="教师接收 Excel 流程")

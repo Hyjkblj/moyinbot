@@ -13,6 +13,7 @@ import uuid
 
 from app.core.database import get_connection
 from app.domain.excel_memory import automatic_excel
+from app.domain.node_assets import reference_assets
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_runtime import pending_node_status
 from app.repositories.branch_state import node_is_ready
@@ -119,6 +120,36 @@ def get_receiver_template(node_instance_id: str, user_id: str, user_generation: 
             raise KeyError(node_instance_id)
         return {**dict(row), "asset_id": asset["id"], "automatic_excel": automatic_excel(config, node),
                 **{key: asset[key] for key in ("storage_key", "original_name", "content_type", "size_bytes")}}
+
+
+def get_receiver_reference(
+    node_instance_id: str, user_id: str, user_generation: str, asset_id: str | None = None,
+) -> dict[str, object]:
+    """Resolve a reference attachment for a receiver without a student account."""
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN")
+        row = _assignment_row(connection, node_instance_id, user_id, user_generation)
+        if row is None:
+            raise ReceiverFileError("当前统一用户无权访问该节点")
+        config = version_config(connection, row["flow_version_id"])
+        node = next((item for item in config["nodes"] if item["id"] == row["node_key"]), None)
+        if node is None:
+            raise KeyError(node_instance_id)
+        asset = next(
+            (item for item in reference_assets(node) if asset_id is None or item["assetId"] == asset_id),
+            None,
+        )
+        if node.get("kind") not in {"file", "confirmation"} or not asset:
+            raise KeyError(node_instance_id)
+        record = connection.execute(
+            """SELECT * FROM flow_assets
+               WHERE asset_kind = 'template' AND id = ? AND flow_id = ? AND node_key = ?""",
+            (asset["assetId"], row["flow_id"], row["node_key"]),
+        ).fetchone()
+        if record is None:
+            raise KeyError(node_instance_id)
+        return dict(record)
 
 
 def receiver_template_downloaded(connection: Any, node_instance_id: str, template_asset_id: str,

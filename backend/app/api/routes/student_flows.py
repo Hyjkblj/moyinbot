@@ -28,6 +28,7 @@ from app.repositories.flow_files import (
     get_upload_context,
     get_upload_context_for_user,
     get_uploaded_file_for_user,
+    resolve_student_account_for_unified_user,
     resolve_student_account_for_user,
     get_uploaded_file_for_download,
     list_pending_scans,
@@ -280,12 +281,15 @@ def get_student_filling_preview(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
-    if is_unified_receiver(student):
-        raise_legacy_capability_gap(student, "memory_fill", "filling_preview")
     if "x-flow-preview-token" in request.headers:
         raise HTTPException(403, "教师预览不提供个人历史参考", headers={"Cache-Control": "no-store"})
+    account_id = (
+        student_account_for_actor(node_instance_id, student)
+        if is_unified_receiver(student)
+        else legacy_student_account_id(student)
+    )
     try:
-        return student_filling_preview(node_instance_id, legacy_student_account_id(student), field_ids)
+        return student_filling_preview(node_instance_id, account_id, field_ids)
     except FillingAccessDenied as exc:
         raise HTTPException(403, "学生身份已失效，请重新登录", headers={"Cache-Control": "no-store"}) from exc
     except FillingRulesNotFound as exc:
@@ -303,8 +307,15 @@ def get_student_filling_preview(
 @router.post("/presence/heartbeat")
 def presence_heartbeat(student: dict = Depends(get_workflow_receiver)) -> dict[str, str]:
     if is_unified_receiver(student):
-        raise_legacy_capability_gap(student, "presence", "heartbeat")
-    record_heartbeat(legacy_student_account_id(student))
+        try:
+            account_id = resolve_student_account_for_unified_user(
+                str(student["userId"]), str(student["userGeneration"]),
+            )
+        except FileContextError:
+            return {"status": "ok"}
+    else:
+        account_id = legacy_student_account_id(student)
+    record_heartbeat(account_id)
     return {"status": "ok"}
 
 
@@ -368,7 +379,17 @@ def workflow_task_error(exc: TaskError) -> HTTPException:
 @router.get("/node-instances/{node_instance_id}/reference/download")
 def download_node_reference(node_instance_id: str, asset_id: str | None = None, student=Depends(get_workflow_receiver)):
     try:
-        record = get_student_reference(node_instance_id, student_account_for_actor(node_instance_id, student), asset_id)
+        if is_unified_receiver(student):
+            try:
+                record = receiver_files.get_receiver_reference(
+                    node_instance_id, str(student["userId"]), str(student["userGeneration"]), asset_id,
+                )
+            except receiver_files.ReceiverFileError:
+                record = get_student_reference(
+                    node_instance_id, student_account_for_actor(node_instance_id, student), asset_id,
+                )
+        else:
+            record = get_student_reference(node_instance_id, student_account_for_actor(node_instance_id, student), asset_id)
         url = get_object_storage().signed_download_url(str(record['storage_key']), str(record['original_name']))
         return {'url': url, 'originalName': record['original_name']}
     except KeyError as exc:
@@ -842,7 +863,13 @@ def student_progress_summary(
     student: Annotated[dict[str, object], Depends(get_workflow_receiver)],
 ) -> dict[str, object]:
     if is_unified_receiver(student):
-        raise_legacy_capability_gap(student, "progress", "student_progress")
+        try:
+            account_id = resolve_student_account_for_unified_user(
+                str(student["userId"]), str(student["userGeneration"]),
+            )
+        except FileContextError:
+            return {"accountId": None, "asOf": utc_now_iso(), "snapshots": []}
+        return list_student_progress(account_id)
     return list_student_progress(legacy_student_account_id(student))
 
 
@@ -1074,7 +1101,7 @@ def save_student_file(kind: str, resource_id: str, asset_id: str | None = None, 
     from starlette.background import BackgroundTask
     from app.repositories.manual_feedback import feedback_download
 
-    if is_unified_receiver(student) and kind not in {"file", "template"}:
+    if is_unified_receiver(student) and kind not in {"file", "template", "reference", "feedback"}:
         raise_legacy_capability_gap(student, kind, "browser_download")
     student_id = None if is_unified_receiver(student) else legacy_student_account_id(student)
     try:
@@ -1105,9 +1132,25 @@ def save_student_file(kind: str, resource_id: str, asset_id: str | None = None, 
             else:
                 record = get_student_template(resource_id, student_id)
         elif kind == 'reference':
-            record = get_student_reference(resource_id, student_id, asset_id)
+            if is_unified_receiver(student):
+                try:
+                    record = receiver_files.get_receiver_reference(
+                        resource_id, str(student["userId"]), str(student["userGeneration"]), asset_id,
+                    )
+                except receiver_files.ReceiverFileError:
+                    record = get_student_reference(
+                        resource_id, student_account_for_actor(resource_id, student), asset_id,
+                    )
+            else:
+                record = get_student_reference(resource_id, student_id, asset_id)
         elif kind == 'feedback':
-            record = feedback_download(resource_id, student_id=student_id)
+            if is_unified_receiver(student):
+                record = feedback_download(
+                    resource_id,
+                    user_id=str(student["userId"]), user_generation=str(student["userGeneration"]),
+                )
+            else:
+                record = feedback_download(resource_id, student_id=student_id)
         else:
             raise HTTPException(404, '文件类型不存在')
     except (KeyError, RosterAccessError, TemplateDownloadError, receiver_files.ReceiverFileError) as exc:

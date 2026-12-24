@@ -419,3 +419,13 @@
 - 本轮验证：`test_unified_review_steps.py`、`test_workflow_capabilities.py`、`test_flow_files_api.py`、`test_unified_management_adapters.py`、`test_excel_memory_jobs.py` 合计 44 项通过，1 个既有 Starlette/httpx 弃用警告。
 
 仍未关闭：学生个人记忆类功能对统一学生主体的完整验收、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（统一学生记忆与下载可用性）
+
+- 统一学生的填写参考预览、在线心跳和学生进度汇总不再直接返回能力缺口：通过统一用户解析活动学生主体后复用既有处理器；教师接收者没有学生主体时，心跳返回成功、进度返回空快照。
+- 浏览器下载支持统一学生和教师接收者的填写参考与反馈附件：参考优先按 receiver 分配读取，反馈附件按 receiver 分配校验；文件、模板、参考、反馈四类下载均不再因统一身份被统一阻断。
+- 教师接收者新增 receiver 填写参考读取；统一学生仍回退历史学生参考读取。
+- 本轮验证：统一学生/教师、能力注册、文件、管理适配和 Excel 状态共 45 项通过，1 个既有 Starlette/httpx 弃用警告；相关模块 `py_compile` 通过。
+- 更宽 legacy workflow 回归仍有既有失败（注册 allowlist 前置、旧断言与当前发布语义不一致），本轮未将其归因于统一角色适配，也未声称全系统回归绿灯。
+
+仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
