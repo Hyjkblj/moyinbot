@@ -43,7 +43,7 @@ import type {
 } from "./types";
 import { makeFileName } from "./utils/fileName";
 import { UnifiedWorkspaceShell, type WorkspaceSection } from "./features/workspace/UnifiedWorkspaceShell";
-import { FlowViewTabs, type FlowView } from "./features/workspace/FlowViewTabs";
+import type { FlowView } from "./features/workspace/flowView";
 
 type AppRoute = {
   processId: string | null;
@@ -903,7 +903,6 @@ export function App() {
         key={flowActorKey}
         identity={receiverIdentity}
         section={section}
-        flowTabs={section === "flows" ? <FlowViewTabs value={flowView} onChange={navigateFlowView} /> : undefined}
         onOpenFlow={async (flowId) => {
           const instance = await workflowApi.enterFlow(flowId);
           setRuntimeInstance(instance);
@@ -935,9 +934,9 @@ export function App() {
   }
 
   if (screen === "academicFlow") {
-    if (!accountSession) return <WorkspaceSectionUnavailable title="教务流程" />;
+    if (!accountSession) return <WorkspaceSectionUnavailable title="我创建的" />;
     if (!academicFlowsLoaded) return <main className="auth-loading-page"><strong>正在读取流程…</strong></main>;
-    if (academicFlowsLoadError) return <WorkspaceSectionUnavailable title="教务流程" message={academicFlowsLoadError} />;
+    if (academicFlowsLoadError) return <WorkspaceSectionUnavailable title="我创建的" message={academicFlowsLoadError} />;
     return (
       <AcademicFlowView
         onImportedProcess={(flow) => {
@@ -1025,13 +1024,12 @@ export function App() {
         }}
         onOpenProcess={openAcademicProcess}
         account={accountSession}
-        flowTabs={<FlowViewTabs value="created" onChange={navigateFlowView} />}
       />
     );
   }
 
   if (screen === "academicFlowDetail") {
-    if (!accountSession) return <WorkspaceSectionUnavailable title="教务流程" />;
+    if (!accountSession) return <WorkspaceSectionUnavailable title="我创建的" />;
     const activeProcess =
       academicProcesses.find((process) => process.id === activeAcademicProcessId) ?? null;
 
@@ -1192,8 +1190,9 @@ export function App() {
         && !assistantIdentity.mustChangePassword
         && (assistantStudent || TEACHER_AUTHENTICATED_SCREENS.includes(screen))}>
       {isUnifiedWorkspace && !blockedWorkspace && screen !== "academicFlowDetail" && screen !== "academicFlowStudentRuntime"
-        ? accountSession ? <UnifiedWorkspaceShell active={activeWorkspaceSection} account={accountSession}
+        ? accountSession ? <UnifiedWorkspaceShell active={activeWorkspaceSection} flowView={flowView} account={accountSession}
             onNavigate={navigateWorkspace}
+            onFlowViewChange={navigateFlowView}
             onLogout={() => void logoutRole(accountSession.accountType)}
             onPasswordChanged={() => completePasswordChange(accountSession.accountType)}
             onProfile={openProfile}

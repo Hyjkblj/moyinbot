@@ -273,3 +273,32 @@
   display: block;
 }
 
+
+/* Nested flow-task views in the workspace rail. */
+.workspace-sidebar .workspace-flow-group { display: grid; gap: 2px; }
+.workspace-sidebar .workspace-flow-group.is-active > .workspace-flow-parent { color: var(--ui-accent); }
+.workspace-sidebar .workspace-flow-subnav { display: grid; gap: 2px; padding: 0 0 4px 30px; }
+.workspace-sidebar .drive-nav .workspace-flow-subnav button {
+  min-height: 34px;
+  height: auto;
+  padding: 6px 12px;
+  border-radius: 8px;
+  color: var(--ui-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.workspace-sidebar .drive-nav .workspace-flow-subnav button:hover:not(:disabled) { background: var(--ui-hover); color: var(--ui-text); }
+.workspace-sidebar .drive-nav .workspace-flow-subnav button[aria-current="page"] {
+  background: var(--ui-accent-fill);
+  color: var(--ui-accent);
+  font-weight: 650;
+}
+@media (min-width: 761px) {
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar .workspace-flow-subnav { display: none; }
+}
+@media (max-width: 900px) and (min-width: 761px) {
+  .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .workspace-flow-group { display: flex; align-items: center; gap: 6px; }
+  .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .workspace-flow-parent { flex: 0 0 auto; }
+  .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .workspace-flow-subnav { display: flex; gap: 4px; padding: 0; }
+  .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .workspace-flow-subnav button { min-height: 40px; }
+}

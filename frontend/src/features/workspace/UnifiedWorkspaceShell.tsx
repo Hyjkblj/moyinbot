@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { StudentAccountMenu } from "../auth/StudentAccountMenu";
 import { TeacherAccountMenu } from "../auth/TeacherAccountMenu";
 import type { AccountSession } from "../auth/authApi";
+import type { FlowView } from "./flowView";
 import { uploadWorkspaceFile } from "../home/workspaceDrive";
 import { PersonalDriveUploadButton } from "../home/PersonalDriveUploadButton";
 import {
@@ -14,9 +15,11 @@ export type WorkspaceSection = "flows" | "memory" | "templates" | "oss";
 
 export function UnifiedWorkspaceShell({
   active,
+  flowView,
   account,
   children,
   onNavigate,
+  onFlowViewChange,
   onLogout,
   onPasswordChanged,
   onProfile,
@@ -25,9 +28,11 @@ export function UnifiedWorkspaceShell({
   unifiedDrive,
 }: {
   active: WorkspaceSection;
+  flowView: FlowView;
   account: AccountSession;
   children: ReactNode;
   onNavigate: (section: WorkspaceSection) => void;
+  onFlowViewChange: (view: FlowView) => void;
   onLogout: () => void;
   onPasswordChanged: () => void;
   onProfile: () => void;
@@ -39,8 +44,7 @@ export function UnifiedWorkspaceShell({
 
   return <WorkspaceSidebarProvider scope={role} className={role === "student" ? "home-page student-account-page student-workspace" : "home-page"}>
     <WorkspaceSidebar brandLabel="墨印" ariaLabel="统一工作台导航" className={role === "student" ? "student-account-sidebar" : ""}>
-      <UnifiedWorkspaceSidebar active={active} onCreateFlow={onCreateFlow}
-        onMyFlows={() => onNavigate("flows")}
+      <UnifiedWorkspaceSidebar active={active} flowView={flowView} onFlowViewChange={onFlowViewChange} onCreateFlow={onCreateFlow}
         onMyMemory={() => onNavigate("memory")}
         onWorkflowTemplates={() => onNavigate("templates")}
         onOssCloud={() => onNavigate("oss")} />

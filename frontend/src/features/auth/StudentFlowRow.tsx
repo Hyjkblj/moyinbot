@@ -8,10 +8,11 @@ const statusLabels: Record<StudentFlowSummary["status"], string> = {
   completed: "已完成", in_progress: "进行中", not_started: "待开始", rejected: "未通过",
 };
 
-export function StudentFlowRow({ flow, opening, disabled, bounds, onOpen, onMove, onDraggingChange }: {
+export function StudentFlowRow({ flow, opening, disabled, canDrag = true, bounds, onOpen, onMove, onDraggingChange }: {
   flow: StudentFlowSummary;
   opening: boolean;
   disabled: boolean;
+  canDrag?: boolean;
   bounds: RefObject<HTMLDivElement | null>;
   onOpen: () => void;
   onMove: (direction: -1 | 1) => void;
@@ -35,15 +36,16 @@ export function StudentFlowRow({ flow, opening, disabled, bounds, onOpen, onMove
       onDragStart={() => { setDragging(true); onDraggingChange(true); }}
       onDragEnd={finishDrag}
     >
-      <button type="button" className="workflow-drag-handle" disabled={disabled}
+      <button type="button" className="workflow-drag-handle" disabled={disabled || !canDrag}
         aria-label={`拖动排序 ${flow.name}`} title="拖动排序；Alt + 上下方向键移动"
         onPointerDown={event => {
-          if (event.button !== 0 || disabled) return;
+          if (event.button !== 0 || disabled || !canDrag) return;
           event.preventDefault();
           controls.start(event);
         }}
         onPointerCancel={() => { controls.cancel(); finishDrag(); }}
         onKeyDown={event => {
+          if (!canDrag) return;
           if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
             event.preventDefault();
             onMove(event.key === "ArrowUp" ? -1 : 1);

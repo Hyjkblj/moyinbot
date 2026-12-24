@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AcademicProcess } from "../../types";
 import { workflowApi, type ServerFlow, type WorkflowGroup } from "../academic-flow/api";
@@ -35,7 +35,6 @@ export function AcademicFlowView({
   account,
   workflowGroups,
   canManageGroups = true,
-  flowTabs,
 }: {
   initiallyCreate?: boolean;
   onCloneProcess: (source: AcademicProcess, name: string) => Promise<AcademicProcess>;
@@ -52,7 +51,6 @@ export function AcademicFlowView({
   account: AccountSession;
   workflowGroups: WorkflowGroup[];
   canManageGroups?: boolean;
-  flowTabs?: ReactNode;
 }) {
   const accountKey = account.userId ?? `${account.accountType}:${account.id}`;
   const storageKey = `academic-flow-collapsed-groups:${accountKey}`;
@@ -478,11 +476,10 @@ export function AcademicFlowView({
       <section className="drive-main">
         <header className="drive-topbar">
           <WorkspaceSidebarTrigger />
-          <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索教务流程" disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索教务流程" value={searchValue} /></label>
+          <label className="drive-search"><WorkflowIcon name="search" /><input aria-label="搜索我创建的流程" disabled={importDialogOpen} onChange={(event) => setSearchValue(event.target.value)} placeholder="搜索我创建的流程" value={searchValue} /></label>
         </header>
-        {flowTabs ? <div className="workspace-flow-tabs-row">{flowTabs}</div> : null}
-        {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="教务流程">
-          <div className="drive-breadcrumb"><strong>教务流程</strong></div>
+        {importDialogOpen ? <Suspense fallback={<p role="status">正在打开文档创建工作区…</p>}><DocumentFlowImport onClose={() => setImportDialogOpen(false)} onCreated={(flow) => { setImportDialogOpen(false); onImportedProcess(flow); }} /></Suspense> : <section className="drive-panel academic-flow-panel" aria-label="我创建的流程">
+          <div className="drive-breadcrumb"><strong>我创建的</strong></div>
           <div className="drive-tools workflow-page-tools">
             <div className="workflow-list-controls" aria-label="流程筛选和排序">
               {listMenuOptions.map(({ key, label, value, options }) => <div className="workflow-control-field" key={key}>

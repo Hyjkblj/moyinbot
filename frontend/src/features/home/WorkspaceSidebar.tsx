@@ -279,12 +279,14 @@ function WorkspaceSidebarCollapseButton() {
   </button>;
 }
 
+import type { FlowView } from "../workspace/flowView";
 export type UnifiedWorkspaceSection = "flows" | "memory" | "templates" | "oss";
 
-export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, onMyMemory, onWorkflowTemplates, onOssCloud, onCreateFlow }: {
+export function UnifiedWorkspaceSidebar({ active, flowView, disabled = false, onFlowViewChange, onMyMemory, onWorkflowTemplates, onOssCloud, onCreateFlow }: {
   active: UnifiedWorkspaceSection;
+  flowView: FlowView;
   disabled?: boolean;
-  onMyFlows?: () => void;
+  onFlowViewChange?: (view: FlowView) => void;
   onMyMemory?: () => void;
   onWorkflowTemplates?: () => void;
   onOssCloud?: () => void;
@@ -292,8 +294,7 @@ export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, o
 }) {
   const { isMobile, closeMobile } = useWorkspaceSidebar();
   const navigate = (callback?: () => void) => { if (disabled || !callback) return; if (isMobile) closeMobile(false); callback(); };
-  const items: Array<[UnifiedWorkspaceSection, string, "flow" | "memory" | "template" | "cloud", (() => void) | undefined]> = [
-    ["flows", "流程", "flow", onMyFlows],
+  const items: Array<[UnifiedWorkspaceSection, string, "memory" | "template" | "cloud", (() => void) | undefined]> = [
     ["memory", "我的记忆", "memory", onMyMemory],
     ["templates", "流程模板", "template", onWorkflowTemplates],
     ["oss", "OSS 云盘", "cloud", onOssCloud],
@@ -305,6 +306,18 @@ export function UnifiedWorkspaceSidebar({ active, disabled = false, onMyFlows, o
       </button>
     </div> : null}
     <nav className="drive-nav unified-workspace-nav" aria-label="统一工作台导航">
+      <div className={`workspace-flow-group${active === "flows" ? " is-active" : ""}`}>
+        <button type="button" className="workspace-flow-parent" disabled={disabled || !onFlowViewChange} onClick={() => navigate(() => onFlowViewChange?.(flowView))}>
+          <DriveNavIcon kind="flow" /><span className="workspace-sidebar-label">流程任务</span>
+        </button>
+        <div className="workspace-flow-subnav" role="group" aria-label="流程任务视图">
+          {([["received", "我办理的"], ["created", "我创建的"]] as const).map(([view, label]) =>
+            <button type="button" key={view} disabled={disabled || !onFlowViewChange}
+              className={active === "flows" && flowView === view ? "is-active" : undefined}
+              aria-current={active === "flows" && flowView === view ? "page" : undefined}
+              onClick={() => navigate(() => onFlowViewChange?.(view))}>{label}</button>)}
+        </div>
+      </div>
       {items.map(([id, label, icon, callback]) => <button key={id} type="button" disabled={disabled || !callback}
         className={active === id ? "selected" : undefined} aria-current={active === id ? "page" : undefined}
         aria-label={label} title={label} onClick={() => navigate(callback)}>

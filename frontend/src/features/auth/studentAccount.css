@@ -133,38 +133,38 @@
   box-sizing: border-box;
   grid-template-columns: 38px minmax(0, 1fr) auto;
 }
-.student-account-page .student-flow-card .academic-flow-copy { display: grid; gap: 2px; }
-.student-account-page .student-flow-card .academic-flow-title { min-width: 0; gap: 8px; margin-bottom: 1px; }
-.student-account-page .student-flow-card .academic-flow-title strong { min-width: 0; flex: 1 1 auto; font-size: 15px; }
-.student-account-page .student-flow-card .student-flow-date {
+.student-flow-card .academic-flow-copy { display: grid; gap: 2px; }
+.student-flow-card .academic-flow-title { min-width: 0; gap: 8px; margin-bottom: 1px; }
+.student-flow-card .academic-flow-title strong { min-width: 0; flex: 1 1 auto; font-size: 15px; }
+.student-flow-card .student-flow-date {
   display: block; color: var(--ui-secondary); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.student-account-page .student-flow-card .student-task-status {
+.student-flow-card .student-task-status {
   justify-self: end; align-self: center; justify-content: center;
   box-sizing: border-box; min-width: 64px; min-height: 28px; padding: 4px 10px;
   border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px;
 }
-.student-account-page .student-flow-card .student-task-status.completed {
+.student-flow-card .student-task-status.completed {
   border-color: #abefc6; background: #ecfdf3; color: #067647;
 }
-.student-account-page .student-flow-card .student-task-status.in_progress {
+.student-flow-card .student-task-status.in_progress {
   border-color: #b2ccff; background: #eff8ff; color: #175cd3;
 }
-.student-account-page .student-flow-card .student-task-status.not_started {
+.student-flow-card .student-task-status.not_started {
   border-color: #d0d5dd; background: #f2f4f7; color: #475467;
 }
-.student-account-page .student-flow-card .student-task-status.rejected {
+.student-flow-card .student-task-status.rejected {
   border-color: #fda29b; background: #fef3f2; color: #b42318;
 }
-.student-account-page .student-flow-card.is-completed .academic-flow-icon {
+.student-flow-card.is-completed .academic-flow-icon {
   background: #dcfce7; color: #15803d;
 }
-.student-account-page .student-flow-card.is-not_started .academic-flow-icon {
+.student-flow-card.is-not_started .academic-flow-icon {
   background: #f2f4f7; color: #475467;
 }
-.student-account-page .student-flow-card[aria-busy="true"] { cursor: wait; opacity: .65; }
-.student-account-page .student-flow-card:focus-visible { outline-offset: -3px; }
+.student-flow-card[aria-busy="true"] { cursor: wait; opacity: .65; }
+.student-flow-card:focus-visible { outline-offset: -3px; }
 .student-account-page .student-flow-skeleton-row {
   grid-template-columns: 38px 40px minmax(0, 1fr) auto 36px;
   grid-template-areas: "grip icon info status arrow";
@@ -186,7 +186,7 @@
 .student-account-page .student-account-empty { display: grid; justify-items: center; gap: 16px; padding: 56px 20px; border: 0; border-radius: 0; background: transparent; font-size: 14px; }
 .student-account-empty button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--ui-control-border); border-radius: var(--ui-radius-control); color: #175cd3; background: #fff; font: inherit; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
-  .student-account-page .student-flow-card { transition: none; }
+  .student-flow-card { transition: none; }
 }
 
 @media (max-width: 900px) {
@@ -303,15 +303,15 @@
     grid-template-areas: "grip icon info" ". status status";
     gap: 10px; padding: 6px 12px;
   }
-  .student-account-page .student-flow-card .academic-flow-title { flex-wrap: wrap; }
-  .student-account-page .student-flow-card .academic-flow-title strong { flex-basis: 100%; }
+  .student-flow-card .academic-flow-title { flex-wrap: wrap; }
+  .student-flow-card .academic-flow-title strong { flex-basis: 100%; }
   .student-account-page .student-flow-card .academic-flow-icon { width: 32px; height: 32px; align-self: start; }
   .student-flow-skeleton-icon { width: 32px; height: 32px; align-self: start; }
   .student-account-page .student-flow-skeleton-arrow { display: none; }
 }
 
 /* Same three-part card structure as the teacher list. Motion owns transforms. */
-.student-account-page .student-flow-card {
+.student-flow-card {
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 .student-account-page .student-flow-card .academic-flow-open { cursor: pointer; padding: 0; }
@@ -329,5 +329,5 @@
   .student-account-page .student-flow-card .academic-flow-open { min-height: 46px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .student-account-page .student-flow-card { transition: none; }
+  .student-flow-card { transition: none; }
 }
