@@ -305,6 +305,63 @@ def _current(connection, target, *, recheck=False):
     return job
 
 
+def _receiver_target(node_id, user_id, user_generation):
+    """Build an Excel target for a unified receiver with no legacy student account."""
+    from app.repositories import receiver_files
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN")
+        # The receiver template gate is enforced by the bridge upload, so the
+        # memory state must stay readable before the first template download.
+        record = receiver_files.get_upload_context_for_receiver(
+            node_id, user_id, user_generation, require_template=False,
+        )
+        config = version_config(connection, record.flow_version_id)
+        node = node_by_key(config, record.node_key)
+        if not automatic_excel(config, node):
+            raise KeyError(record.node_key)
+        published = connection.execute(
+            "SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=?",
+            (record.flow_version_id,),
+        ).fetchone()
+        template = node.get("templateAsset")
+        asset = get_node_template(connection, record.flow_id, node)
+        if asset is None:
+            raise KeyError(record.node_key)
+        row = connection.execute("SELECT sha256 FROM flow_assets WHERE id=?", (asset["id"],)).fetchone()
+        if row is None:
+            raise KeyError(asset["id"])
+        if (asset["original_name"], asset["size_bytes"], row["sha256"]) != (
+            template["originalName"], template["sizeBytes"], template["sha256"]
+        ):
+            raise StateConflict("发布模板已变化")
+        assignment = connection.execute(
+            """SELECT r.assignment_revision FROM flow_instances i
+               JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=?
+               WHERE i.id=?""",
+            (record.flow_id, record.flow_instance_id),
+        ).fetchone()
+    subject = f"user:{user_id}:{user_generation}"
+    scope = digest([record.flow_version_id, node["id"]])
+    artifact_scope = f"pending-{digest([record.flow_version_id, node['id'], subject])[:32]}"
+    return {
+        "key": f"subjects/{subject}/excelMemory/jobs/{scope}",
+        "receiptPrefix": f"subjects/{subject}/excelMemory/receipts/{scope}/",
+        "subject": subject, "accountId": subject, "versionId": record.flow_version_id,
+        "taskVersionId": record.flow_version_id, "nodeKey": node["id"],
+        "assignmentRevision": assignment["assignment_revision"] if assignment else None,
+        "instanceNodeId": record.node_instance_id,
+        "artifactNodeId": record.node_instance_id, "flowInstanceId": record.flow_instance_id,
+        "nodeStatus": record.status, "flowId": record.flow_id,
+        "ownerId": published["owner_id"] if published else "", "node": node,
+        "template": {"fileId": asset["id"], "fileName": asset["original_name"],
+                     "sizeBytes": asset["size_bytes"], "sha256": row["sha256"],
+                     "storageKey": asset["storage_key"]},
+        "templateFingerprint": digest([template, node.get("memoryFill")]),
+        "receiver": {"userId": user_id, "userGeneration": user_generation},
+    }
+
+
 def _open_target(connection, node_id, account_id):
     record = get_student_template(node_id, account_id)
     return _node_target(connection, account_id, record["flow_version_id"], record["node_key"])
@@ -328,6 +385,14 @@ def _view(target, job):
          "memoryHeaders": artifact.get("memoryHeaders", [])}
         if artifact else None
     )}
+
+
+@command
+def read_receiver_state(node_id, user_id, user_generation):
+    target = _receiver_target(node_id, user_id, user_generation)
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        return _view(target, _current(connection, target))
 
 
 @command
@@ -377,7 +442,68 @@ def prepare_download(node_id, account_id, kind):
 
 
 @command
+def retry_receiver_failed(node_id, user_id, user_generation):
+    target = _receiver_target(node_id, user_id, user_generation)
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        job = _retry_failed_job(target)
+        return _view(target, job)
+
+
+@command
+def prepare_receiver_download(node_id, user_id, user_generation, kind):
+    target = _receiver_target(node_id, user_id, user_generation)
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        job = _current(connection, target, recheck=kind == "copy")
+        file = _file(target, job, kind)
+        tx = current_state()
+        secret = tx.get("control/excelMemoryDownloadKey")
+        if not secret:
+            secret = secrets.token_hex(32)
+            tx.put("control/excelMemoryDownloadKey", secret)
+        expiration = _later(900)
+        token = expiration + "|" + _ticket(secret, _receipt_key(target, file, kind), expiration)
+        return {**file, "token": token}
+
+
+@command
+def acknowledge_receiver(node_id, user_id, user_generation, kind, token=None, file_id=None):
+    target = _receiver_target(node_id, user_id, user_generation)
+    tx = current_state()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        job = _current(connection, target, recheck=kind == "copy")
+        file = _file(target, job, kind)
+        key = _receipt_key(target, file, kind)
+        existing = tx.get(key)
+        if file_id is not None:
+            if kind != "copy" or file["fileId"] != file_id or not existing:
+                raise StateConflict("请下载并核对当前版本的记忆填写副本")
+            tx.put(key, {**existing, "confirmedAt": utc_now_iso()})
+        else:
+            expiration, _, signature = (token or "").partition("|")
+            secret = tx.get("control/excelMemoryDownloadKey")
+            if (not secret or expiration <= utc_now_iso() or not signature.isascii()
+                    or not hmac.compare_digest(signature, _ticket(secret, key, expiration))):
+                raise StateConflict("下载回执已失效，请重新下载")
+            tx.put(key, existing or {"downloadedAt": utc_now_iso()})
+            if kind == "original":
+                connection.execute(
+                    """INSERT INTO receiver_template_download_events
+                       (node_instance_id, template_asset_id, receiver_user_id, receiver_user_generation, downloaded_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(node_instance_id, template_asset_id, receiver_user_id, receiver_user_generation)
+                       DO UPDATE SET downloaded_at=excluded.downloaded_at""",
+                    (node_id, file["fileId"], user_id, user_generation, utc_now_iso()),
+                )
+        return _view(target, job)
+
+
+@command
 def acknowledge(node_id, account_id, kind, token=None, file_id=None):
+
+
     tx = current_state()
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")

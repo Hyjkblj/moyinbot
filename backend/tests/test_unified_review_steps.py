@@ -648,6 +648,89 @@ def test_unified_receiver_can_download_reference_asset(env) -> None:
         receiver.close()
 
 
+def publish_auto_excel_flow(teacher: TestClient, *, name: str) -> dict:
+    flow = teacher.post("/api/workflows", json={"name": name}).json()
+    config = {
+        "nodes": [{
+            "id": "excel-node", "kind": "file", "title": "记忆填写",
+            "requirement": "下载模板并填写", "infoFields": [], "fileExtensions": "xlsx",
+        }],
+        "edges": [],
+    }
+    draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    workbook = Workbook()
+    workbook.active["A1"] = "姓名"
+    workbook.active["B1"] = ""
+    output = BytesIO()
+    workbook.save(output)
+    uploaded = teacher.post(
+        f"/api/workflows/{flow['id']}/nodes/excel-node/template",
+        files={"file": ("记忆填写模板.xlsx", output.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    roster = teacher.post(
+        f"/api/workflows/{flow['id']}/roster/import",
+        json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
+    )
+    assert roster.status_code == 200, roster.text
+    published = teacher.post(f"/api/workflows/{flow['id']}/publish")
+    assert published.status_code == 201, published.text
+    return published.json()
+
+
+def test_unified_teacher_receiver_excel_memory_state(env) -> None:
+    teacher, _, _ = env
+    published = publish_auto_excel_flow(teacher, name="教师自动Excel流程")
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        _, node_id = enter(receiver, published["flowId"])
+        state = receiver.get(f"/api/student/node-instances/{node_id}/excel-memory")
+        assert state.status_code == 200, state.text
+        assert state.json()["status"] == "queued"
+        downloaded = receiver.get(f"/api/student/node-instances/{node_id}/excel-memory/original/file")
+        assert downloaded.status_code == 200, downloaded.text
+        ticket = downloaded.headers["X-Excel-Download-Receipt"]
+        receipt = receiver.post(
+            f"/api/student/node-instances/{node_id}/excel-memory/original/receipt",
+            json={"token": ticket},
+        )
+        assert receipt.status_code == 200, receipt.text
+        assert receipt.json()["originalDownloaded"] is True
+        with get_connection() as connection:
+            assert connection.execute(
+                """SELECT 1 FROM receiver_template_download_events WHERE node_instance_id=?""",
+                (node_id,),
+            ).fetchone() is not None
+    finally:
+        receiver.close()
+
+
+def test_unified_student_can_create_and_publish_task(env) -> None:
+    _, student, _ = env
+    flow = student.post("/api/workflows", json={"name": "学生发布流程"})
+    assert flow.status_code == 201, flow.text
+    flow_id = flow.json()["id"]
+    config = {
+        "nodes": [{
+            "id": "form-node", "kind": "form", "title": "填写信息",
+            "requirement": "填写基本信息", "infoFields": ["姓名"],
+        }],
+        "edges": [],
+    }
+    draft = student.put(f"/api/workflows/{flow_id}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    roster = student.post(
+        f"/api/workflows/{flow_id}/roster/import",
+        json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
+    )
+    assert roster.status_code == 200, roster.text
+    published = student.post(f"/api/workflows/{flow_id}/publish")
+    assert published.status_code == 201, published.text
+    assert published.json()["versionNo"] == 1
+
+
 def test_unified_teacher_receiver_can_complete_manual_review(env) -> None:
     teacher, _, _ = env
     config = {

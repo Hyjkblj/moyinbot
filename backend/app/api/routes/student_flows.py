@@ -1040,12 +1040,24 @@ def _excel_error(exc):
     return runtime_error(exc)
 
 
+def receiver_excel_target(node_id: str, student: dict[str, object]) -> tuple[str, str] | None:
+    """Return the unified user pair when a receiver has no legacy student account."""
+    if not is_unified_receiver(student):
+        return None
+    if receiver_files.has_student_account(node_id, str(student["userId"]), str(student["userGeneration"])):
+        return None
+    return str(student["userId"]), str(student["userGeneration"])
+
+
 @router.get("/node-instances/{node_id}/excel-memory")
 def excel_memory_state(node_id: str, response: Response, student=Depends(get_workflow_receiver)):
     response.headers["Cache-Control"] = "no-store"
     try:
+        receiver = receiver_excel_target(node_id, student)
+        if receiver is not None:
+            return excel_memory_jobs.read_receiver_state(node_id, *receiver)
         return excel_memory_jobs.read_state(node_id, student_account_for_actor(node_id, student))
-    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError, receiver_files.ReceiverFileError) as exc:
         raise _excel_error(exc) from exc
 
 
@@ -1055,8 +1067,11 @@ def retry_excel_memory(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
+        receiver = receiver_excel_target(node_id, student)
+        if receiver is not None:
+            return excel_memory_jobs.retry_receiver_failed(node_id, *receiver)
         return excel_memory_jobs.retry_failed(node_id, student_account_for_actor(node_id, student))
-    except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
+    except (KeyError, RosterAccessError, StateUnavailable, ValueError, receiver_files.ReceiverFileError) as exc:
         raise _excel_error(exc) from exc
 
 
@@ -1066,7 +1081,10 @@ def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_work
     from app.services.memory_fill_artifacts import _verified_template
 
     try:
-        file = excel_memory_jobs.prepare_download(node_id, student_account_for_actor(node_id, student), kind)
+        receiver = receiver_excel_target(node_id, student)
+        file = (excel_memory_jobs.prepare_receiver_download(node_id, *receiver, kind)
+                if receiver is not None
+                else excel_memory_jobs.prepare_download(node_id, student_account_for_actor(node_id, student), kind))
         data = _verified_template(get_object_storage(), file["storageKey"], file)
     except (KeyError, RosterAccessError, StateUnavailable, ValueError, ObjectStorageError) as exc:
         raise _excel_error(exc) from exc
@@ -1079,6 +1097,9 @@ def download_excel_memory_file(node_id: str, kind: str, student=Depends(get_work
 def acknowledge_excel_download(node_id: str, kind: str, payload: ExcelDownloadReceipt,
                                student=Depends(get_workflow_receiver)):
     try:
+        receiver = receiver_excel_target(node_id, student)
+        if receiver is not None:
+            return excel_memory_jobs.acknowledge_receiver(node_id, *receiver, kind, token=payload.token)
         return excel_memory_jobs.acknowledge(node_id, student_account_for_actor(node_id, student), kind, token=payload.token)
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
         raise _excel_error(exc) from exc

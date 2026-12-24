@@ -177,7 +177,9 @@ def record_receiver_template_download(node_instance_id: str, template_asset_id: 
         )
 
 
-def get_upload_context_for_receiver(node_instance_id: str, user_id: str, user_generation: str) -> ReceiverUploadContext:
+def get_upload_context_for_receiver(
+    node_instance_id: str, user_id: str, user_generation: str, *, require_template: bool = True,
+) -> ReceiverUploadContext:
     with get_connection() as connection:
         connection.execute("BEGIN")
         row = _assignment_row(connection, node_instance_id, user_id, user_generation)
@@ -197,7 +199,7 @@ def get_upload_context_for_receiver(node_instance_id: str, user_id: str, user_ge
         if state != "available" or row["status"] not in {"available", "draft", "rejected", "scheduled", "locked", "expired", "audit_error"}:
             raise ReceiverFileError("当前节点尚未开放或已截止")
         template = get_node_template(connection, row["flow_id"], node)
-        if template and not receiver_template_downloaded(
+        if require_template and template and not receiver_template_downloaded(
             connection, row["id"], template["id"], user_id, user_generation
         ):
             raise ReceiverFileError("请先下载当前节点模板")
