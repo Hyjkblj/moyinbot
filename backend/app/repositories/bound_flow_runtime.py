@@ -9,11 +9,20 @@ from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_s
 from app.domain.answer_sheet_context import capture_context
 from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
 from app.repositories.answer_sheet_keys import get_version_answer_key
+from app.domain.file_review_steps import structured_steps
 from app.domain.node_assets import node_asset_references
 from app.domain.task_access import TaskError, may_show_publisher_result
+from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_capabilities import capability_diagnostics
-from app.domain.workflow_runtime import pending_node_status
+from app.domain.workflow_runtime import pending_node_status, validate_confirmation_scan_filenames
 from app.repositories.branch_state import resolve_routes, sync_branch_states
+from app.repositories.flow_files import (
+    FileContextError,
+    attach_uploaded_file,
+    attach_uploaded_files,
+    get_pending_scans_for_submit,
+)
+from app.repositories.flow_templates import get_version_template_original_name
 from app.repositories.flow_runtime_state import (
     advance_downstream, complete_flow_if_ready, effective_deadline, initialize_node_instances, version_config,
 )
@@ -69,7 +78,8 @@ def unsupported_capability_diagnostics(config):
             continue
         node_id = str(node.get("id", "unknown"))
         kind = node.get("kind")
-        if node.get("scanAuditEnabled") is True:
+        review_steps = node.get("fileReviewSteps")
+        if node.get("scanAuditEnabled") is True and not review_steps:
             add_feature(node_id, kind, "scan_audit", "scan_audit")
         # Template downloads are handled by the unified executor. Keep blocking
         # content/reference assets until their processors are implemented.
@@ -81,11 +91,10 @@ def unsupported_capability_diagnostics(config):
         if enabled(node, "requirement"):
             add_feature(node_id, kind, "requirement", "node_requirement")
         if node.get("autoApprove") is False or node.get("manualReview") is True:
-            add_feature(node_id, kind, "manual_review", "review_assignment")
-        if node.get("auditScriptId"):
+            if not (kind in {"file", "confirmation"} and review_steps):
+                add_feature(node_id, kind, "manual_review", "review_assignment")
+        if node.get("auditScriptId") and not review_steps:
             add_feature(node_id, kind, "audit_script", "audit_script")
-        if node.get("fileReviewSteps"):
-            add_feature(node_id, kind, "file_review", "file_review")
         if node.get("memoryFill") is not None:
             add_feature(node_id, kind, "memory_prefill", "memory_prefill")
     return diagnostics
@@ -145,7 +154,7 @@ def enter(user, flow_id):
 def write_node(user, node_id, payload, expected_revision, *, operation=None):
     with task_transaction(user, write=True) as db:
         row = db.execute(
-            "SELECT i.id AS instance_id, i.student_account_id, v.id AS version_id" + ASSIGNMENTS
+            "SELECT i.id AS instance_id, i.student_account_id, v.id AS version_id, v.flow_id AS flow_id, r.assignment_revision AS assignment_revision" + ASSIGNMENTS
             + " AND EXISTS(SELECT 1 FROM node_instances WHERE id=? AND flow_instance_id=i.id)",
             (*pair(user), node_id),
         ).fetchone()
@@ -157,6 +166,9 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         sync_branch_states(db, instance_id, config)
         state = db.execute("SELECT * FROM node_instances WHERE id=?", (node_id,)).fetchone()
         node = next(node for node in config["nodes"] if node["id"] == state["node_key"])
+        review_steps = node.get("fileReviewSteps") if isinstance(node.get("fileReviewSteps"), list) else None
+        structured_review = bool(review_steps and structured_steps(node))
+        uploaded_scans: list[dict] = []
         deadline = effective_deadline(db, instance_id, row["version_id"], state["node_key"])
         _, _, ready = resolve_routes(db, instance_id, config)
         status = pending_node_status(state["node_key"] in ready, node.get("startAt"), deadline, kind=node["kind"])
@@ -206,6 +218,44 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                 raise TaskError(422, "INVALID_SUBMISSION", "请确认后再提交")
             if node["kind"] in {"confirmation", "announcement"}:
                 payload = {"confirmed": True}
+            if node["kind"] == "confirmation" and confirmation_requires_scans(node):
+                duplicate = db.execute(
+                    "SELECT payload_snapshot FROM node_submissions WHERE node_instance_id=? AND idempotency_key=?",
+                    (node_id, operation),
+                ).fetchone()
+                if duplicate:
+                    return instance_id
+                account_id = row["student_account_id"]
+                if account_id is None:
+                    raise TaskError(
+                        422, "UNSUPPORTED_CAPABILITY", "当前确认节点缺少历史接收主体映射",
+                    )
+                uploaded_scans = get_pending_scans_for_submit(db, node_id, int(account_id))
+                if not uploaded_scans:
+                    raise TaskError(422, "FILE_REQUIRED", "请先上传扫描件")
+                template_filename = get_version_template_original_name(
+                    db, row["version_id"], node["id"],
+                )
+                try:
+                    validate_confirmation_scan_filenames(
+                        [str(item["original_name"]) for item in uploaded_scans],
+                        template_filename,
+                    )
+                except ValueError as exc:
+                    raise TaskError(409, "INVALID_SUBMISSION", str(exc)) from exc
+                payload = {
+                    "scans": [
+                        {
+                            "fileId": item["id"],
+                            "name": item["original_name"],
+                            "size": item["size_bytes"],
+                            "type": item["content_type"],
+                            "pageCount": item["page_count"],
+                            "order": item["display_order"],
+                        }
+                        for item in uploaded_scans
+                    ],
+                }
             if node["kind"] == "file":
                 file_value = payload.get("file")
                 file_id = file_value.get("fileId") if isinstance(file_value, dict) else None
@@ -290,7 +340,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                 form_values=form_values,
                 context=context,
             )
-        if status != "available" or state["status"] not in {"available", "draft", "locked", "scheduled", "expired"}:
+        if (
+            status != "available"
+            or state["status"] not in {"available", "draft", "locked", "scheduled", "expired", "rejected"}
+            or (state["status"] == "audit_error" and node["kind"] not in {"file", "confirmation"})
+        ):
             raise TaskError(409, "NODE_NOT_EDITABLE", "当前节点不可提交或保存")
         draft = db.execute("SELECT revision FROM node_drafts WHERE node_instance_id=?", (node_id,)).fetchone()
         revision = draft["revision"] if draft else 0
@@ -316,13 +370,19 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         else:
             attempt = state["attempt_no"] + 1
             submission_id = str(uuid4())
+            if review_steps:
+                submission_status = "reviewing"
+            elif node["kind"] == "file" and "fileReviewSteps" in node:
+                submission_status = "approved"
+            else:
+                submission_status = "approved" if node.get("autoApprove", True) else "reviewing"
             db.execute(
                 """INSERT INTO node_submissions
                    (id,node_instance_id,attempt_no,idempotency_key,payload_snapshot,status,submitted_at,
                     acceptance_kind,result_disclosure_json)
-                   VALUES (?,?,?,?,?,'approved',?,'self_submitted',?)""",
+                   VALUES (?,?,?,?,?,?,?,'self_submitted',?)""",
                 (
-                    submission_id, node_id, attempt, operation, snapshot, now,
+                    submission_id, node_id, attempt, operation, snapshot, submission_status, now,
                     json.dumps({
                         "resultVisibility": node.get("resultVisibility"),
                         "taskVersionId": row["version_id"],
@@ -338,18 +398,73 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
                     (json.dumps(context, ensure_ascii=False, sort_keys=True), submission_id),
                 )
+            if review_steps:
+                db.execute(
+                    "INSERT INTO audit_runs (submission_id, steps_json, status) VALUES (?, ?, 'active')",
+                    (submission_id, json.dumps(review_steps, ensure_ascii=False, sort_keys=True)),
+                )
+                if structured_review:
+                    from app.repositories.file_review_tasks import enqueue_steps
+
+                    try:
+                        enqueue_steps(db, submission_id, node, now)
+                    except ValueError as exc:
+                        raise TaskError(409, "AUDIT_UNAVAILABLE", str(exc)) from exc
+                elif "ai" in review_steps and node.get("auditScriptId"):
+                    from app.repositories.audit_jobs import create_audit_job
+                    from app.repositories.audit_policies import (
+                        AuditPolicyConflictError,
+                        resolve_effective_audit_binding,
+                    )
+                    from app.services.audit_script_catalog import AuditScriptCatalogError
+                    from app.services.audit_script_parameters import AuditScriptParameterError
+
+                    try:
+                        binding = resolve_effective_audit_binding(
+                            db, str(row["flow_id"]), str(node["id"]),
+                            str(node["auditScriptId"]), row["version_id"],
+                        )
+                    except (
+                        AuditPolicyConflictError,
+                        AuditScriptCatalogError,
+                        AuditScriptParameterError,
+                    ) as exc:
+                        raise TaskError(409, "AUDIT_UNAVAILABLE", str(exc)) from exc
+                    create_audit_job(
+                        db,
+                        submission_id=submission_id,
+                        node_instance_id=node_id,
+                        flow_id=str(row["flow_id"]),
+                        node_key=str(node["id"]),
+                        script_id=str(binding["scriptId"]),
+                        script_generation=int(binding["scriptGeneration"]),
+                        script_content_hash=str(binding["scriptContentHash"]),
+                        policy_generation=int(binding["policyGeneration"]),
+                        policy_hash=str(binding["policyHash"]),
+                        script_params=dict(binding["params"]),
+                        script_settings=dict(binding["settings"]),
+                        now=now,
+                    )
             db.execute("DELETE FROM node_drafts WHERE node_instance_id=?", (node_id,))
             db.execute(
-                "UPDATE node_instances SET status='approved',attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",
-                (attempt, now, now, node_id),
+                "UPDATE node_instances SET status=?,attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",
+                (submission_status, attempt, now, now if submission_status == "approved" else None, node_id),
             )
             if node["kind"] == "file":
-                db.execute(
-                    "UPDATE student_uploaded_files SET submission_id=? WHERE id=? AND submission_id IS NULL",
-                    (submission_id, str(payload["file"]["fileId"])),
-                )
-            advance_downstream(db, instance_id, row["version_id"], config)
-            complete_flow_if_ready(db, instance_id, now)
+                try:
+                    attach_uploaded_file(db, str(payload["file"]["fileId"]), submission_id)
+                except FileContextError as exc:
+                    raise TaskError(409, "FILE_NOT_AVAILABLE", str(exc)) from exc
+            if uploaded_scans:
+                try:
+                    attach_uploaded_files(
+                        db, [str(item["id"]) for item in uploaded_scans], submission_id,
+                    )
+                except FileContextError as exc:
+                    raise TaskError(409, "FILE_NOT_AVAILABLE", str(exc)) from exc
+            if submission_status == "approved":
+                advance_downstream(db, instance_id, row["version_id"], config)
+                complete_flow_if_ready(db, instance_id, now)
             task = db.execute("SELECT * FROM flows WHERE id=(SELECT flow_id FROM flow_versions WHERE id=?)",
                               (row["version_id"],)).fetchone()
             assignment = db.execute("SELECT * FROM flow_roster_entries WHERE id=(SELECT assignment_id FROM flow_instances WHERE id=?)",

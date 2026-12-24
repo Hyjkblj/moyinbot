@@ -42,7 +42,8 @@ def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_sco
 
 def _version(connection, version_id, node_key, teacher_id, reviewer=None):
     version = connection.execute(
-        """SELECT v.* FROM flow_versions v JOIN flows f ON f.id = v.flow_id
+        """SELECT v.*, f.owner_id, f.visibility, f.visibility_org_ids_json
+           FROM flow_versions v JOIN flows f ON f.id = v.flow_id
            WHERE v.id = ? AND (
              (v.status = 'published' AND (f.owner_id = ? OR (? IS NOT NULL AND f.visibility = 'organization'))) OR
              (v.status = 'preview' AND EXISTS (

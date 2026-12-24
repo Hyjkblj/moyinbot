@@ -4,7 +4,6 @@ import json
 import uuid
 
 from app.domain.memory_consistency import SCRIPT_ID as CONSISTENCY_SCRIPT_ID
-from app.domain.memory_consistency import private_submission
 
 from app.domain.node_assets import asset_entries
 
@@ -15,7 +14,11 @@ from app.services.notification_events import enqueue_review_event
 
 
 def has_manual_review(node):
-    return (not private_submission(node) and node.get('kind') in {'file', 'confirmation'}
+    # Explicit manual steps are the approval mapping for both file and confirmation
+    # nodes. Do not infer privacy from the node kind here: a file node without a
+    # manual step stays automatic, while a configured manual step is a deliberate
+    # publisher decision to let an authorized reviewer see the material.
+    return (node.get('kind') in {'file', 'confirmation'}
             and any(step_kind(step) == 'manual' for step in node.get('fileReviewSteps', [])))
 
 
@@ -72,6 +75,8 @@ def finish_step(connection, submission_id, kind, passed, now):
         advance_downstream(connection, row['flow_instance_id'], row['flow_version_id'], config)
         if completed:
             complete_flow_if_ready(connection, row['flow_instance_id'], now)
+            from app.repositories.unified_task_completion import record_task_completed
+            record_task_completed(connection, row['flow_instance_id'], now)
     return True
 
 

@@ -271,6 +271,8 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
                 config = version_config(connection, job["flow_version_id"])
                 advance_downstream(connection, job["flow_instance_id"], job["flow_version_id"], config)
                 complete_flow_if_ready(connection, job["flow_instance_id"], now)
+                from app.repositories.unified_task_completion import record_task_completed
+                record_task_completed(connection, job["flow_instance_id"], now)
             if updated == 1:
                 review_capture = (
                     int(job["student_account_id"]), str(job["node_instance_id"]),
@@ -386,6 +388,8 @@ def manual_approve_audit_job(
             config,
         )
         complete_flow_if_ready(connection, str(row["flow_instance_id"]), now)
+        from app.repositories.unified_task_completion import record_task_completed
+        record_task_completed(connection, str(row["flow_instance_id"]), now)
         connection.execute(
             """
             INSERT INTO audit_logs

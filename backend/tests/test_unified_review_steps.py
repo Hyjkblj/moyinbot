@@ -1,0 +1,365 @@
+"""Unified file and confirmation review steps, resubmission and completion events."""
+
+import base64
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.routes import manual_reviews, student_flows, workflows
+from app.core.config import settings
+from app.core.database import get_connection
+from app.core.extension_state import shutdown_existing
+from app.main import app
+from app.services.security import create_student_session, utc_now_iso
+from tests.teacher_auth_helpers import login_teacher, provision_teacher
+
+
+ONE_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+class FakeObjectStorage:
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+
+    def put_object(self, key, fileobj, content_type):
+        self.objects[key] = fileobj.read()
+        return type("Upload", (), {"etag": "fake-etag"})()
+
+    def delete_object(self, key):
+        self.objects.pop(key, None)
+
+    def signed_download_url(self, key, filename):
+        return f"https://download.invalid/{key}?name={filename}"
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, TestClient, FakeObjectStorage]]:
+    settings.database_path = str(tmp_path / "test.db")
+    monkeypatch.setattr(settings, "unified_identity_read", True)
+    monkeypatch.setattr(settings, "unified_identity_write", True)
+    monkeypatch.setattr(settings, "unified_task_private", True)
+    storage = FakeObjectStorage()
+    monkeypatch.setattr(student_flows, "get_object_storage", lambda: storage, raising=False)
+    monkeypatch.setattr(workflows, "get_object_storage", lambda: storage, raising=False)
+    monkeypatch.setattr(manual_reviews, "get_object_storage", lambda: storage, raising=False)
+    with TestClient(app) as teacher:
+        provision_teacher(employee_no="14001", name="测试教师")
+        login_teacher(teacher, employee_no="14001", name="测试教师")
+        student_id = seed_student("20260091", "审核学生")
+        student = unified_student_client(student_id)
+        try:
+            yield teacher, student, storage
+        finally:
+            student.close()
+            shutdown_existing()
+
+
+def seed_student(student_no: str, name: str) -> int:
+    now = utc_now_iso()
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """INSERT INTO student_accounts
+               (student_no, name, password_hash, phone, status, account_kind, created_at, updated_at)
+               VALUES (?, ?, 'fixture', '18800000000', 'active', 'normal', ?, ?)""",
+            (student_no, name, now, now),
+        )
+        return int(cursor.lastrowid)
+
+
+def unified_student_client(student_id: int) -> TestClient:
+    client = TestClient(app, base_url="https://testserver")
+    with get_connection() as connection:
+        token = create_student_session(connection, student_id)
+    client.cookies.set("oa_session", token)
+    response = client.post("/api/auth/user-session", json={"credentialChoice": "student"})
+    assert response.status_code == 200, response.text
+    return client
+
+
+def teacher_id() -> int:
+    with get_connection() as connection:
+        return int(connection.execute(
+            "SELECT id FROM teacher_accounts WHERE employee_no='14001'"
+        ).fetchone()["id"])
+
+
+def seed_model_card() -> None:
+    with get_connection() as connection:
+        connection.execute(
+            """INSERT INTO audit_model_cards
+               (id, vendor, name, api_url, encrypted_api_key, model, updated_at, owner_teacher_id)
+               VALUES ('card-1', 'custom', '测试视觉模型', 'https://example.invalid/v1',
+                       'fixture-key', 'vision-fixture', ?, ?)""",
+            (utc_now_iso(), teacher_id()),
+        )
+
+
+def publish_flow(teacher: TestClient, config: dict, *, name: str, template: tuple[str, str] | None = None) -> dict:
+    flow = teacher.post("/api/workflows", json={"name": name}).json()
+    draft = teacher.put(f"/api/workflows/{flow['id']}/draft", json={"config": config})
+    assert draft.status_code == 200, draft.text
+    if template is not None:
+        node_id, original_name = template
+        uploaded = teacher.post(
+            f"/api/workflows/{flow['id']}/nodes/{node_id}/template",
+            files={"file": (original_name, b"template-content",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+    roster = teacher.post(
+        f"/api/workflows/{flow['id']}/roster/import",
+        json={"entries": [{"studentNo": "20260091", "name": "审核学生"}], "sourceFileName": "名单.xlsx"},
+    )
+    assert roster.status_code == 200, roster.text
+    published = teacher.post(f"/api/workflows/{flow['id']}/publish")
+    assert published.status_code == 201, published.text
+    return published.json()
+
+
+def enter(student: TestClient, flow_id: str) -> tuple[str, str]:
+    response = student.post(f"/api/student/flows/{flow_id}/enter")
+    assert response.status_code == 200, response.text
+    instance = response.json()
+    return instance["id"], instance["nodeInstances"][0]["id"]
+
+
+def upload_file(student: TestClient, node_id: str, name: str = "材料.pdf", content: bytes = b"pdf-content") -> dict:
+    response = student.post(
+        f"/api/student/node-instances/{node_id}/file",
+        files={"file": (name, content, "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def submit(student: TestClient, node_id: str, payload: dict, key: str) -> dict:
+    response = student.post(
+        f"/api/student/node-instances/{node_id}/submit",
+        json={"payload": payload, "idempotencyKey": key},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def manual_review_detail(teacher: TestClient, node_id: str) -> dict:
+    response = teacher.get(f"/api/workflow-admin/node-instances/{node_id}/manual-review")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def approve(teacher: TestClient, node_id: str, detail: dict, operation: str) -> None:
+    response = teacher.post(
+        f"/api/workflow-admin/node-instances/{node_id}/manual-review/approve",
+        json={
+            "evidenceHash": detail["evidenceHash"],
+            "remark": "通过",
+            "feedbackRevision": detail["feedbackDraft"]["revision"],
+            "operationId": operation,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def reject(teacher: TestClient, node_id: str, detail: dict, operation: str) -> None:
+    response = teacher.post(
+        f"/api/workflow-admin/node-instances/{node_id}/manual-review/reject",
+        json={
+            "evidenceHash": detail["evidenceHash"],
+            "remark": "请重新提交",
+            "feedbackRevision": detail["feedbackDraft"]["revision"],
+            "operationId": operation,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def manual_review_flow_config() -> dict:
+    return {
+        "nodes": [{
+            "id": "file-node",
+            "kind": "file",
+            "title": "材料审核",
+            "requirement": "上传材料",
+            "infoFields": [],
+            "fileExtensions": "pdf",
+            "autoApprove": False,
+            "fileReviewSteps": [{"id": "manual-1", "kind": "manual"}],
+        }],
+        "edges": [],
+    }
+
+
+def test_unified_manual_review_reject_resubmit_and_complete(env) -> None:
+    teacher, student, _ = env
+    published = publish_flow(teacher, manual_review_flow_config(), name="人工审核流程")
+    instance_id, node_id = enter(student, published["flowId"])
+
+    first = upload_file(student, node_id)
+    submit(student, node_id, {"file": {"fileId": first["fileId"]}}, "submit-1")
+    with get_connection() as connection:
+        submission = connection.execute(
+            "SELECT id, status, attempt_no FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        assert submission["status"] == "reviewing"
+        assert submission["attempt_no"] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_runs WHERE submission_id=?", (submission["id"],)
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+        ).fetchone()[0] == 0
+
+    detail = manual_review_detail(teacher, node_id)
+    reject(teacher, node_id, detail, "reject-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "rejected"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "in_progress"
+
+    second = upload_file(student, node_id, content=b"pdf-content-v2")
+    submit(student, node_id, {"file": {"fileId": second["fileId"]}}, "submit-2")
+    with get_connection() as connection:
+        latest = connection.execute(
+            "SELECT id, status, attempt_no FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        assert latest["status"] == "reviewing"
+        assert latest["attempt_no"] == 2
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_runs WHERE submission_id=?", (latest["id"],)
+        ).fetchone()[0] == 1
+
+    detail = manual_review_detail(teacher, node_id)
+    approve(teacher, node_id, detail, "approve-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "approved"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+        event = connection.execute(
+            """SELECT after_data FROM audit_logs
+               WHERE action='task.completed' AND entity_type='unified_task_event'"""
+        ).fetchone()
+        assert event is not None
+        import json
+        payload = json.loads(event["after_data"])
+        assert payload["eventType"] == "task.completed"
+        assert payload["taskRelation"] == "receiver"
+        assert payload["instanceId"] == instance_id
+        assert connection.execute(
+            """SELECT COUNT(*) FROM audit_logs
+               WHERE action='task.completed' AND entity_type='unified_task_event'"""
+        ).fetchone()[0] == 1
+
+
+def test_unified_scan_audit_submission_creates_review_job(env) -> None:
+    teacher, student, _ = env
+    seed_model_card()
+    config = {
+        "nodes": [{
+            "id": "confirmation-node",
+            "kind": "confirmation",
+            "title": "签署安全责任书",
+            "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+            "scanAuditEnabled": True,
+            "scanAuditMode": "pass_fail",
+            "scanAuditPrompt": "检查签名和日期是否完整",
+            "auditModelCardId": "card-1",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="扫描审核流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    _, node_id = enter(student, published["flowId"])
+    downloaded = student.post(f"/api/student/node-instances/{node_id}/template/download")
+    assert downloaded.status_code == 200, downloaded.text
+    scan = student.post(
+        f"/api/student/node-instances/{node_id}/scans",
+        files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+    )
+    assert scan.status_code == 200, scan.text
+
+    submit(student, node_id, {"confirmed": True}, "scan-submit-1")
+    with get_connection() as connection:
+        submission = connection.execute(
+            "SELECT id, status, payload_snapshot FROM node_submissions WHERE node_instance_id=?",
+            (node_id,),
+        ).fetchone()
+        assert submission["status"] == "reviewing"
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "reviewing"
+        job = connection.execute(
+            "SELECT script_id, step_index, status FROM audit_jobs WHERE node_instance_id=?",
+            (node_id,),
+        ).fetchone()
+        assert job is not None
+        assert job["script_id"] == "image-visual-audit"
+        assert job["step_index"] == 0
+        assert job["status"] == "pending"
+        assert connection.execute(
+            "SELECT submission_id FROM student_uploaded_files WHERE id=?", (scan.json()["fileId"],)
+        ).fetchone()["submission_id"] == submission["id"]
+        import json
+        assert json.loads(submission["payload_snapshot"])["scans"][0]["fileId"] == scan.json()["fileId"]
+
+
+def test_unified_scan_filename_mismatch_is_rejected_before_submission(env) -> None:
+    teacher, student, _ = env
+    seed_model_card()
+    config = {
+        "nodes": [{
+            "id": "confirmation-node",
+            "kind": "confirmation",
+            "title": "签署安全责任书",
+            "requirement": "下载、签署并上传扫描件",
+            "infoFields": [],
+            "scanAuditEnabled": True,
+            "scanAuditMode": "pass_fail",
+            "scanAuditPrompt": "检查签名和日期是否完整",
+            "auditModelCardId": "card-1",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="扫描命名流程", template=("confirmation-node", "安全责任书.docx"),
+    )
+    _, node_id = enter(student, published["flowId"])
+    assert student.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
+    scan = student.post(
+        f"/api/student/node-instances/{node_id}/scans",
+        files={"file": ("安全责任书第1页.png", ONE_PIXEL_PNG, "image/png")},
+    )
+    assert scan.status_code == 200, scan.text
+    with sqlite3.connect(settings.database_path) as connection:
+        connection.execute(
+            "UPDATE student_uploaded_files SET original_name='错误名称.png' WHERE id=?",
+            (scan.json()["fileId"],),
+        )
+        connection.commit()
+
+    response = student.post(
+        f"/api/student/node-instances/{node_id}/submit",
+        json={"payload": {"confirmed": True}, "idempotencyKey": "bad-scan-name"},
+    )
+    assert response.status_code == 409, response.text
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM node_submissions WHERE node_instance_id=?", (node_id,)
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM audit_jobs WHERE node_instance_id=?", (node_id,)
+        ).fetchone()[0] == 0

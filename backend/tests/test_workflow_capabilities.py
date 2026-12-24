@@ -109,6 +109,41 @@ def test_unified_runtime_accepts_file_template_download() -> None:
     })
 
 
+def test_unified_runtime_accepts_file_manual_review_steps() -> None:
+    require_unified_runtime_support({
+        "nodes": [{
+            "id": "upload", "kind": "file", "autoApprove": False,
+            "fileReviewSteps": [{"id": "manual-1", "kind": "manual"}],
+        }],
+    })
+
+
+def test_unified_runtime_accepts_confirmation_scan_audit_steps() -> None:
+    require_unified_runtime_support({
+        "nodes": [{
+            "id": "sign", "kind": "confirmation",
+            "templateAsset": {"assetId": "template-1"},
+            "fileReviewSteps": [{
+                "id": "scan-1", "kind": "ai", "auditScriptId": "image-visual-audit",
+            }],
+        }],
+    })
+
+
+def test_unified_runtime_keeps_manual_review_without_steps_blocked() -> None:
+    diagnostics = unsupported_capability_diagnostics({
+        "nodes": [{"id": "upload", "kind": "file", "autoApprove": False}],
+    })
+    assert diagnostics[0]["feature"] == "manual_review"
+
+
+def test_unified_runtime_keeps_scan_audit_without_steps_blocked() -> None:
+    diagnostics = unsupported_capability_diagnostics({
+        "nodes": [{"id": "sign", "kind": "confirmation", "scanAuditEnabled": True}],
+    })
+    assert diagnostics[0]["feature"] == "scan_audit"
+
+
 def test_unified_runtime_keeps_reference_assets_blocked() -> None:
     diagnostics = unsupported_capability_diagnostics({
         "nodes": [{"id": "upload", "kind": "file", "templateAsset": {"assetId": "template-1"},

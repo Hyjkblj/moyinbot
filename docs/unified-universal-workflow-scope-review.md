@@ -358,3 +358,14 @@
 - 新增能力回归覆盖模板-only 放行和参考资源继续阻断。
 
 本轮验证：`test_workflow_capabilities.py` 10 项通过，相关后端模块 `py_compile` 通过。U1 的扫描审核、补交端到端和双账号撤权日志仍未关闭。
+
+### 继续完善记录（统一审核步骤与补交闭环）
+
+- 统一执行器现在接受文件/确认节点的 `fileReviewSteps`：扫描集合先校验模板文件名，再冻结到提交快照并绑定 `submission_id`；结构化步骤写入 `audit_runs`，由现有 `file_review_tasks.enqueue_steps` 生成 `audit_jobs`。
+- 文件节点显式配置 `manual` 步骤时恢复人工审核入口；`has_manual_review` 不再用节点类型推断隐私，只有确实配置人工步骤才进入教师审核。人工审核查询同时读取流程的 `owner_id`、`visibility` 和 `visibility_org_ids_json`，组织 ACL 判断不再因缺列报错。
+- 退回后的文件/确认节点允许重新保存草稿和提交；新提交递增 attempt，旧审核证据按当前 attempt 失效。仅配置人工步骤的节点不会因缺少 AI 作业而无法审核。
+- 新增 `unified_task_completion.record_task_completed`：审核作业或人工审核使流程完成时，为统一接收者写入一条幂等的 `task.completed`，重复完成通知不会重复写入。
+- 统一能力诊断放行结构化审核步骤；无步骤的强制人工审核仍返回 `manual_review` 缺口，未规范化的 `scanAuditEnabled` 仍返回 `scan_audit` 缺口。
+- 旧文件测试夹具补齐注册名单、手机号、视觉审核模型卡和旧身份开关，避免把环境前置误判为产品回归。
+
+本轮验证：`test_unified_review_steps.py` 3 项、`test_workflow_capabilities.py` 14 项、`test_flow_files_api.py` 5 项，合计 22 项通过，1 个既有 Starlette/httpx 弃用警告。未执行真实视觉审核 worker、组织成员双账号 API、撤权后的旧附件与事件组合验收；U1/U2 仍未关闭。

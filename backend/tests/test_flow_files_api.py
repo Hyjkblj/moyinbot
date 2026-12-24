@@ -7,9 +7,11 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import settings
+from app.core.extension_state import shutdown_existing
 from app.main import app
 from app.api.routes import student_flows, workflows
 from app.repositories.flow_files import add_pending_scan
+from app.services.security import utc_now_iso
 from tests.teacher_auth_helpers import login_teacher, provision_teacher
 
 
@@ -39,13 +41,18 @@ class FakeObjectStorage:
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, FakeObjectStorage]]:
     settings.database_path = str(tmp_path / "test.db")
+    monkeypatch.setattr(settings, "unified_identity_read", False)
+    monkeypatch.setattr(settings, "unified_identity_write", False)
     storage = FakeObjectStorage()
     monkeypatch.setattr(student_flows, "get_object_storage", lambda: storage, raising=False)
     monkeypatch.setattr(workflows, "get_object_storage", lambda: storage, raising=False)
     with TestClient(app) as test_client:
         provision_teacher(employee_no="14001", name="测试教师")
         login_teacher(test_client, employee_no="14001", name="测试教师")
-        yield test_client, storage
+        try:
+            yield test_client, storage
+        finally:
+            shutdown_existing()
 
 
 def publish_file_flow(client: TestClient) -> dict:
@@ -78,6 +85,17 @@ def publish_file_flow(client: TestClient) -> dict:
 
 
 def publish_confirmation_flow(client: TestClient) -> dict:
+    with sqlite3.connect(settings.database_path) as connection:
+        teacher_id = connection.execute(
+            "SELECT id FROM teacher_accounts WHERE employee_no='14001'"
+        ).fetchone()[0]
+        connection.execute(
+            """INSERT OR IGNORE INTO audit_model_cards
+               (id, vendor, name, api_url, encrypted_api_key, model, updated_at, owner_teacher_id)
+               VALUES ('card-1', 'custom', '测试视觉模型', 'https://example.invalid/v1',
+                       'fixture-key', 'vision-fixture', ?, ?)""",
+            (utc_now_iso(), teacher_id),
+        )
     flow = client.post("/api/workflows", json={"name": "签署流程"}).json()
     config = {
         "nodes": [
@@ -90,6 +108,7 @@ def publish_confirmation_flow(client: TestClient) -> dict:
                 "scanAuditEnabled": True,
                 "scanAuditMode": "pass_fail",
                 "scanAuditPrompt": "检查签名和日期是否完整",
+                "auditModelCardId": "card-1",
             }
         ],
         "edges": [],
@@ -121,11 +140,21 @@ def publish_confirmation_flow(client: TestClient) -> dict:
 
 
 def register_student(client: TestClient, number: str, name: str) -> None:
+    with sqlite3.connect(settings.database_path) as connection:
+        connection.execute(
+            "INSERT INTO registration_allowlist (student_no, name, created_at) VALUES (?, ?, ?)",
+            (number, name, utc_now_iso()),
+        )
     response = client.post(
         "/api/auth/register",
         json={"name": name, "studentNo": number, "password": "Pass1234"},
     )
     assert response.status_code == 201
+    with sqlite3.connect(settings.database_path) as connection:
+        connection.execute(
+            "UPDATE student_accounts SET phone=? WHERE student_no=?",
+            (f"1880000{number[-4:]}", number),
+        )
 
 
 def test_upload_persists_metadata_and_submit_attaches_it(client):
@@ -207,6 +236,7 @@ def test_confirmation_scan_upload_rejects_wrong_filename_before_storage(client):
     node_id = instance["nodeInstances"][0]["id"]
     downloaded = test_client.post(f"/api/student/node-instances/{node_id}/template/download")
     assert downloaded.status_code == 200
+    storage.objects.clear()
 
     invalid_scan = test_client.post(
         f"/api/student/node-instances/{node_id}/scans",
