@@ -38,7 +38,7 @@ export function UnifiedWorkspaceShell({
   const role = account.accountType;
 
   return <WorkspaceSidebarProvider scope={role} className={role === "student" ? "home-page student-account-page student-workspace" : "home-page"}>
-    <WorkspaceSidebar brandLabel="统一工作台" ariaLabel="统一工作台导航" className={role === "student" ? "student-account-sidebar" : ""}>
+    <WorkspaceSidebar brandLabel="墨印" ariaLabel="统一工作台导航" className={role === "student" ? "student-account-sidebar" : ""}>
       <UnifiedWorkspaceSidebar active={active} onCreateFlow={onCreateFlow}
         onMyFlows={() => onNavigate("flows")}
         onMyMemory={() => onNavigate("memory")}
