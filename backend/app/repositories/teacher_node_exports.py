@@ -90,7 +90,7 @@ def published_version_for_reviewer(flow_id: str, reviewer: dict[str, Any]) -> st
 
 
 def get_version_submission_export(
-    version_id: str, teacher_id: int,
+    version_id: str, teacher_id: int, *, reviewer: dict[str, Any] | None = None,
 ) -> TeacherVersionExportSelection:
     with get_connection() as connection:
         connection.execute("BEGIN")
@@ -98,12 +98,20 @@ def get_version_submission_export(
             """
             SELECT v.config_snapshot, f.name
             FROM flow_versions v JOIN flows f ON f.id = v.flow_id
-            WHERE v.id = ? AND v.status = 'published' AND f.owner_id = ?
+            WHERE v.id = ? AND v.status = 'published'
+              AND (f.owner_id = ? OR (? IS NOT NULL AND f.visibility = 'organization'))
             """,
-            (version_id, str(teacher_id)),
+            (version_id, str(teacher_id), reviewer.get("accountId") if reviewer else None),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
+        if reviewer is not None:
+            flow = connection.execute(
+                "SELECT owner_id,visibility,visibility_org_ids_json FROM flows WHERE id=(SELECT flow_id FROM flow_versions WHERE id=?)",
+                (version_id,),
+            ).fetchone()
+            if flow is None or not reviewer_authorized_for_flow(dict(flow), reviewer):
+                raise KeyError(version_id)
         config = version_config(connection, version_id)
         visible_nodes = [node for node in config["nodes"] if not private_submission(node)]
     # Register snapshot order first, then dependencies, for stable sibling ordering.
@@ -117,7 +125,7 @@ def get_version_submission_export(
     return TeacherVersionExportSelection(
         flow_name=str(version["name"]),
         nodes=tuple(
-            get_node_submission_export(version_id, node_key, teacher_id)
+            get_node_submission_export(version_id, node_key, teacher_id, reviewer=reviewer)
             for node_key in node_keys
         ),
     )

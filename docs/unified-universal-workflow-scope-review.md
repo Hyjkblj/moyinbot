@@ -324,3 +324,10 @@
 - 真实 XLSX 处理器生成的记忆填写副本现在同时写入 taskVersionId、assignmentRevision、sha256、byteSize 和 ETag；表单/工作簿记忆填写的目标快照也携带分配修订，提交前会重新校验。
 - 本轮验证：Excel 状态/任务、答题卡 authoring、统一管理适配、能力注册和工作簿填写定向测试 47 passed、1 warning，相关模块 py_compile 通过。
 - U3 仍未关闭：还需用真实统一会话分别执行发布者和组织成员的导入、填写、下载/确认、提交，并保留发布者事件与接收者结果可见性的双账号端到端日志。
+
+### 继续完善记录（U3 导出 ACL 与双账号审计）
+
+- 通用资料导出队列现在在创建、列表、标记已读、下载和安全重建时统一校验发布者或组织 ACL 成员；组织成员不再因为流程历史 owner 字段而被拒绝。
+- 导出任务保存 owner_user_id + owner_user_generation 快照，后台 worker 按该代次重新恢复 reviewer；代次撤销或变化时任务不能继续打包旧流程材料。
+- 导出下载写入不含提交正文的 workflow_export_downloaded 审计记录，记录 taskVersionId、统一用户主体和 publisher/reviewer 关系，发布者与组织成员可形成可核对的双账号日志链路。
+- 本轮验证：账户登录 12 项、Excel/答题卡/管理适配/能力注册 31 项，共 43 passed、1 warning；U3 还需补真实组织成员账号的浏览器级 Excel 导入、填写、提交和撤权后读取日志。

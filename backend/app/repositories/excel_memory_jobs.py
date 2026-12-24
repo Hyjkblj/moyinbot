@@ -61,7 +61,8 @@ def _target(connection, account_id, version_id, node, version=None):
     return {
         "key": f"subjects/{subject}/excelMemory/jobs/{scope}",
         "receiptPrefix": f"subjects/{subject}/excelMemory/receipts/{scope}/",
-        "subject": subject, "accountId": account_id, "versionId": version_id, "nodeKey": node["id"],
+        "subject": subject, "accountId": account_id, "versionId": version_id,
+        "taskVersionId": version_id, "nodeKey": node["id"],
         # Keep the assignment anchor on every job/artifact boundary.  The
         # historical student FK remains an implementation detail; a copied
         # workbook is valid only for this published version and assignment
@@ -106,6 +107,7 @@ def _discard_later(job):
 def _queue(target, previous=None):
     _discard_later(previous)
     job = {key: target[key] for key in ("key", "accountId", "versionId", "nodeKey", "templateFingerprint")}
+    job["taskVersionId"] = target.get("taskVersionId", target["versionId"])
     job["assignmentRevision"] = target.get("assignmentRevision")
     job.update(status="queued", attempts=0, epoch=_epoch(target), nextAt=utc_now_iso())
     current_state().put(job["key"], job)

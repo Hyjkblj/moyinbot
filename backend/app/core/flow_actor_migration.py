@@ -10,6 +10,7 @@ from app.services.security import utc_now_iso
 MIGRATION = "unified_flow_publishers_v1"
 GROUP_MIGRATION = "unified_flow_groups_v1"
 ASSIGNMENT_COMPATIBILITY_MIGRATION = "unified_assignment_compatibility_v1"
+EXPORT_OWNER_GENERATION_MIGRATION = "unified_export_owner_generation_v1"
 
 
 def migrate_flow_actors() -> None:
@@ -36,6 +37,25 @@ def migrate_flow_actors() -> None:
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise RuntimeError("流程发布者迁移后外键校验失败")
             db.execute("INSERT INTO schema_migrations(id,applied_at) VALUES (?,?)", (MIGRATION, utc_now_iso()))
+
+
+def migrate_export_owner_generation() -> None:
+    """Freeze the unified publisher/reviewer generation on export jobs."""
+    with closing(get_connection()) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM schema_migrations WHERE id=?", (EXPORT_OWNER_GENERATION_MIGRATION,),
+            ).fetchone():
+                return
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(material_export_jobs)")}
+            if "owner_user_generation" not in columns:
+                db.execute("ALTER TABLE material_export_jobs ADD COLUMN owner_user_generation TEXT")
+            db.execute(
+                "INSERT INTO schema_migrations(id,applied_at) VALUES (?,?)",
+                (EXPORT_OWNER_GENERATION_MIGRATION, utc_now_iso()),
+            )
 
 
 def migrate_flow_group_owners() -> None:

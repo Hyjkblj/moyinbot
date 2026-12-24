@@ -1074,8 +1074,11 @@ def initialize_database() -> None:
     migrate_task_visibility()
     from app.core.unified_memory_migration import migrate_unified_memory
     migrate_unified_memory()
-    from app.core.flow_actor_migration import migrate_flow_actors, migrate_flow_group_owners
+    from app.core.flow_actor_migration import (
+        migrate_export_owner_generation, migrate_flow_actors, migrate_flow_group_owners,
+    )
     migrate_flow_actors()
+    migrate_export_owner_generation()
     migrate_flow_group_owners()
     from app.core.academic_flow_identity_migration import (
         migrate_academic_flow_publishers, migrate_bound_student_assignments,
