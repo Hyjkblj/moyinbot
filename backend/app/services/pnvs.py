@@ -1,16 +1,21 @@
 """Alibaba PNVS adapter. Never expose vendor exceptions or verification codes."""
 import json
 
-from alibabacloud_dypnsapi20170525.client import Client
-from alibabacloud_dypnsapi20170525 import models
-from alibabacloud_tea_openapi.models import Config
-from alibabacloud_tea_util.models import RuntimeOptions
+try:
+    from alibabacloud_dypnsapi20170525.client import Client
+    from alibabacloud_dypnsapi20170525 import models
+    from alibabacloud_tea_openapi.models import Config
+    from alibabacloud_tea_util.models import RuntimeOptions
+except ImportError:  # Keep the application importable when SMS extras are absent.
+    Client = models = Config = RuntimeOptions = None
 from fastapi import HTTPException
 
 from app.core.config import settings
 
 
 def client() -> Client:
+    if Client is None:
+        raise HTTPException(503, "短信认证依赖未安装，请联系管理员")
     if not all((settings.aliyun_pnvs_access_key_id, settings.aliyun_pnvs_access_key_secret,
                 settings.aliyun_pnvs_sign_name, settings.aliyun_pnvs_template_code)):
         raise HTTPException(503, "短信认证尚未配置，请联系管理员")

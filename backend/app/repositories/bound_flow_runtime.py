@@ -71,7 +71,12 @@ def unsupported_capability_diagnostics(config):
         kind = node.get("kind")
         if node.get("scanAuditEnabled") is True:
             add_feature(node_id, kind, "scan_audit", "scan_audit")
-        if node_asset_references(node):
+        # Template downloads are handled by the unified executor. Keep blocking
+        # content/reference assets until their processors are implemented.
+        refs = node_asset_references(node)
+        template_id = (node.get("templateAsset") or {}).get("assetId") if isinstance(node.get("templateAsset"), dict) else None
+        non_template_refs = {ref for ref in refs if not (ref[0] == "template" and ref[1] == template_id)}
+        if non_template_refs:
             add_feature(node_id, kind, "assets", "task_asset_snapshot")
         if enabled(node, "requirement"):
             add_feature(node_id, kind, "requirement", "node_requirement")

@@ -103,6 +103,20 @@ def test_unified_runtime_accepts_plain_file_handler() -> None:
     require_unified_runtime_support({"nodes": [{"id": "upload", "kind": "file"}]})
 
 
+def test_unified_runtime_accepts_file_template_download() -> None:
+    require_unified_runtime_support({
+        "nodes": [{"id": "upload", "kind": "file", "templateAsset": {"assetId": "template-1"}}],
+    })
+
+
+def test_unified_runtime_keeps_reference_assets_blocked() -> None:
+    diagnostics = unsupported_capability_diagnostics({
+        "nodes": [{"id": "upload", "kind": "file", "templateAsset": {"assetId": "template-1"},
+                   "referenceAsset": {"assetId": "reference-1"}}],
+    })
+    assert diagnostics[0]["feature"] == "assets"
+
+
 @pytest.mark.parametrize(("node", "feature", "processor"), [
     ({"id": "review", "kind": "form", "autoApprove": False}, "manual_review", "review_assignment"),
     ({"id": "prefill", "kind": "form", "memoryFill": {"enabled": True}}, "memory_prefill", "memory_prefill"),

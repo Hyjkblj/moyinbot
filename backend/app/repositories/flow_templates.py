@@ -322,6 +322,45 @@ def get_student_template(node_instance_id: str, student_id: int) -> dict[str, ob
                 **{key: asset[key] for key in ('storage_key', 'original_name', 'content_type', 'size_bytes')}}
 
 
+def get_student_template_for_user(node_instance_id: str, user_id: str, user_generation: str) -> dict[str, object]:
+    """Resolve a template through the bound unified receiver in one transaction."""
+    with get_connection() as connection:
+        connection.execute("BEGIN")
+        row = connection.execute(
+            """
+            SELECT n.id, n.node_key, n.flow_instance_id, n.status,
+                   i.flow_version_id, i.student_account_id, v.flow_id, v.config_snapshot
+            FROM node_instances n
+            JOIN flow_instances i ON i.id=n.flow_instance_id
+            JOIN flow_versions v ON v.id=i.flow_version_id AND v.status IN ('published','preview')
+            JOIN flow_roster_entries r ON r.id=i.assignment_id
+            JOIN student_accounts a ON a.id=i.student_account_id
+            WHERE n.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+              AND r.status='active' AND r.binding_state='bound'
+              AND r.receiver_user_id=? AND r.receiver_user_generation=?
+              AND a.status='active' AND a.user_id=? AND a.user_generation=?
+            """,
+            (node_instance_id, user_id, user_generation, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if row is None:
+            raise KeyError(node_instance_id)
+        config = version_config(connection, row['flow_version_id'])
+        node = node_by_key(config, row['node_key'])
+        state = pending_node_status(
+            node_is_ready(connection, row['flow_instance_id'], config, row['node_key']),
+            None if is_preview_instance(connection, row['flow_instance_id']) else node.get('startAt'),
+            effective_deadline(connection, row['flow_instance_id'], row['flow_version_id'], row['node_key']),
+        )
+        if state != 'available' or row['status'] not in {'available','draft','rejected','scheduled','locked','expired','audit_error'}:
+            raise TemplateDownloadError('当前节点尚未开放或已截止')
+        asset = get_node_template(connection, row['flow_id'], node)
+        if asset is None:
+            raise KeyError(node_instance_id)
+        from app.domain.excel_memory import automatic_excel
+        return {**dict(row), 'asset_id': asset['id'], 'automatic_excel': automatic_excel(config, node),
+                **{key: asset[key] for key in ('storage_key','original_name','content_type','size_bytes')}}
+
+
 @capture_task_operation
 def record_template_download(node_instance_id: str, template_asset_id: str, student_id: int) -> None:
     with get_connection() as connection:
@@ -334,6 +373,30 @@ def record_template_download(node_instance_id: str, template_asset_id: str, stud
             DO UPDATE SET downloaded_at = excluded.downloaded_at
             """,
             (node_instance_id, template_asset_id, student_id, utc_now_iso()),
+        )
+
+
+@capture_task_operation
+def record_template_download_for_user(node_instance_id: str, template_asset_id: str, user_id: str, user_generation: str) -> None:
+    with get_connection() as connection:
+        row = connection.execute(
+            """SELECT i.student_account_id FROM node_instances n
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN flow_roster_entries r ON r.id=i.assignment_id
+               JOIN student_accounts a ON a.id=i.student_account_id
+               WHERE n.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                 AND r.status='active' AND r.binding_state='bound'
+                 AND a.status='active' AND a.user_id=? AND a.user_generation=?""",
+            (node_instance_id, user_id, user_generation, user_id, user_generation),
+        ).fetchone()
+        if row is None:
+            raise TemplateDownloadError('当前接收账号无权记录模板下载')
+        connection.execute(
+            """INSERT INTO node_template_download_events
+               (node_instance_id, template_asset_id, student_account_id, downloaded_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT(node_instance_id, template_asset_id)
+               DO UPDATE SET downloaded_at=excluded.downloaded_at""",
+            (node_instance_id, template_asset_id, row['student_account_id'], utc_now_iso()),
         )
 
 

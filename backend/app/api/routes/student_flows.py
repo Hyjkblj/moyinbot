@@ -53,8 +53,10 @@ from app.repositories.flow_announcement_files import get_student_announcement_fi
 from app.repositories.flow_templates import (
     TemplateDownloadError,
     get_student_template,
+    get_student_template_for_user,
     get_student_reference,
     record_template_download,
+    record_template_download_for_user,
 )
 from app.services.object_storage import (
     ObjectStorageError,
@@ -383,14 +385,19 @@ def download_node_template(
     student: dict[str, object] = Depends(get_workflow_receiver),
 ) -> dict[str, object]:
     try:
-        student_id = student_account_for_actor(node_instance_id, student)
-        record = get_student_template(node_instance_id, student_id)
+        unified = is_unified_receiver(student)
+        student_id = None if unified else student_account_for_actor(node_instance_id, student)
+        record = (get_student_template_for_user(node_instance_id, str(student['userId']), str(student['userGeneration']))
+                  if unified else get_student_template(node_instance_id, student_id))
         if record["automatic_excel"]:
             raise HTTPException(409, "请从当前节点下载模板并完成下载回执")
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
         )
-        record_template_download(node_instance_id, str(record["asset_id"]), student_id)
+        if unified:
+            record_template_download_for_user(node_instance_id, str(record["asset_id"]), str(student['userId']), str(student['userGeneration']))
+        else:
+            record_template_download(node_instance_id, str(record["asset_id"]), student_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="当前节点未配置模板") from exc
     except (RosterAccessError, TemplateDownloadError) as exc:
