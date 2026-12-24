@@ -178,11 +178,26 @@ def file_review_detail(connection, row, config, node, status):
                         for item in history]}
 
 
-def decide_file_review(connection, row, config, node, status, teacher_id, evidence_hash, remark, revision, passed):
+def decide_file_review(connection, row, config, node, status, teacher_id, evidence_hash, remark, revision, passed, operation_id=None):
     from app.repositories.manual_reviews import ManualReviewConflict
     from app.repositories.manual_feedback import publish_feedback
     if len(remark) > 1000:
         raise ValueError('审核评语不能超过 1000 字')
+    if operation_id:
+        existing = connection.execute(
+            'SELECT id, evidence_hash, evidence_snapshot, remark, created_at '
+            'FROM audit_manual_reviews WHERE node_instance_id = ? AND operation_id = ?',
+            (row['id'], operation_id),
+        ).fetchone()
+        if existing is not None:
+            snapshot = json.loads(existing['evidence_snapshot'])
+            if (existing['evidence_hash'] != evidence_hash
+                    or existing['remark'] != remark.strip()
+                    or bool(snapshot.get('passed')) != bool(passed)):
+                raise ManualReviewConflict('重复操作编号对应的审核内容不一致')
+            source = snapshot.get('sources', [{}])[0]
+            return ('approved' if snapshot.get('passed') else 'rejected', source.get('submissionId'),
+                    existing['id'], existing['created_at'])
     evidence, fingerprint = file_review_evidence(connection, row['flow_instance_id'], config, row['node_key'])
     submission_id = evidence['sources'][0]['submissionId']
     amending = can_amend_review(connection, submission_id, status)
@@ -197,10 +212,10 @@ def decide_file_review(connection, row, config, node, status, teacher_id, eviden
     review_id = str(uuid.uuid4())
     connection.execute('UPDATE audit_manual_feedback_drafts SET revision = revision + 1 WHERE node_instance_id = ?', (row['id'],))
     connection.execute('''INSERT INTO audit_manual_reviews
-        (id, flow_instance_id, node_instance_id, node_key, evidence_hash, evidence_snapshot, teacher_id, remark, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        (id, flow_instance_id, node_instance_id, node_key, evidence_hash, evidence_snapshot, teacher_id, remark, operation_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
         (review_id, row['flow_instance_id'], row['id'], row['node_key'], fingerprint,
-         json.dumps({**evidence, 'passed': passed}, ensure_ascii=False), teacher_id, remark.strip(), now))
+         json.dumps({**evidence, 'passed': passed}, ensure_ascii=False), teacher_id, remark.strip(), operation_id, now))
     if amending:
         if status == 'approved' and not passed:
             from app.domain.workflow_revision import reachable_successors

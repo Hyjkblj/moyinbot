@@ -296,3 +296,10 @@
 - 当发布者与接收者是同一统一用户时，不再重复写入 task.submission_received；task.submitted 和 task.completed 保持连续尾部事件，避免同一主体收到重复接收通知。
 - 统一登录与流程回归测试 12 项全部通过，相关模块 py_compile 通过。
 - 不同发布者与接收者之间仍保留 task.submission_received；旧流程 flow.completed 已完成抽取侧适配并保留原始来源。统一任务撤权后的时间线、记忆领取、来源读取和图谱读取均已有实时失效校验；历史来源补偿仍需 U5 双账号验收。
+
+### 继续完善记录（U2 审核退回与幂等）
+
+- 人工审核请求新增可选 operationId，审核记录保存节点级操作号并建立唯一约束。相同操作号和相同证据、评语、通过结果会重放原审核记录，不再次发布反馈、推进流程或写入第二条审核记录；同号异内容返回冲突。
+- 审核退回后，当前提交仍绑定原 attempt；学生再次提交时沿用现有 submit_node 递增 attempt_no，新的提交快照成为当前证据，旧 evidence hash 不再匹配当前材料。审核作业和记忆来源继续按 s.attempt_no = n.attempt_no 且高于 attempt_reset_no 读取。
+- 本轮 test_unified_management_adapters.py、test_memory_consistency_audit.py、test_student_insights.py 和 test_memory_flow_sessions.py 共 83 项通过、1 个既有 Starlette/httpx 弃用警告；相关模块 py_compile 通过。
+- U2 仍需真实组织成员 API 双账号验收，以及把退回/补交/撤权组合到 U5 六步日志中；代码层幂等和 attempt 证据边界已完成。

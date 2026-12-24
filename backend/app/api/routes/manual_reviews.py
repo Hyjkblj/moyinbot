@@ -47,6 +47,7 @@ class ApprovalRequest(BaseModel):
     evidenceHash: str = Field(min_length=64, max_length=64)
     remark: str = Field(default='', max_length=1000)
     feedbackRevision: int = Field(ge=0)
+    operationId: str | None = Field(default=None, min_length=1, max_length=256, pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$')
 
 
 @router.get('/versions/{version_id}/nodes/{node_key}/manual-reviews')
@@ -94,7 +95,7 @@ class SourceApprovalRequest(ApprovalRequest):
 def approve(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
     try:
-        approved = approve_manual_review(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher)
+        approved = approve_manual_review(node_instance_id, flow_owner_id(teacher), payload.evidenceHash, payload.remark, payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher, payload.operationId)
         return {'approved': approved}
     except KeyError as exc:
         raise HTTPException(404, '审核节点不存在或预览已失效') from exc
@@ -111,7 +112,7 @@ def reject(node_instance_id: str, payload: SourceApprovalRequest, teacher=Depend
     require_review_capability(teacher)
     try:
         reject_manual_source(node_instance_id, flow_owner_id(teacher), payload.evidenceHash,
-                             payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher)
+                             payload.feedbackRevision, payload.sourceNodeKey, payload.sourceRemark, teacher, payload.operationId)
         return {'rejected': True}
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc

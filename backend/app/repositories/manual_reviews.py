@@ -19,10 +19,12 @@ class ManualReviewConflict(ValueError):
 
 def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_scope=None) -> bool:
     """Return whether a unified teacher may review a flow through its ACL."""
-    if not isinstance(reviewer, dict) or reviewer.get("accountType") != "teacher":
+    if not isinstance(reviewer, dict):
         return False
     if reviewer.get("accountId") is not None and str(reviewer["accountId"]) == str(flow.get("owner_id", "")):
         return True
+    if reviewer.get("accountType") != "teacher":
+        return False
     if flow.get("visibility") != "organization":
         return False
     import json
@@ -137,25 +139,25 @@ def get_manual_review(node_instance_id, teacher_id, reviewer=None):
         return file_review_detail(connection, row, config, node, status)
 
 
-def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, feedback_revision, source_node_key, source_remark, reviewer=None):
+def approve_manual_review(node_instance_id, teacher_id, evidence_hash, remark, feedback_revision, source_node_key, source_remark, reviewer=None, operation_id=None):
     from app.repositories.file_reviews import decide_file_review
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
-            connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True
+            connection, row, config, node, status, teacher_id, evidence_hash, remark, feedback_revision, True, operation_id
         )
     _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
     return decision == "approved"
 
 
-def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_revision, source_node_key, source_remark, reviewer=None):
+def reject_manual_source(node_instance_id, teacher_id, evidence_hash, feedback_revision, source_node_key, source_remark, reviewer=None, operation_id=None):
     from app.repositories.file_reviews import decide_file_review
     with get_connection() as connection:
         connection.execute('BEGIN IMMEDIATE')
         row, config, node, status = _context(connection, node_instance_id, teacher_id, reviewer)
         decision, submission_id, review_id, reviewed_at = decide_file_review(
-            connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False
+            connection, row, config, node, status, teacher_id, evidence_hash, source_remark, feedback_revision, False, operation_id
         )
     _capture_review_after_commit(row, decision, submission_id, review_id, reviewed_at)
     return decision == "approved"

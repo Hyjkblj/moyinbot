@@ -289,9 +289,13 @@ CREATE TABLE IF NOT EXISTS audit_manual_reviews (
     evidence_snapshot TEXT NOT NULL,
     teacher_id INTEGER NOT NULL,
     remark TEXT NOT NULL DEFAULT '',
+    operation_id TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_manual_reviews_node ON audit_manual_reviews(node_instance_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_manual_reviews_operation
+    ON audit_manual_reviews(node_instance_id, operation_id)
+    WHERE operation_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS audit_manual_feedback_files (
     id TEXT PRIMARY KEY,
@@ -940,6 +944,17 @@ def _apply_unified_identity_anchors(connection: sqlite3.Connection) -> None:
         )
 
 
+def _apply_manual_review_operation_migration(connection: sqlite3.Connection) -> None:
+    """Add the idempotency key used by manual review decisions."""
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(audit_manual_reviews)")}
+    if "operation_id" not in columns:
+        connection.execute("ALTER TABLE audit_manual_reviews ADD COLUMN operation_id TEXT")
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_manual_reviews_operation "
+        "ON audit_manual_reviews(node_instance_id, operation_id) WHERE operation_id IS NOT NULL"
+    )
+
+
 def initialize_database() -> None:
     with get_connection() as connection:
         _apply_node_submissions_rename(connection)
@@ -951,6 +966,7 @@ def initialize_database() -> None:
         rename_audit_tables(connection)
         rename_manual_audit_tables(connection)
         connection.executescript(SCHEMA)
+        _apply_manual_review_operation_migration(connection)
         _apply_answer_sheet_context_migration(connection)
         _apply_memory_fill_migration(connection)
         _apply_flow_authoring_migration(connection)
