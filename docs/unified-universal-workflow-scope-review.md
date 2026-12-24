@@ -289,7 +289,7 @@
 - Excel 记忆状态、失败重试、下载、下载回执和复制确认入口现在通过统一用户主体解析活动历史学生账号，再复用现有安全 Excel 服务。
 - 未映射或已撤销分配仍会在主体解析阶段失败，不会猜测学生外键；答题卡填写、评分、成绩导出和任务版本快照已由统一执行器处理，Excel导入/填写与组织成员结果授权仍未放行。
 - 本轮 student_flows py_compile 通过，定向测试 12 项通过。
-- U3 已接入答题卡统一执行器：草稿与提交保存可见性上下文，提交绑定发布版本和分配修订，教师管理入口使用统一流程主体，结果导出复用冻结提交快照；Excel真实导入/填写处理器、组织成员结果授权和双账号组合验收仍缺。
+- U3 已接入答题卡统一执行器：草稿与提交保存可见性上下文，提交绑定发布版本和分配修订，教师管理入口使用统一流程主体，结果导出复用冻结提交快照；Excel 记忆任务现绑定发布版本、模板指纹和 assignmentRevision，结果导出支持发布者或组织 ACL 成员。Excel真实导入/填写处理器和双账号组合验收仍缺。
 
 ### 继续完善记录（U4 完成事件顺序）
 
@@ -310,3 +310,10 @@
 - 同一节点重复提交使用相同幂等键时重放原答题卡尝试，客户端再次携带被可见性规则裁剪的字段不会生成第二次 attempt。提交结果仍按 flowVersionId、assignmentRevision 和当前用户分配读取。
 - 答题卡 authoring、迁移、成绩导出和答案策略入口改用统一流程主体解析；非教师统一主体仍拒绝进入教师管理操作。
 - 定向验证：test_excel_memory_jobs.py、test_answer_sheet.py、test_answer_sheet_authoring.py、test_answer_sheet_authoring_integration.py、test_unified_management_adapters.py、test_workflow_capabilities.py 共 122 passed、1 warning。Excel状态/重试等旧兼容入口仍需要真实统一任务版本和接收者 ACL 验收，U3 不关闭。
+
+### 继续完善记录（U3 Excel 版本与组织授权）
+
+- Excel 记忆任务快照新增 assignmentRevision，并在队列复用、worker 完成回写和下载前重新核对。分配撤销、重新绑定或修订变化会使旧任务和旧产物重新排队，不能继续作为当前接收者的填写副本。
+- 答题卡成绩导出不再只接受流程 owner。发布者仍可直接读取，组织可见流程的组织成员按统一用户组织 ACL 读取；私有流程和非成员继续返回资源不存在。
+- 定向验证：test_excel_memory_jobs.py、test_answer_sheet_authoring_integration.py、test_unified_management_adapters.py、test_workflow_capabilities.py 共 31 passed、1 warning。
+- U3 尚未关闭：Excel真实导入/填写处理器和发布者/组织成员双账号端到端日志仍待完成。

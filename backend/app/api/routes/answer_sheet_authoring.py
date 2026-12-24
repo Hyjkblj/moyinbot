@@ -141,18 +141,23 @@ def grades_route(
     teacher: Annotated[dict, Depends(_teacher_actor)],
     format: Literal["json", "csv"] = "json",
 ):
-    from app.repositories.teacher_node_exports import get_node_submission_export
+    from app.repositories.teacher_node_exports import get_node_submission_export, published_version_for_reviewer
 
     response.headers["Cache-Control"] = "no-store"
     try:
-        flow = owned_authoring(flow_id, flow_owner_id(teacher))
-        if not flow["publishedVersionId"]:
+        try:
+            flow = owned_authoring(flow_id, flow_owner_id(teacher))
+            version_id = flow["publishedVersionId"]
+        except KeyError:
+            version_id = published_version_for_reviewer(flow_id, teacher)
+        if not version_id:
             raise ValueError("答题卡发布后可查看成绩")
         selection = get_node_submission_export(
-            flow["publishedVersionId"],
+            version_id,
             node_key,
             flow_owner_id(teacher),
             grade_only=True,
+            reviewer=teacher,
         )
         rows = [
             {
@@ -170,7 +175,7 @@ def grades_route(
             for student in selection.students
         ]
         if format == "json":
-            return {"versionId": flow["publishedVersionId"], "rows": rows}
+            return {"versionId": version_id, "rows": rows}
         import csv
         from io import StringIO
 

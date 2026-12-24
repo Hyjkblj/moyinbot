@@ -14,6 +14,7 @@ from app.repositories.answer_sheet_grades import (
 )
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.review_step_exports import ReviewStepExport, get_review_step_exports
+from app.repositories.manual_reviews import reviewer_authorized_for_flow
 from app.domain.memory_consistency import private_submission
 
 CURRENT_SUBMISSION_STATUSES = ("reviewing", "approved", "rejected", "audit_error")
@@ -68,6 +69,26 @@ class TeacherVersionExportSelection:
     nodes: tuple[TeacherNodeExportSelection, ...]
 
 
+def published_version_for_reviewer(flow_id: str, reviewer: dict[str, Any]) -> str:
+    """Resolve the latest published version visible to an owner or ACL reviewer."""
+    with get_connection() as connection:
+        row = connection.execute(
+            """SELECT f.*, v.id AS version_id
+               FROM flows f
+               JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+               WHERE f.id=? AND f.kind='normal' AND f.status!='archived'
+               ORDER BY v.version_no DESC LIMIT 1""",
+            (flow_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(flow_id)
+        flow = dict(row)
+        reviewer = {**reviewer, "accountId": reviewer.get("accountId", reviewer.get("id"))}
+        if not reviewer_authorized_for_flow(flow, reviewer):
+            raise KeyError(flow_id)
+        return str(row["version_id"])
+
+
 def get_version_submission_export(
     version_id: str, teacher_id: int,
 ) -> TeacherVersionExportSelection:
@@ -114,7 +135,7 @@ def get_node_submission_export(
     node_key: str,
     teacher_id: int,
     roster_entry_ids: tuple[int, ...] | None = None,
-    *, grade_only: bool = False,
+    *, grade_only: bool = False, reviewer: dict[str, Any] | None = None,
 ) -> TeacherNodeExportSelection:
     with get_connection() as connection:
         connection.execute("BEGIN")
@@ -123,12 +144,26 @@ def get_node_submission_export(
             SELECT v.flow_id, v.config_snapshot, f.name
             FROM flow_versions v
             JOIN flows f ON f.id = v.flow_id
-            WHERE v.id = ? AND v.status = 'published' AND f.owner_id = ?
+            WHERE v.id = ? AND v.status = 'published'
+              AND (
+                f.owner_id = ?
+                OR (? IS NOT NULL AND f.visibility = 'organization')
+              )
             """,
-            (version_id, str(teacher_id)),
+            (version_id, str(teacher_id), reviewer.get("accountId") if reviewer else None),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
+        if reviewer is not None and str(version["flow_id"]):
+            flow = connection.execute(
+                "SELECT owner_id, visibility, visibility_org_ids_json FROM flows WHERE id=?",
+                (version["flow_id"],),
+            ).fetchone()
+            if flow is None:
+                raise KeyError(version_id)
+            reviewer = {**reviewer, "accountId": reviewer.get("accountId", reviewer.get("id"))}
+            if not reviewer_authorized_for_flow(dict(flow), reviewer):
+                raise KeyError(version_id)
 
         config = version_config(connection, version_id)
         try:

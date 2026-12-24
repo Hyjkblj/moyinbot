@@ -37,9 +37,13 @@ def _target(connection, account_id, version_id, node, version=None):
     assert_student_roster_access(connection, version["flow_id"], account_id)
     subject = subject_key("student", account_id, connection)
     instance = connection.execute(
-        """SELECT n.id,n.status,i.id AS flow_instance_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id
+        """SELECT n.id,n.status,i.id AS flow_instance_id,r.assignment_revision
+           FROM node_instances n
+           JOIN flow_instances i ON i.id=n.flow_instance_id
+           JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=?
+             AND r.status='active' AND r.binding_state='bound'
            WHERE i.flow_version_id=? AND i.student_account_id=? AND n.node_key=?""",
-        (version_id, account_id, node["id"]),
+        (version["flow_id"], version_id, account_id, node["id"]),
     ).fetchone()
     template = node["templateAsset"]
     asset = get_node_template(connection, version["flow_id"], node)
@@ -97,6 +101,7 @@ def _discard_later(job):
 def _queue(target, previous=None):
     _discard_later(previous)
     job = {key: target[key] for key in ("key", "accountId", "versionId", "nodeKey", "templateFingerprint")}
+    job["assignmentRevision"] = target.get("assignmentRevision")
     job.update(status="queued", attempts=0, epoch=_epoch(target), nextAt=utc_now_iso())
     current_state().put(job["key"], job)
     return job
@@ -104,7 +109,12 @@ def _queue(target, previous=None):
 
 def _ensure(target):
     old = current_state().get(target["key"])
-    if old and old["epoch"] == _epoch(target) and old["templateFingerprint"] == target["templateFingerprint"]:
+    if (
+        old
+        and old["epoch"] == _epoch(target)
+        and old["templateFingerprint"] == target["templateFingerprint"]
+        and old.get("assignmentRevision") == target.get("assignmentRevision")
+    ):
         if old.get("status") not in {"empty", "failed"}:
             return old
         if old.get("recheckAt", "") > utc_now_iso():
@@ -239,8 +249,12 @@ def finish_job(key, token, fingerprint, artifact=None):
             target = None
         if target is None or target["key"] != key or target["nodeStatus"] in _CLOSED:
             tx.delete(key)
-        elif (job["templateFingerprint"] != target["templateFingerprint"]
-              or job["epoch"] != _epoch(target) or fingerprint != _collection(connection, target)["fingerprint"]):
+        elif (
+            job["templateFingerprint"] != target["templateFingerprint"]
+            or job.get("assignmentRevision") != target.get("assignmentRevision")
+            or job["epoch"] != _epoch(target)
+            or fingerprint != _collection(connection, target)["fingerprint"]
+        ):
             _queue(target, job)
         else:
             tx.put(key, {**job, "status": "ready" if artifact else "empty", "artifact": artifact,
