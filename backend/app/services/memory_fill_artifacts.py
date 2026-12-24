@@ -79,6 +79,8 @@ def workbook_target(connection, node, identity, node_instance_id, account_id) ->
         "flowId": identity["flow_id"],
         "flowInstanceId": identity["instance_id"],
         "flowVersionId": identity["version_id"],
+        "taskVersionId": identity["version_id"],
+        "assignmentRevision": identity.get("assignment_revision"),
         "nodeInstanceId": node_instance_id,
         "nodeKey": node["id"],
         "accountId": account_id,
@@ -199,10 +201,15 @@ def stage_workbook(
         "contentType": _XLSX_MIME,
         "mimeType": _XLSX_MIME,
         "sizeBytes": len(result),
+        "byteSize": len(result),
         "sha256": digest,
         "storageKey": storage_key,
         "requestHash": request_hash,
         "leaseToken": lease_token,
+        # The generated workbook is a task artifact, so retain the immutable
+        # published-version and assignment anchor alongside its byte digest.
+        "taskVersionId": target.get("flowVersionId") or target.get("versionId"),
+        "assignmentRevision": target.get("assignmentRevision"),
         "etag": uploaded.etag if uploaded is not None else "",
         "memoryHeaders": [
             {"sheet": sheet, "headerCell": header, "label": label, "detail": detail,

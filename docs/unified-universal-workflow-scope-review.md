@@ -317,3 +317,10 @@
 - 答题卡成绩导出不再只接受流程 owner。发布者仍可直接读取，组织可见流程的组织成员按统一用户组织 ACL 读取；私有流程和非成员继续返回资源不存在。
 - 定向验证：test_excel_memory_jobs.py、test_answer_sheet_authoring_integration.py、test_unified_management_adapters.py、test_workflow_capabilities.py 共 31 passed、1 warning。
 - U3 尚未关闭：Excel真实导入/填写处理器和发布者/组织成员双账号端到端日志仍待完成。
+
+### 继续完善记录（U3 Excel 任务版本锚定）
+
+- Excel 记忆任务目标现在保存 assignmentRevision，队列复用、worker 完成回写、下载和复制确认均沿用同一发布版本与分配修订。重新绑定或撤销分配后，旧任务会重新排队，旧副本不会继续作为当前填写文件。
+- 真实 XLSX 处理器生成的记忆填写副本现在同时写入 taskVersionId、assignmentRevision、sha256、byteSize 和 ETag；表单/工作簿记忆填写的目标快照也携带分配修订，提交前会重新校验。
+- 本轮验证：Excel 状态/任务、答题卡 authoring、统一管理适配、能力注册和工作簿填写定向测试 47 passed、1 warning，相关模块 py_compile 通过。
+- U3 仍未关闭：还需用真实统一会话分别执行发布者和组织成员的导入、填写、下载/确认、提交，并保留发布者事件与接收者结果可见性的双账号端到端日志。

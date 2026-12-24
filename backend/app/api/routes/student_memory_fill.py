@@ -25,7 +25,8 @@ from app.repositories.personal_filling import (
     FillingAccessDenied, FillingHistoryUnavailable, FillingRulesNotFound, FillingTargetUnavailable,
 )
 from app.services import memory_consistency_runner
-from app.services.security import get_current_student, utc_now_iso
+from app.services.security import utc_now_iso
+from app.api.routes.student_flows import get_workflow_receiver, is_unified_receiver, student_account_for_actor
 
 
 class NoStoreRoute(APIRoute):
@@ -67,7 +68,25 @@ class NoStoreRoute(APIRoute):
 
 
 router = APIRouter(route_class=NoStoreRoute)
-CurrentStudent = Annotated[dict[str, object], Depends(get_current_student)]
+def get_memory_fill_student(
+    student: Annotated[dict[str, object], Depends(get_workflow_receiver)],
+) -> dict[str, object]:
+    if student.get("accountType") == "teacher":
+        raise HTTPException(status_code=403, detail="教师预览不提供个人填写参考")
+    return student
+
+
+CurrentStudent = Annotated[dict[str, object], Depends(get_memory_fill_student)]
+
+
+def _account_id(student: dict[str, object], node_instance_id: str) -> int:
+    if is_unified_receiver(student):
+        # Resolve the historical FK only through the active assignment anchor.
+        # Never fall back to the compatibility accountId when that recheck
+        # cannot run: a unified session must not guess a legacy主体.
+        return student_account_for_actor(node_instance_id, student)
+    return int(student["id"])
+
 _OPERATION_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$"
 
 
@@ -224,7 +243,7 @@ def _raise_repository_error(exc: Exception) -> HTTPException:
 
 @router.post("/node-instances/{node_instance_id}/memory-fill/prefill")
 async def prefill_form(node_instance_id: str, student: CurrentStudent) -> dict[str, object]:
-    account_id = int(student["id"])
+    account_id = _account_id(student, node_instance_id)
     try:
         instance_id = await memory_consistency_runner.prefill_form(node_instance_id, account_id)
         return await asyncio.to_thread(get_instance, instance_id, account_id)
@@ -234,7 +253,7 @@ async def prefill_form(node_instance_id: str, student: CurrentStudent) -> dict[s
 
 @router.post("/node-instances/{node_instance_id}/memory-fill/previews", status_code=status.HTTP_202_ACCEPTED)
 def create_preview(node_instance_id: str, body: PreviewRequest, student: CurrentStudent) -> dict[str, Any]:
-    account_id = int(student["id"])
+    account_id = _account_id(student, node_instance_id)
     existing = _operation(node_instance_id, account_id, body.operationId)
     if existing is not None:
         return _existing_preview(existing, body)
@@ -255,7 +274,7 @@ def create_preview(node_instance_id: str, body: PreviewRequest, student: Current
 
 @router.get("/node-instances/{node_instance_id}/memory-fill/previews/{operation_id}")
 def get_preview(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    account_id = int(student["id"])
+    account_id = _account_id(student, node_instance_id)
     row = _operation(node_instance_id, account_id, operation_id)
     if row is None:
         raise HTTPException(404, "填写预览不存在")
@@ -285,7 +304,7 @@ def get_preview(node_instance_id: str, operation_id: str, student: CurrentStuden
 
 @router.delete("/node-instances/{node_instance_id}/memory-fill/previews/{operation_id}")
 def cancel_preview(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    account_id = int(student["id"])
+    account_id = _account_id(student, node_instance_id)
     row = _operation(node_instance_id, account_id, operation_id)
     if row is None:
         raise HTTPException(404, "填写预览不存在")
@@ -312,7 +331,7 @@ def cancel_preview(node_instance_id: str, operation_id: str, student: CurrentStu
 @router.post("/node-instances/{node_instance_id}/memory-fill/applications")
 def apply_preview(node_instance_id: str, body: ApplicationRequest, student: CurrentStudent,
                   response: Response) -> dict[str, Any]:
-    account_id = int(student["id"])
+    account_id = _account_id(student, node_instance_id)
     row = _operation(node_instance_id, account_id, body.operationId)
     if row is None:
         raise HTTPException(404, "填写操作不存在")
@@ -343,7 +362,7 @@ def apply_preview(node_instance_id: str, body: ApplicationRequest, student: Curr
 
 @router.get("/node-instances/{node_instance_id}/memory-fill/applications/{operation_id}")
 def get_application(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    row = _operation(node_instance_id, int(student["id"]), operation_id)
+    row = _operation(node_instance_id, _account_id(student, node_instance_id), operation_id)
     if row is None:
         raise HTTPException(404, "填写操作不存在")
     operation_status = _preview_status(row)

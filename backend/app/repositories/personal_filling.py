@@ -195,7 +195,9 @@ def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
         f"""SELECT f.id AS flow_id, f.owner_id, v.id AS version_id,
                   i.id AS instance_id, i.status AS instance_status,
                   n.id AS node_instance_id, n.node_key, n.status AS node_status,
-                  n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone
+                  n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone,
+                  (SELECT r.assignment_revision FROM flow_roster_entries r
+                    WHERE r.id=i.assignment_id) AS assignment_revision
            FROM node_instances n
            JOIN flow_instances i ON i.id=n.flow_instance_id AND i.student_account_id=?
            JOIN student_accounts a ON a.id=i.student_account_id

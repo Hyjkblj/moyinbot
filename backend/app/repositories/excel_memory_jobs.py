@@ -62,6 +62,11 @@ def _target(connection, account_id, version_id, node, version=None):
         "key": f"subjects/{subject}/excelMemory/jobs/{scope}",
         "receiptPrefix": f"subjects/{subject}/excelMemory/receipts/{scope}/",
         "subject": subject, "accountId": account_id, "versionId": version_id, "nodeKey": node["id"],
+        # Keep the assignment anchor on every job/artifact boundary.  The
+        # historical student FK remains an implementation detail; a copied
+        # workbook is valid only for this published version and assignment
+        # revision.
+        "assignmentRevision": instance["assignment_revision"] if instance is not None else None,
         "instanceNodeId": instance["id"] if instance else "",
         "artifactNodeId": instance["id"] if instance else artifact_scope,
         "flowInstanceId": instance["flow_instance_id"] if instance else artifact_scope,
@@ -314,6 +319,9 @@ def _view(target, job):
     receipt = tx.get(_receipt_key(target, artifact, "copy")) if artifact else None
     return {"status": job["status"], "originalDownloaded": original is not None, "copy": (
         {**{key: artifact[key] for key in ("fileId", "fileName", "sizeBytes")},
+         "byteSize": artifact.get("byteSize", artifact["sizeBytes"]),
+         "taskVersionId": artifact.get("taskVersionId", target["versionId"]),
+         "assignmentRevision": artifact.get("assignmentRevision", target.get("assignmentRevision")),
          "downloaded": receipt is not None, "confirmed": bool(receipt and receipt.get("confirmedAt")),
          "memoryHeaders": artifact.get("memoryHeaders", [])}
         if artifact else None
