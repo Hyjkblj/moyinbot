@@ -43,6 +43,9 @@ class FakeObjectStorage:
             raise ValueError("object exceeds expected size")
         return data
 
+    def download_to_file(self, key, path):
+        path.write_bytes(self.objects[key])
+
     def signed_download_url(self, key, filename):
         return f"https://download.invalid/{key}?name={filename}"
 
@@ -493,6 +496,37 @@ def test_unified_student_excel_memory_entry_uses_unified_session(env) -> None:
     assert receipt.json()["originalDownloaded"] is True
 
 
+def test_unified_teacher_receiver_can_complete_excel_node_manually(env) -> None:
+    teacher, _, _ = env
+    published = publish_excel_flow(teacher, name="教师接收 Excel 流程")
+    receiver = add_receiver_teacher(teacher, published["flowId"], employee_no="14006", name="Excel 接收教师")
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        downloaded = receiver.post(f"/api/student/node-instances/{node_id}/template/download")
+        assert downloaded.status_code == 200, downloaded.text
+        workbook = Workbook()
+        workbook.active["A1"] = "姓名"
+        workbook.active["B1"] = "接收教师"
+        output = BytesIO()
+        workbook.save(output)
+        uploaded = receiver.post(
+            f"/api/student/node-instances/{node_id}/file",
+            files={"file": ("记忆填写模板-填写.xlsx", output.getvalue(),
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        submit(receiver, node_id, {"file": {"fileId": uploaded.json()["fileId"]}}, "teacher-excel-submit-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+    finally:
+        receiver.close()
+
+
 def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -> None:
     teacher, _, _ = env
     config = {
@@ -510,6 +544,8 @@ def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -
         instance_id, node_id = enter(receiver, published["flowId"])
         downloaded = receiver.post(f"/api/student/node-instances/{node_id}/template/download")
         assert downloaded.status_code == 200, downloaded.text
+        browser_template = receiver.get(f"/api/student/downloads/template/{node_id}")
+        assert browser_template.status_code == 200, browser_template.text
         uploaded = receiver.post(
             f"/api/student/node-instances/{node_id}/file",
             files={"file": ("材料模板-填写.docx", b"docx-content",
@@ -534,6 +570,9 @@ def test_unified_teacher_receiver_can_download_template_upload_and_submit(env) -
             ).fetchone()[0] == 1
         download = receiver.get(f"/api/student/files/{file_id}/download")
         assert download.status_code == 200, download.text
+        browser_file = receiver.get(f"/api/student/downloads/file/{file_id}")
+        assert browser_file.status_code == 200, browser_file.text
+        assert browser_file.content == b"docx-content"
         progress = teacher.get(
             f"/api/workflow-admin/versions/{published['flowVersionId']}/progress"
         )
@@ -654,7 +693,7 @@ def test_unified_teacher_receiver_visual_audit_retries_then_errors(env) -> None:
     )
     receiver = add_receiver_teacher(teacher, published["flowId"], employee_no="14005", name="重试接收教师")
     try:
-        _, node_id = enter(receiver, published["flowId"])
+        instance_id, node_id = enter(receiver, published["flowId"])
         assert receiver.post(f"/api/student/node-instances/{node_id}/template/download").status_code == 200
         scan = receiver.post(
             f"/api/student/node-instances/{node_id}/scans",
@@ -702,6 +741,28 @@ def test_unified_teacher_receiver_visual_audit_retries_then_errors(env) -> None:
                 "SELECT status FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
                 (node_id,),
             ).fetchone()["status"] == "audit_error"
+        retried = receiver.post(f"/api/student/node-instances/{node_id}/audit/retry")
+        assert retried.status_code == 200, retried.text
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM audit_jobs WHERE id=?", (job_id,)
+            ).fetchone()["status"] == "pending"
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "reviewing"
+            connection.execute(
+                "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=1 WHERE id=?",
+                (utc_now_iso(), job_id),
+            )
+        from app.repositories.audit_jobs import complete_audit_job
+        complete_audit_job(job_id, {"passed": True, "reason": "重试通过", "details": {}})
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
     finally:
         receiver.close()
 

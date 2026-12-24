@@ -768,7 +768,12 @@ def recover_audit_jobs() -> None:
 
 
 @capture_task_operation
-def retry_audit_job(node_instance_id: str, student_id: int) -> str:
+def retry_audit_job(
+    node_instance_id: str, student_id: int | None = None, *,
+    user_id: str | None = None, user_generation: str | None = None,
+) -> str:
+    if student_id is None and (user_id is None or user_generation is None):
+        raise KeyError(node_instance_id)
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -783,16 +788,28 @@ def retry_audit_job(node_instance_id: str, student_id: int) -> str:
             JOIN node_submissions s ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
             JOIN audit_jobs j ON j.submission_id = s.id
             LEFT JOIN audit_runs r ON r.submission_id = s.id
-            WHERE n.id = ? AND i.student_account_id = ?
+            WHERE n.id = ? AND (
+                i.student_account_id = ?
+                OR (i.student_account_id IS NULL AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+                    AND EXISTS (SELECT 1 FROM flow_roster_entries rr
+                        WHERE rr.id = i.assignment_id AND rr.status = 'active'
+                          AND rr.receiver_user_id = i.receiver_user_id
+                          AND rr.receiver_user_generation = i.receiver_user_generation))
+            )
               AND (j.step_index IS NULL OR (r.status = 'active' AND r.step_index = j.step_index)
                    OR (j.script_id = ? AND json_extract(j.snapshot_json, '$.policy.mode') = 'enforce'))
             ORDER BY (j.status = 'failed') DESC, (j.script_id = ?) DESC
             """,
-            (node_instance_id, student_id, CONSISTENCY_SCRIPT_ID, CONSISTENCY_SCRIPT_ID),
+            (node_instance_id, student_id, user_id, user_generation, CONSISTENCY_SCRIPT_ID, CONSISTENCY_SCRIPT_ID),
         ).fetchone()
         if row is None:
             raise KeyError(node_instance_id)
-        assert_student_roster_access(connection, row["flow_id"], student_id)
+        if student_id is not None:
+            assert_student_roster_access(connection, row["flow_id"], student_id)
+        else:
+            from app.repositories.receiver_files import assert_receiver_assignment
+
+            assert_receiver_assignment(connection, node_instance_id, str(user_id), str(user_generation))
         if row["status"] != "audit_error" or row["job_status"] != "failed":
             raise AuditJobConflictError("当前节点不可重新审核")
         previous = connection.execute('SELECT * FROM audit_jobs WHERE id = ?', (row['job_id'],)).fetchone()
@@ -965,9 +982,7 @@ def release_audit_job(job_id: str) -> None:
             next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'running'""", (now, now, job_id))
 
 def retry_audit_job_for_user(node_instance_id: str, user_id: str, user_generation: str) -> str:
-    """Resolve the active legacy subject from the unified receiver identity."""
-    with get_connection() as connection:
-        row = connection.execute("SELECT i.student_account_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN student_accounts a ON a.id=i.student_account_id JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE n.id=? AND a.user_id=? AND a.user_generation=? AND a.status='active' AND r.status='active' AND r.receiver_user_id=? AND r.receiver_user_generation=?", (node_instance_id, user_id, user_generation, user_id, user_generation)).fetchone()
-    if row is None:
-        raise KeyError(node_instance_id)
-    return retry_audit_job(node_instance_id, int(row['student_account_id']))
+    """Retry a failed audit for either a mapped student or a teacher receiver."""
+    return retry_audit_job(
+        node_instance_id, user_id=user_id, user_generation=user_generation,
+    )

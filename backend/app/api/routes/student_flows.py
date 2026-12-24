@@ -400,7 +400,7 @@ def download_node_template(
             )
         else:
             record = get_student_template(node_instance_id, student_id)
-        if record["automatic_excel"]:
+        if record["automatic_excel"] and not receiver_mode:
             raise HTTPException(409, "请从当前节点下载模板并完成下载回执")
         url = get_object_storage().signed_download_url(
             str(record["storage_key"]), str(record["original_name"])
@@ -1074,26 +1074,43 @@ def save_student_file(kind: str, resource_id: str, asset_id: str | None = None, 
     from starlette.background import BackgroundTask
     from app.repositories.manual_feedback import feedback_download
 
-    if is_unified_receiver(student) and kind != "file":
+    if is_unified_receiver(student) and kind not in {"file", "template"}:
         raise_legacy_capability_gap(student, kind, "browser_download")
     student_id = None if is_unified_receiver(student) else legacy_student_account_id(student)
     try:
         if kind == 'file':
             if is_unified_receiver(student):
-                record = get_uploaded_file_for_user(
-                    resource_id, str(student["userId"]), str(student["userGeneration"]),
-                )
+                try:
+                    record = get_uploaded_file_for_user(
+                        resource_id, str(student["userId"]), str(student["userGeneration"]),
+                    )
+                except KeyError:
+                    record = receiver_files.get_receiver_uploaded_file_for_user(
+                        resource_id, str(student["userId"]), str(student["userGeneration"]),
+                    )
             else:
                 record = get_uploaded_file_for_download(resource_id, student_id)
         elif kind == 'template':
-            record = get_student_template(resource_id, student_id)
+            if is_unified_receiver(student):
+                if receiver_files.has_student_account(
+                    resource_id, str(student["userId"]), str(student["userGeneration"]),
+                ):
+                    record = get_student_template(
+                        resource_id, student_account_for_actor(resource_id, student),
+                    )
+                else:
+                    record = receiver_files.get_receiver_template(
+                        resource_id, str(student["userId"]), str(student["userGeneration"]),
+                    )
+            else:
+                record = get_student_template(resource_id, student_id)
         elif kind == 'reference':
             record = get_student_reference(resource_id, student_id, asset_id)
         elif kind == 'feedback':
             record = feedback_download(resource_id, student_id=student_id)
         else:
             raise HTTPException(404, '文件类型不存在')
-    except (KeyError, RosterAccessError, TemplateDownloadError) as exc:
+    except (KeyError, RosterAccessError, TemplateDownloadError, receiver_files.ReceiverFileError) as exc:
         raise runtime_error(exc) from exc
     with tempfile.NamedTemporaryFile(prefix='moyin-download-', delete=False) as temporary:
         path = Path(temporary.name)

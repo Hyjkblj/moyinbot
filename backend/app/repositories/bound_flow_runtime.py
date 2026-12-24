@@ -274,18 +274,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     if isinstance(previous_file, dict) and previous_file.get("fileId") == str(file_id):
                         return instance_id
                     raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
-                if automatic_excel(config, node):
+                if automatic_excel(config, node) and row["student_account_id"] is not None:
                     from app.repositories.excel_memory_jobs import submit_gate
 
-                    account_id = row["student_account_id"]
-                    if account_id is None:
-                        raise TaskError(
-                            422,
-                            "UNSUPPORTED_CAPABILITY",
-                            "当前 Excel 节点缺少历史接收主体映射",
-                        )
                     gate = submit_gate(
-                        db, node_id, int(account_id), row["version_id"], node
+                        db, node_id, int(row["student_account_id"]), row["version_id"], node
                     )
                     if gate:
                         raise TaskError(409, "EXCEL_SUBMISSION_GATE", gate)

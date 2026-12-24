@@ -408,3 +408,14 @@
 - 本轮验证：`test_unified_review_steps.py`、`test_workflow_capabilities.py`、`test_flow_files_api.py`、`test_unified_management_adapters.py`、`test_excel_memory_jobs.py` 合计 43 项通过，1 个既有 Starlette/httpx 弃用警告；相关模块 `py_compile` 通过。
 
 仍未关闭：教师接收者自动 Excel 与组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（统一教师角色业务可用性）
+
+- 统一教师接收者已覆盖主业务链：任务/流程列表、进入、草稿、提交、撤回、补交、文件与扫描上传、模板下载、文件下载、人工审核、扫描审核、审核重试、发布者导出和 Excel 节点手动填写。
+- 审核重试按接收者分配解析，不再只查历史学生账号；教师接收者重试失败审核后回到 `reviewing`，并可继续完成流程。
+- 浏览器下载支持教师接收者的文件和模板：`downloads/file` 回退 receiver 文件，`downloads/template` 使用 receiver 模板回执；不再只支持历史学生文件。
+- 自动 Excel 节点对教师接收者改为手动填写路径：允许下载模板、上传填写后的 XLSX 并提交，不再因缺少历史学生账号返回 `UNSUPPORTED_CAPABILITY`；学生记忆副本仍只适用于有学生主体的接收者。
+- 学生个人记忆预填、记忆审核标注和学生进度汇总仍以学生主体为业务对象，不向教师角色伪造学生主体；同一用户拥有学生账号时通过学生身份进入。
+- 本轮验证：`test_unified_review_steps.py`、`test_workflow_capabilities.py`、`test_flow_files_api.py`、`test_unified_management_adapters.py`、`test_excel_memory_jobs.py` 合计 44 项通过，1 个既有 Starlette/httpx 弃用警告。
+
+仍未关闭：学生个人记忆类功能对统一学生主体的完整验收、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
