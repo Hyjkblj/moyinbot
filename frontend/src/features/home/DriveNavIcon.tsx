@@ -1,6 +1,7 @@
-export type DriveNavIconKind = "flow" | "template" | "cloud" | "tasks" | "learning" | "timeline" | "memory";
+export type DriveNavIconKind = "flow" | "template" | "cloud" | "tasks" | "learning" | "timeline" | "memory" | "folderLock" | "folderUser";
 
 export function DriveNavIcon({ kind }: { kind: DriveNavIconKind }) {
+  const folder = "M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z";
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ flexShrink: 0 }}>
     {kind === "flow" ? <>
       <rect x="8" y="3" width="8" height="5" rx="1" />
@@ -23,6 +24,14 @@ export function DriveNavIcon({ kind }: { kind: DriveNavIconKind }) {
     </> : kind === "timeline" ? <>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 7v5l3 2" />
+    </> : kind === "folderLock" ? <>
+      <path d={folder} />
+      <rect x="9" y="11" width="6" height="5" rx="1" />
+      <path d="M10.5 11V9.8a1.5 1.5 0 0 1 3 0V11" />
+    </> : kind === "folderUser" ? <>
+      <path d={folder} />
+      <circle cx="12" cy="10.5" r="1.7" />
+      <path d="M9.3 16c.4-1.5 1.6-2.2 2.7-2.2s2.3.7 2.7 2.2" />
     </> : <path d="M7 19a5 5 0 0 1-1-9.9 6.5 6.5 0 0 1 12.5-1.6A5.8 5.8 0 0 1 18 19Z" />}
   </svg>;
 }

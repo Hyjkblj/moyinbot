@@ -277,16 +277,27 @@
 /* Nested flow-task views in the workspace rail. */
 .workspace-sidebar .workspace-flow-group { display: grid; gap: 2px; }
 .workspace-sidebar .workspace-flow-group.is-active > .workspace-flow-parent { color: var(--ui-accent); }
-.workspace-sidebar .workspace-flow-subnav { display: grid; gap: 2px; padding: 0 0 4px 30px; }
+.workspace-sidebar .workspace-flow-chevron { flex: 0 0 14px; width: 14px; height: 14px; color: var(--ui-secondary); }
+.workspace-sidebar .drive-nav .workspace-flow-parent {
+  min-height: 42px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.workspace-sidebar .workspace-flow-subnav { display: grid; gap: 1px; padding: 1px 0 4px; }
 .workspace-sidebar .drive-nav .workspace-flow-subnav button {
   min-height: 34px;
   height: auto;
-  padding: 6px 12px;
+  padding: 0 10px;
+  gap: 8px;
   border-radius: 8px;
   color: var(--ui-secondary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
+.workspace-sidebar .workspace-flow-subnav .workspace-flow-chevron { color: #98a2b3; }
 .workspace-sidebar .drive-nav .workspace-flow-subnav button:hover:not(:disabled) { background: var(--ui-hover); color: var(--ui-text); }
 .workspace-sidebar .drive-nav .workspace-flow-subnav button[aria-current="page"] {
   background: var(--ui-accent-fill);
@@ -295,6 +306,7 @@
 }
 @media (min-width: 761px) {
   .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar .workspace-flow-subnav { display: none; }
+  .workspace-sidebar-layout[data-sidebar-collapsed="true"] .workspace-sidebar .workspace-flow-parent .workspace-flow-chevron { display: none; }
 }
 @media (max-width: 900px) and (min-width: 761px) {
   .workspace-sidebar-layout[data-sidebar-role="teacher"] .workspace-sidebar .workspace-flow-group { display: flex; align-items: center; gap: 6px; }
