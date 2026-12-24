@@ -482,6 +482,55 @@ def test_unified_review_revocation_invalidates_instance_file_and_review(env) -> 
         ).fetchone()[0] == 1
 
 
+def memory_fill_form_config() -> dict:
+    return {
+        "nodes": [{
+            "id": "form-node", "kind": "form", "title": "记忆填写表单",
+            "infoFields": [{"id": "code", "label": "登记码", "type": "text", "required": True}],
+            "memoryFill": {"fields": [{"fieldId": "code", "predicate": "registration_code"}]},
+        }],
+        "edges": [],
+    }
+
+
+def test_unified_student_can_submit_memory_fill_form(env) -> None:
+    teacher, student, _ = env
+    published = publish_flow(teacher, memory_fill_form_config(), name="学生记忆填写流程")
+    instance_id, node_id = enter(student, published["flowId"])
+    prefill = student.post(f"/api/student/node-instances/{node_id}/memory-fill/prefill")
+    assert prefill.status_code == 200, prefill.text
+    submit(student, node_id, {"code": "A-1"}, "memory-fill-form-1")
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "approved"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+
+
+def test_unified_teacher_receiver_can_manually_submit_memory_fill_form(env) -> None:
+    teacher, _, _ = env
+    published = publish_flow(teacher, memory_fill_form_config(), name="教师记忆填写流程")
+    receiver = add_receiver_teacher(teacher, published["flowId"])
+    try:
+        instance_id, node_id = enter(receiver, published["flowId"])
+        prefill = receiver.post(
+            f"/api/student/node-instances/{node_id}/memory-fill/prefill"
+        )
+        assert prefill.status_code == 403, prefill.text
+        submit(receiver, node_id, {"code": "B-1"}, "memory-fill-teacher-1")
+        with get_connection() as connection:
+            assert connection.execute(
+                "SELECT status FROM node_instances WHERE id=?", (node_id,)
+            ).fetchone()["status"] == "approved"
+            assert connection.execute(
+                "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["status"] == "completed"
+    finally:
+        receiver.close()
+
+
 def test_unified_flow_progresses_form_to_file_review_and_completes_once(env) -> None:
     teacher, student, _ = env
     config = {

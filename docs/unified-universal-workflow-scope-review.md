@@ -515,3 +515,11 @@
 - 新增 `test_unified_legacy_audit_script_submission_and_completion`：旧式脚本提交后生成 `audit_runs ['ai']` 和 `step_index IS NULL` 的作业，完成作业后节点与流程通过；能力测试新增节点级审核脚本放行断言。
 - 本轮验证：`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **39 passed**（1 个既有 Starlette/httpx 弃用警告）；完整后端测试套件未执行。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（表单记忆填写与旧版扫描审核）
+
+- 移除统一执行器的 `memoryFill` 能力门禁。统一学生通过既有 `student_memory_fill` 路由和 `student_account_for_actor` 解析历史学生主体，`memory-fill/prefill` 返回 200；教师接收者没有学生主体时预填返回 403，但表单/手动 Excel 仍可正常提交并完成流程。
+- `legacy_review_steps` 新增旧版 confirmation 扫描审核兼容：读取 `scanAuditEnabled`/`scanAuditMode`/`scanAuditPrompt`/`scanAuditThreshold`，复用 `image-visual-audit` 或 `image-visual-score-audit` 的默认参数与模型卡，合成结构化步骤；新发布版本原本已在发布时归一化，本次补齐旧发布快照的运行时视图。
+- 保持门禁：动态正文 `contentTemplates`、form 节点的旧式人工审核；教师接收者的个性化记忆内容仍按学生主体边界处理。
+- 新增统一学生 `memory-fill/prefill` 与手动提交、教师接收者预填 403 后手动提交、旧版 pass_fail/score 扫描审核放行测试；`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **42 passed**（1 个既有 Starlette/httpx 弃用警告）。
+- 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

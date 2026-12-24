@@ -91,8 +91,6 @@ def unsupported_capability_diagnostics(config):
                 add_feature(node_id, kind, "manual_review", "review_assignment")
         if node.get("auditScriptId") and not review_steps:
             add_feature(node_id, kind, "audit_script", "audit_script")
-        if node.get("memoryFill") is not None:
-            add_feature(node_id, kind, "memory_prefill", "memory_prefill")
     return diagnostics
 
 

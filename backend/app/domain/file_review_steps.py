@@ -9,6 +9,38 @@ def structured_steps(node):
     return isinstance(steps, list) and bool(steps) and isinstance(steps[0], dict)
 
 
+def legacy_scan_steps(node):
+    """Synthesize visual review steps for a legacy confirmation scan config."""
+    if node.get('kind') != 'confirmation' or node.get('scanAuditEnabled') is not True:
+        return None
+    node_id = node.get('id')
+    if not isinstance(node_id, str) or not node_id:
+        return None
+    steps = node.get('fileReviewSteps')
+    if structured_steps(node) or (isinstance(steps, list) and steps):
+        return None
+    from app.services.audit_script_catalog import AuditScriptCatalogError, find_audit_script
+    kind = 'score' if node.get('scanAuditMode') == 'score' else 'ai'
+    script_id = IMAGE_SCRIPTS[kind]
+    try:
+        record = find_audit_script(script_id)
+    except AuditScriptCatalogError:
+        return None
+    params = {str(item['key']): item['default'] for item in record.parameters}
+    params['scoringPrompt' if kind == 'score' else 'reviewPrompt'] = str(
+        node.get('scanAuditPrompt') or ''
+    )
+    if kind == 'score' and node.get('scanAuditThreshold') is not None:
+        params['passThreshold'] = node['scanAuditThreshold']
+    return [{
+        'id': f'legacy-image-{node_id}', 'kind': kind,
+        'auditScriptId': script_id, 'auditScriptName': record.name,
+        'auditScriptType': record.language, 'auditScriptParams': params,
+        'auditScriptAcceptedExtensions': list(record.accepted_extensions),
+        'auditModelCardId': node.get('auditModelCardId'),
+    }]
+
+
 def legacy_review_steps(node):
     """Synthesize the review steps implied by legacy node-level review settings."""
     if node.get('kind') not in {'file', 'confirmation'}:
@@ -20,7 +52,7 @@ def legacy_review_steps(node):
     if structured_steps(node) or (isinstance(steps, list) and steps):
         return None
     if node.get('scanAuditEnabled') is True:
-        return None
+        return legacy_scan_steps(node)
     script_id = node.get('auditScriptId')
     if isinstance(script_id, str) and script_id:
         legacy = ['ai']

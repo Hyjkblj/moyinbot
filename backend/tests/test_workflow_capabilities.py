@@ -157,11 +157,18 @@ def test_unified_runtime_keeps_form_manual_review_without_steps_blocked() -> Non
     assert diagnostics[0]["feature"] == "manual_review"
 
 
-def test_unified_runtime_keeps_scan_audit_without_steps_blocked() -> None:
-    diagnostics = unsupported_capability_diagnostics({
-        "nodes": [{"id": "sign", "kind": "confirmation", "scanAuditEnabled": True}],
-    })
-    assert diagnostics[0]["feature"] == "scan_audit"
+@pytest.mark.parametrize(("mode", "threshold"), [("pass_fail", None), ("score", 80)])
+def test_unified_runtime_accepts_legacy_confirmation_scan_audit(mode, threshold) -> None:
+    node = {
+        "id": "sign", "kind": "confirmation",
+        "scanAuditEnabled": True, "scanAuditMode": mode,
+        "scanAuditPrompt": "检查签名和日期", "auditModelCardId": "card-1",
+    }
+    if threshold is not None:
+        node["scanAuditThreshold"] = threshold
+    config = {"nodes": [node]}
+    require_unified_runtime_support(config)
+    assert unsupported_capability_diagnostics(config) == []
 
 
 def test_unified_runtime_accepts_reference_assets() -> None:
@@ -171,9 +178,19 @@ def test_unified_runtime_accepts_reference_assets() -> None:
     })
 
 
+def test_unified_runtime_accepts_form_memory_fill() -> None:
+    config = {
+        "nodes": [{
+            "id": "prefill", "kind": "form",
+            "memoryFill": {"fields": [{"fieldId": "name", "predicate": "name"}]},
+        }],
+    }
+    require_unified_runtime_support(config)
+    assert unsupported_capability_diagnostics(config) == []
+
+
 @pytest.mark.parametrize(("node", "feature", "processor"), [
     ({"id": "review", "kind": "form", "autoApprove": False}, "manual_review", "review_assignment"),
-    ({"id": "prefill", "kind": "form", "memoryFill": {"enabled": True}}, "memory_prefill", "memory_prefill"),
 ])
 def test_unified_runtime_diagnoses_form_features_without_handlers(node, feature, processor) -> None:
     diagnostics = unsupported_capability_diagnostics({"nodes": [node]})
