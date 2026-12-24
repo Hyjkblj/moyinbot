@@ -139,6 +139,34 @@ def is_unified_receiver(actor: dict[str, object]) -> bool:
     return bool(actor.get("userId") and actor.get("userGeneration"))
 
 
+def unified_content_asset(
+    instance_id: str, asset_id: str, actor: dict[str, object],
+) -> dict[str, object]:
+    """Resolve content through the student anchor, then the teacher receiver anchor."""
+    user_id = str(actor["userId"])
+    user_generation = str(actor["userGeneration"])
+    try:
+        return get_student_content_asset_for_user(instance_id, asset_id, user_id, user_generation)
+    except KeyError:
+        return get_receiver_content_asset(instance_id, asset_id, user_id, user_generation)
+
+
+def unified_announcement_file(
+    instance_id: str, node_key: str, asset_id: str, actor: dict[str, object],
+) -> dict[str, object]:
+    """Resolve an announcement attachment through the student, then teacher anchor."""
+    user_id = str(actor["userId"])
+    user_generation = str(actor["userGeneration"])
+    try:
+        return get_student_announcement_file_for_user(
+            instance_id, node_key, asset_id, user_id, user_generation,
+        )
+    except KeyError:
+        return get_receiver_announcement_file(
+            instance_id, node_key, asset_id, user_id, user_generation,
+        )
+
+
 def upload_context_for_actor(node_instance_id: str, actor: dict[str, object]):
     if is_unified_receiver(actor):
         return get_upload_context_for_user(
@@ -467,14 +495,7 @@ def get_answer_sheet_asset(
 ) -> dict[str, object]:
     try:
         if is_unified_receiver(student):
-            try:
-                asset = get_student_content_asset_for_user(
-                    instance_id, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
-            except KeyError:
-                asset = get_receiver_content_asset(
-                    instance_id, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
+            asset = unified_content_asset(instance_id, asset_id, student)
         else:
             asset = get_student_content_asset(
                 instance_id, asset_id, student_account_for_actor(instance_id, student)
@@ -504,14 +525,7 @@ def get_announcement_file_metadata(
 ) -> dict[str, object]:
     try:
         if is_unified_receiver(student):
-            try:
-                asset = get_student_announcement_file_for_user(
-                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
-            except KeyError:
-                asset = get_receiver_announcement_file(
-                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
+            asset = unified_announcement_file(instance_id, node_key, asset_id, student)
         else:
             asset = get_student_announcement_file(
                 instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)
@@ -533,14 +547,7 @@ def download_announcement_file(
 ) -> dict[str, object]:
     try:
         if is_unified_receiver(student):
-            try:
-                asset = get_student_announcement_file_for_user(
-                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
-            except KeyError:
-                asset = get_receiver_announcement_file(
-                    instance_id, node_key, asset_id, str(student['userId']), str(student['userGeneration'])
-                )
+            asset = unified_announcement_file(instance_id, node_key, asset_id, student)
         else:
             asset = get_student_announcement_file(
                 instance_id, node_key, asset_id, student_account_for_actor(instance_id, student)

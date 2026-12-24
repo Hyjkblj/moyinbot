@@ -484,3 +484,15 @@
 - 公告附件元数据和下载、公告图片和内容图片接口在统一会话下先按原学生锚点解析，失败后按教师接收者解析；统一学生与教师接收者均只能读取本人绑定流程版本的资源。
 - 新增教师接收者公告附件、公告图片和统一执行器进入验证；定向资源、能力、答题卡与迁移对账组合 **50 passed**，复核资源能力与迁移对账 **19 passed**。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 收尾记录（资源授权加固与迁移对账边界）
+
+- 统一教师接收者的内容图片和公告附件解析增加 `r.flow_id = v.flow_id` 条件，避免实例的 `assignment_id` 跨流程错配时通过另一流程的有效名单读取资源；与历史学生路径的流程级名单校验保持一致。
+- 三处统一资源入口改用 `unified_content_asset` 和 `unified_announcement_file` 共用解析函数，保持“先学生锚点、后教师接收者锚点”的顺序和原 404 语义。
+- 新增负向验收：非接收教师读取 404、跨流程 assignment 错配读取 404、名单撤权后读取 404；公告附件与内容图片共用同一套授权边界。
+- `deploy/migrate_unified_users.py` 的任务文件快照从仅盘点改为关系校验：孤立节点、提交归属不一致、版本归属不一致、实例版本与快照版本不一致分别计入 `TASK_FILE_*` 问题码；缺少相关表或列时该项跳过，兼容旧库。
+- 明确 `preview` 为只读信息报告，存在缺口时仍退出 0；`apply` 和 `verify` 返回 `ok` 并以非零退出表示存在缺口，服务器迁移应以 `verify` 作为门禁。
+- `resource_inventory` 的发布者、名单、实例、云盘和资源归属仍以统一锚点是否为空为主，不逐一验证统一用户是否仍存在或处于 active；`receiver_uploaded_files` 验证账号存在性。这是本轮明确的“锚点完整性”边界，不等于全量引用完整性。
+- 清理 `bound_flow_runtime.py` 未使用的 `node_by_key` 导入。
+- 本轮验证：`test_unified_review_steps.py`、`test_unified_migration_reconciliation.py` 和 `test_workflow_capabilities.py` 定向组合 **38 passed**（1 个既有 Starlette/httpx 弃用警告）；改动模块 `py_compile` 通过。完整后端测试套件未执行。
+- 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

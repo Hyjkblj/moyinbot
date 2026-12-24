@@ -62,6 +62,7 @@ def resource_inventory(database: Path) -> dict:
                 "flows", "flow_roster_entries", "flow_instances", "student_accounts",
                 "teacher_accounts", "flow_assets", "student_uploaded_files",
                 "receiver_uploaded_files", "teacher_drive_files", "task_file_snapshots",
+                "node_instances", "node_submissions", "flow_versions",
                 "memory_flow_event_outbox", "student_memory_graph_revisions",
             )
             if table in tables
@@ -131,6 +132,40 @@ def resource_inventory(database: Path) -> dict:
         resources["receiverFiles"] = receiver_files
 
         task_files = {"total": count("task_file_snapshots")}
+        snapshot_columns = columns.get("task_file_snapshots", set())
+        node_columns = columns.get("node_instances", set())
+        submission_columns = columns.get("node_submissions", set())
+        version_columns = columns.get("flow_versions", set())
+        if "node_instance_id" in snapshot_columns and "id" in node_columns:
+            task_files["orphanNode"] = count(
+                "task_file_snapshots AS s",
+                "s.node_instance_id IS NOT NULL AND n.id IS NULL",
+                "LEFT JOIN node_instances n ON n.id = s.node_instance_id",
+            )
+        if {"node_instance_id", "submission_id"} <= snapshot_columns and "node_instance_id" in submission_columns:
+            task_files["submissionMismatch"] = count(
+                "task_file_snapshots AS s",
+                "s.submission_id IS NOT NULL AND (b.id IS NULL OR b.node_instance_id != s.node_instance_id)",
+                "LEFT JOIN node_submissions b ON b.id = s.submission_id",
+            )
+        if {"flow_id", "flow_version_id"} <= snapshot_columns and {"id", "flow_id"} <= version_columns:
+            task_files["versionMismatch"] = count(
+                "task_file_snapshots AS s",
+                "s.flow_version_id IS NOT NULL AND (v.id IS NULL OR v.flow_id != s.flow_id)",
+                "LEFT JOIN flow_versions v ON v.id = s.flow_version_id",
+            )
+        if (
+            {"node_instance_id", "flow_version_id"} <= snapshot_columns
+            and "flow_instance_id" in node_columns
+            and "flow_version_id" in instance_columns
+        ):
+            task_files["instanceVersionMismatch"] = count(
+                "task_file_snapshots AS s",
+                "s.node_instance_id IS NOT NULL AND i.flow_version_id IS NOT NULL "
+                "AND s.flow_version_id IS NOT NULL AND i.flow_version_id != s.flow_version_id",
+                "JOIN node_instances n ON n.id = s.node_instance_id "
+                "JOIN flow_instances i ON i.id = n.flow_instance_id",
+            )
         resources["taskFiles"] = task_files
 
         assets = {"total": count("flow_assets")}
@@ -185,6 +220,13 @@ def reconciliation_issues(resources: dict) -> list[dict]:
     add("INSTANCE_ASSIGNMENT_MISSING", resources.get("instances", {}).get("missingAssignment"))
     add("STUDENT_FILE_OWNER_UNMAPPED", resources.get("studentFiles", {}).get("unmappedOwner"))
     add("RECEIVER_FILE_OWNER_INVALID", resources.get("receiverFiles", {}).get("invalidOwner"))
+    add("TASK_FILE_NODE_MISSING", resources.get("taskFiles", {}).get("orphanNode"))
+    add("TASK_FILE_SUBMISSION_MISMATCH", resources.get("taskFiles", {}).get("submissionMismatch"))
+    add("TASK_FILE_VERSION_MISMATCH", resources.get("taskFiles", {}).get("versionMismatch"))
+    add(
+        "TASK_FILE_INSTANCE_VERSION_MISMATCH",
+        resources.get("taskFiles", {}).get("instanceVersionMismatch"),
+    )
     add("ASSET_OWNER_UNMAPPED", resources.get("assets", {}).get("unmappedOwner"))
     add("DRIVE_OWNER_UNMAPPED", resources.get("drive", {}).get("unmappedOwner"))
     for table, value in resources.get("memory", {}).items():
@@ -194,6 +236,7 @@ def reconciliation_issues(resources: dict) -> list[dict]:
 
 
 def preview(database: Path) -> dict:
+    """Read-only plan report. Preview is informational; only apply/verify set ``ok``."""
     report, _ = inventory(database)
     resources = resource_inventory(database)
     return {"mode": "preview", **report, "resources": resources, "issues": reconciliation_issues(resources)}

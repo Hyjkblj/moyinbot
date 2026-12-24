@@ -106,3 +106,47 @@ def test_preview_handles_old_account_schema_without_anchors(tmp_path: Path) -> N
     assert report["accounts"]["student"]["missing"] == 1
     assert report["resources"]["flows"]["total"] is None
     assert report["issues"] == []
+
+
+def test_preview_reports_task_snapshot_relational_gaps(tmp_path: Path) -> None:
+    database = tmp_path / "task-files.db"
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        """
+        CREATE TABLE student_accounts (id INTEGER PRIMARY KEY, created_at TEXT, status TEXT,
+            account_kind TEXT, user_id TEXT, user_generation TEXT);
+        CREATE TABLE teacher_accounts (id INTEGER PRIMARY KEY, created_at TEXT, status TEXT,
+            user_id TEXT, user_generation TEXT);
+        CREATE TABLE flow_versions (id TEXT PRIMARY KEY, flow_id TEXT);
+        CREATE TABLE flow_instances (id TEXT PRIMARY KEY, flow_version_id TEXT);
+        CREATE TABLE node_instances (id TEXT PRIMARY KEY, flow_instance_id TEXT);
+        CREATE TABLE node_submissions (id TEXT PRIMARY KEY, node_instance_id TEXT);
+        CREATE TABLE task_file_snapshots (
+            id TEXT PRIMARY KEY, flow_id TEXT, flow_version_id TEXT,
+            node_instance_id TEXT, submission_id TEXT);
+        INSERT INTO flow_versions VALUES ('v1', 'f1'), ('v2', 'f2');
+        INSERT INTO flow_instances VALUES ('i1', 'v1'), ('i2', 'v2');
+        INSERT INTO node_instances VALUES ('n1', 'i1'), ('n2', 'i2');
+        INSERT INTO node_submissions VALUES ('s1', 'n1'), ('s2', 'n2');
+        INSERT INTO task_file_snapshots VALUES
+            ('ok', 'f1', 'v1', 'n1', 's1'),
+            ('orphan-node', 'f1', 'v1', 'missing', NULL),
+            ('wrong-submission', 'f1', 'v1', 'n1', 's2'),
+            ('wrong-version', 'f1', 'v2', NULL, NULL),
+            ('wrong-instance-version', 'f1', 'v1', 'n2', NULL);
+        """
+    )
+    connection.commit()
+    connection.close()
+    report = MODULE.preview(database)
+    assert report["resources"]["taskFiles"] == {
+        "total": 5, "orphanNode": 1, "submissionMismatch": 1,
+        "versionMismatch": 1, "instanceVersionMismatch": 1,
+    }
+    issues = {item["code"]: item["count"] for item in report["issues"]}
+    assert issues == {
+        "TASK_FILE_NODE_MISSING": 1,
+        "TASK_FILE_SUBMISSION_MISMATCH": 1,
+        "TASK_FILE_VERSION_MISMATCH": 1,
+        "TASK_FILE_INSTANCE_VERSION_MISMATCH": 1,
+    }

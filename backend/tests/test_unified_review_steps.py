@@ -652,9 +652,8 @@ def test_unified_receiver_can_download_reference_asset(env) -> None:
         receiver.close()
 
 
-def test_unified_teacher_receiver_can_read_announcement_assets(env) -> None:
-    teacher, _, _ = env
-    flow = teacher.post("/api/workflows", json={"name": "教师公告资源流程"}).json()
+def publish_announcement_asset_flow(teacher: TestClient, name: str) -> dict:
+    flow = teacher.post("/api/workflows", json={"name": name}).json()
     config = {
         "nodes": [{"id": "notice", "kind": "announcement", "title": "公告", "requirement": "请阅读"}],
         "edges": [],
@@ -687,23 +686,103 @@ def test_unified_teacher_receiver_can_read_announcement_assets(env) -> None:
     assert roster.status_code == 200, roster.text
     published = teacher.post(f"/api/workflows/{flow['id']}/publish")
     assert published.status_code == 201, published.text
-    receiver = add_receiver_teacher(teacher, flow["id"])
+    return {"flowId": flow["id"], "fileId": file_id, "imageId": image_id}
+
+
+def test_unified_teacher_receiver_can_read_announcement_assets(env) -> None:
+    teacher, _, _ = env
+    flow = publish_announcement_asset_flow(teacher, "教师公告资源流程")
+    receiver = add_receiver_teacher(teacher, flow["flowId"])
     try:
-        instance_id, _ = enter(receiver, flow["id"])
+        instance_id, _ = enter(receiver, flow["flowId"])
         metadata = receiver.get(
-            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{file_id}"
+            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{flow['fileId']}"
         )
         assert metadata.status_code == 200, metadata.text
         assert metadata.json()["originalName"] == "通知.pdf"
         download = receiver.get(
-            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{file_id}/download"
+            f"/api/student/flow-instances/{instance_id}/nodes/notice/announcement-files/{flow['fileId']}/download"
         )
         assert download.status_code == 200, download.text
         assert download.json()["originalName"] == "通知.pdf"
-        image = receiver.get(f"/api/student/flow-instances/{instance_id}/content-assets/{image_id}")
+        image = receiver.get(f"/api/student/flow-instances/{instance_id}/content-assets/{flow['imageId']}")
         assert image.status_code == 200, image.text
         assert image.json()["contentType"] == "image/png"
         assert image.json()["url"].startswith("https://inline.invalid/")
+    finally:
+        receiver.close()
+
+
+def test_unified_teacher_receiver_asset_scope_is_enforced(env) -> None:
+    teacher, _, _ = env
+    flow = publish_announcement_asset_flow(teacher, "教师公告资源授权流程")
+    receiver = add_receiver_teacher(teacher, flow["flowId"])
+    try:
+        instance_id, _ = enter(receiver, flow["flowId"])
+        metadata_path = (
+            f"/api/student/flow-instances/{instance_id}/nodes/notice/"
+            f"announcement-files/{flow['fileId']}"
+        )
+        assert receiver.get(metadata_path).status_code == 200
+
+        provision_teacher(employee_no="14003", name="非接收教师")
+        outsider = TestClient(app, base_url="https://testserver")
+        login_teacher(outsider, employee_no="14003", name="非接收教师")
+        try:
+            assert outsider.get(metadata_path).status_code == 404
+        finally:
+            outsider.close()
+
+        with get_connection() as connection:
+            original_assignment = connection.execute(
+                "SELECT assignment_id FROM flow_instances WHERE id=?", (instance_id,)
+            ).fetchone()["assignment_id"]
+            receiver_user_id = connection.execute(
+                "SELECT user_id FROM teacher_accounts WHERE employee_no='14002'"
+            ).fetchone()["user_id"]
+        assert original_assignment is not None
+
+        other_config = {
+            "nodes": [{"id": "notice", "kind": "announcement", "title": "公告", "requirement": "请阅读"}],
+            "edges": [],
+        }
+        other_published = publish_flow(teacher, other_config, name="跨流程名单")
+        other_flow_id = other_published["flowId"]
+        with get_connection() as connection:
+            receiver_teacher_id = connection.execute(
+                "SELECT id FROM teacher_accounts WHERE employee_no='14002'"
+            ).fetchone()["id"]
+        response = teacher.post(
+            f"/api/workflows/{other_flow_id}/roster/teachers",
+            json={"teacherIds": [receiver_teacher_id]},
+        )
+        assert response.status_code == 200, response.text
+        with get_connection() as connection:
+            cross_entry = connection.execute(
+                "SELECT id FROM flow_roster_entries WHERE flow_id=? AND receiver_user_id=?",
+                (other_flow_id, receiver_user_id),
+            ).fetchone()["id"]
+            connection.execute(
+                "UPDATE flow_instances SET assignment_id=? WHERE id=?", (cross_entry, instance_id)
+            )
+        assert receiver.get(metadata_path).status_code == 404
+        with get_connection() as connection:
+            connection.execute(
+                "UPDATE flow_instances SET assignment_id=? WHERE id=?",
+                (original_assignment, instance_id),
+            )
+
+        with get_connection() as connection:
+            entry = connection.execute(
+                "SELECT id FROM flow_roster_entries WHERE flow_id=? AND receiver_user_id=?",
+                (flow["flowId"], receiver_user_id),
+            ).fetchone()
+        revoked = teacher.post(
+            f"/api/workflows/{flow['flowId']}/roster/revoke",
+            json={"entryIds": [entry["id"]]},
+        )
+        assert revoked.status_code == 200, revoked.text
+        assert receiver.get(metadata_path).status_code == 404
     finally:
         receiver.close()
 

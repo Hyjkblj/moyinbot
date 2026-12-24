@@ -244,6 +244,7 @@ def get_receiver_content_asset(instance_id: str, asset_id: str, user_id: str, us
             WHERE i.id = ? AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
               AND r.status = 'active' AND r.binding_state = 'bound'
               AND r.receiver_user_id = ? AND r.receiver_user_generation = ?
+              AND r.flow_id = v.flow_id
               AND t.status = 'active' AND v.status IN ('published', 'preview')
             """,
             (instance_id, user_id, user_generation, user_id, user_generation),
