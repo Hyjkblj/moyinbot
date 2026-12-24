@@ -418,13 +418,17 @@
 .user-admin-dialog code { overflow-wrap: anywhere; display: block; padding: 12px; background: #f3f6fb; margin-bottom: 12px; }
 .profile-page { min-height: 100vh; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 28px; padding: 28px; background: radial-gradient(900px 420px at 10% -10%, #e8f1ff 0, transparent 62%), var(--ui-page); color: var(--ui-text); }
 .profile-sidebar { position: sticky; top: 28px; align-self: start; display: flex; flex-direction: column; min-height: calc(100vh - 56px); padding: 20px 14px 16px; background: var(--ui-surface); border: 1px solid var(--ui-divider); border-radius: 20px; box-shadow: 0 8px 24px rgb(24 38 60 / 4%); }
-.profile-sidebar > .profile-sidebar-back { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 16px; padding: 11px 12px; border: 1px solid var(--ui-divider); border-radius: 12px; background: var(--ui-surface); color: var(--ui-text); text-align: left; font-size: 14px; font-weight: 600; cursor: pointer; transition: background var(--ui-transition), border-color var(--ui-transition); }
-.profile-sidebar > .profile-sidebar-back:hover { background: var(--ui-hover); border-color: #cfd8e8; }
+.profile-sidebar-account { display: flex; align-items: center; gap: 12px; margin: 0 4px 16px; padding: 0 10px 16px; border-bottom: 1px solid var(--ui-divider); }
+.profile-sidebar-account-text { min-width: 0; display: grid; gap: 4px; }
+.profile-sidebar-account-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-sidebar-account-text span { color: var(--ui-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .profile-avatar { display: grid; place-items: center; flex: 0 0 auto; width: 64px; height: 64px; border-radius: 18px; background: linear-gradient(145deg, #dceaff, #eef5ff); border: 1px solid #d5e5ff; color: #0b57c6; font-size: 24px; font-weight: 700; }
+.profile-avatar-sm { width: 38px; height: 38px; border-radius: 12px; font-size: 15px; }
 .profile-sidebar nav { display: grid; gap: 4px; }
 .profile-sidebar nav button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: none; color: var(--ui-secondary); text-align: left; font-size: 14px; cursor: pointer; transition: background var(--ui-transition), color var(--ui-transition); }
 .profile-sidebar nav button:hover { background: var(--ui-hover); color: var(--ui-text); }
 .profile-sidebar nav button[aria-current="page"] { background: var(--ui-accent-fill); color: var(--ui-accent); font-weight: 650; }
+.profile-sidebar nav .profile-sidebar-back { margin-top: 8px; }
 .profile-sidebar-bottom { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--ui-divider); display: grid; gap: 4px; }
 .profile-sidebar-bottom button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 14px; cursor: pointer; transition: background var(--ui-transition); }
 .profile-sidebar .profile-logout { color: var(--ui-danger); }

@@ -48,12 +48,19 @@ export function ProfilePage({ identity, accountType, systemRole = "user", onBack
   };
   return <div className="profile-page">
     <aside className="profile-sidebar">
-      <button className="profile-sidebar-back" type="button" onClick={onBack} aria-label="返回工作台" title="返回工作台">
-        <ProfileIcon name="back" /><span>返回工作台</span>
-      </button>
+      <div className="profile-sidebar-account">
+        <span className="profile-avatar profile-avatar-sm" aria-hidden="true">{initial}</span>
+        <div className="profile-sidebar-account-text">
+          <strong>{identity.name}</strong>
+          <span>{roleName} · {accountLabel} {accountValue}</span>
+        </div>
+      </div>
       <nav aria-label="账户中心导航">
         {items.map(item => <button type="button" key={item.id} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}><ProfileIcon name={item.icon} /><span>{item.label}</span></button>)}
         {admin && <button type="button" onClick={() => window.location.assign("/admin/users")}><ProfileIcon name="users" /><span>系统管理中心</span></button>}
+        <button className="profile-sidebar-back" type="button" onClick={onBack} aria-label="返回工作台" title="返回工作台">
+          <ProfileIcon name="back" /><span>返回工作台</span>
+        </button>
       </nav>
       <div className="profile-sidebar-bottom">
         <button className="profile-logout" type="button" disabled={leaving} onClick={() => void logout()}><ProfileIcon name="logout" /><span>{leaving ? "正在退出…" : "退出登录"}</span></button>
