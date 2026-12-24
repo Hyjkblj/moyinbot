@@ -140,6 +140,16 @@ def test_unified_runtime_accepts_legacy_file_manual_review() -> None:
     assert diagnostics == []
 
 
+def test_unified_runtime_accepts_legacy_file_audit_script() -> None:
+    config = {
+        "nodes": [{
+            "id": "upload", "kind": "file", "auditScriptId": "material-basic-check",
+        }],
+    }
+    require_unified_runtime_support(config)
+    assert unsupported_capability_diagnostics(config) == []
+
+
 def test_unified_runtime_keeps_form_manual_review_without_steps_blocked() -> None:
     diagnostics = unsupported_capability_diagnostics({
         "nodes": [{"id": "collect", "kind": "form", "autoApprove": False}],

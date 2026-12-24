@@ -9,8 +9,8 @@ def structured_steps(node):
     return isinstance(steps, list) and bool(steps) and isinstance(steps[0], dict)
 
 
-def legacy_manual_steps(node):
-    """Synthesize the manual step implied by legacy node-level review settings."""
+def legacy_review_steps(node):
+    """Synthesize the review steps implied by legacy node-level review settings."""
     if node.get('kind') not in {'file', 'confirmation'}:
         return None
     node_id = node.get('id')
@@ -19,16 +19,30 @@ def legacy_manual_steps(node):
     steps = node.get('fileReviewSteps')
     if structured_steps(node) or (isinstance(steps, list) and steps):
         return None
-    if node.get('auditScriptId') or node.get('scanAuditEnabled') is True:
+    if node.get('scanAuditEnabled') is True:
         return None
+    script_id = node.get('auditScriptId')
+    if isinstance(script_id, str) and script_id:
+        legacy = ['ai']
+        if node.get('manualReview') is True:
+            legacy.append('manual')
+        return legacy
     if node.get('manualReview') is True or node.get('autoApprove') is False:
         return [{'id': f'legacy-manual-{node_id}', 'kind': 'manual'}]
     return None
 
 
+def legacy_manual_steps(node):
+    """Return legacy review steps when they include a manual approval stage."""
+    steps = legacy_review_steps(node)
+    if isinstance(steps, list) and any(step_kind(step) == 'manual' for step in steps):
+        return steps
+    return None
+
+
 def apply_legacy_review_steps(node):
-    """Return a read-only node view with a synthesized manual review step."""
-    steps = legacy_manual_steps(node)
+    """Return a read-only node view with synthesized legacy review steps."""
+    steps = legacy_review_steps(node)
     return {**node, 'fileReviewSteps': steps} if steps else node
 
 

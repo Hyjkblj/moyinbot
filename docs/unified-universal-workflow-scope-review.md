@@ -506,3 +506,12 @@
 - 新增 `test_unified_legacy_manual_review_steps_are_synthesized`（统一学生旧式人工审核通过并完成流程）以及教师接收者的 legacy/structured 双参数用例；`test_workflow_capabilities.py` 改为接受 file 旧式人工审核、继续阻挡 form 旧式人工审核。
 - 本轮验证：`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **37 passed**（1 个既有 Starlette/httpx 弃用警告）；完整后端测试套件未执行。
 - 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。
+
+### 继续完善记录（旧版节点级审核脚本兼容）
+
+- `legacy_review_steps` 进一步识别 file/confirmation 节点的节点级 `auditScriptId`：没有结构化步骤时合成旧式 `['ai']`，同时配置 `manualReview` 时合成 `['ai', 'manual']`；统一执行器复用既有旧式审核作业路径（`audit_runs` + `step_index IS NULL` 的 `audit_jobs`）。
+- 节点级审核脚本仍沿用发布时已冻结的脚本参数、生成代次和策略；运行时归一化不回写发布快照，也不改变旧入口行为。
+- 保持门禁：`scanAuditEnabled` 无步骤、`memoryFill`、动态正文、form 的旧式人工审核仍不支持；教师手动批准旧式 AI 作业的路径未冒充为顺序审核。
+- 新增 `test_unified_legacy_audit_script_submission_and_completion`：旧式脚本提交后生成 `audit_runs ['ai']` 和 `step_index IS NULL` 的作业，完成作业后节点与流程通过；能力测试新增节点级审核脚本放行断言。
+- 本轮验证：`test_unified_review_steps.py` 与 `test_workflow_capabilities.py` 组合 **39 passed**（1 个既有 Starlette/httpx 弃用警告）；完整后端测试套件未执行。
+- 仍未关闭：legacy workflow 回归清理、组织成员 Excel 双账号日志、真实视觉模型 API 调用验收、U5 六步验收日志和服务器安装。

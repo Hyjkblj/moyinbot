@@ -330,6 +330,52 @@ def test_unified_legacy_manual_review_steps_are_synthesized(env) -> None:
         ).fetchone()["status"] == "completed"
 
 
+def test_unified_legacy_audit_script_submission_and_completion(env) -> None:
+    teacher, student, _ = env
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "旧式 AI 审核",
+            "requirement": "上传材料", "infoFields": [],
+            "auditScriptId": "material-basic-check",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(teacher, config, name="旧式 AI 审核流程")
+    instance_id, node_id = enter(student, published["flowId"])
+
+    uploaded = upload_file(student, node_id)
+    submit(student, node_id, {"file": {"fileId": uploaded["fileId"]}}, "legacy-ai-submit-1")
+    with get_connection() as connection:
+        submission = connection.execute(
+            "SELECT id, status FROM node_submissions WHERE node_instance_id=? ORDER BY attempt_no DESC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        assert submission["status"] == "reviewing"
+        run = connection.execute(
+            "SELECT steps_json FROM audit_runs WHERE submission_id=?", (submission["id"],)
+        ).fetchone()
+        assert json.loads(run["steps_json"]) == ["ai"]
+        job = connection.execute(
+            "SELECT id, status FROM audit_jobs WHERE node_instance_id=? AND step_index IS NULL",
+            (node_id,),
+        ).fetchone()
+        assert job is not None
+        assert job["status"] == "pending"
+        connection.execute(
+            "UPDATE audit_jobs SET status='running', claimed_at=?, attempt_count=1 WHERE id=?",
+            (utc_now_iso(), job["id"]),
+        )
+    from app.repositories.audit_jobs import complete_audit_job
+    complete_audit_job(job["id"], {"passed": True, "reason": "基础校验通过", "details": {}})
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT status FROM node_instances WHERE id=?", (node_id,)
+        ).fetchone()["status"] == "approved"
+        assert connection.execute(
+            "SELECT status FROM flow_instances WHERE id=?", (instance_id,)
+        ).fetchone()["status"] == "completed"
+
+
 def test_unified_manual_review_reject_resubmit_and_complete(env) -> None:
     teacher, student, _ = env
     published = publish_flow(teacher, manual_review_flow_config(), name="人工审核流程")
