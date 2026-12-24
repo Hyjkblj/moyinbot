@@ -293,9 +293,6 @@ CREATE TABLE IF NOT EXISTS audit_manual_reviews (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_manual_reviews_node ON audit_manual_reviews(node_instance_id, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_manual_reviews_operation
-    ON audit_manual_reviews(node_instance_id, operation_id)
-    WHERE operation_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS audit_manual_feedback_files (
     id TEXT PRIMARY KEY,
