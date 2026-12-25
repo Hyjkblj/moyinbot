@@ -93,7 +93,29 @@ class IsolatedOwner:
     def __init__(self, root, env):
         self.root, self.env, self.process = root, env, None
 
+    @staticmethod
+    def _stop_stale_root(root):
+        try:
+            with extension_state._connect(root) as connection:
+                connection.send_bytes(extension_state._encode({
+                    "method": "app.core.extension_state:shutdown_state", "args": [], "kwargs": {},
+                    "authorization": None, "operationId": uuid.uuid4().hex,
+                }))
+                connection.poll(5)
+                connection.recv_bytes(extension_state.MAX_BYTES)
+        except (OSError, EOFError, extension_state.StateUnavailable):
+            return
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                with extension_state._connect(root):
+                    time.sleep(0.02)
+            except (OSError, EOFError, extension_state.StateUnavailable):
+                return
+        raise AssertionError("stale JSON owner did not stop")
+
     def start(self):
+        self._stop_stale_root(self.root)
         self.process = subprocess.Popen(
             [sys.executable, "-B", "-c", "from app.core.extension_state import serve; serve()"],
             cwd=BACKEND, env=self.env, stdin=subprocess.DEVNULL,
@@ -294,7 +316,9 @@ def test_lost_commit_reply_recovers_durable_receipt_after_owner_restart(bridge_e
     # Close after sending the real command, without receiving its successful reply.
     with extension_state._connect(env.owner.root) as connection:
         connection.send_bytes(extension_state._encode(request))
-    assert extension_state.status()["pid"] == env.owner.process.pid
+    assert env.owner.process.poll() is None
+    status = extension_state.status()
+    assert status["failed"] is False and status["records"] > 0
     before = env.owner.offline()
     prefix = "subjects/" + student.subject + "/memories/"
     receipts = [row for key, row in before.items() if key.startswith("subjects/" + student.subject + "/memoryAgent/operations/")]
