@@ -7,8 +7,12 @@ import pytest
 from app.core.config import settings
 from app.core.database import get_connection
 from app.main import app
-from tests.teacher_auth_helpers import login_teacher as authenticate_teacher
-from tests.teacher_auth_helpers import provision_teacher
+from tests.teacher_auth_helpers import (
+    allow_student_registration,
+    bind_student_phone,
+    login_teacher as authenticate_teacher,
+    provision_teacher,
+)
 
 
 @pytest.fixture
@@ -43,10 +47,12 @@ def create_published_flow(client: TestClient) -> dict[str, object]:
 
 
 def test_student_session_cannot_create_teacher_flow(client: TestClient) -> None:
+    allow_student_registration([{"studentNo": "S900", "name": "学生甲"}])
     client.post(
         "/api/auth/student/register",
         json={"name": "学生甲", "studentNo": "S900", "password": "Pass1234"},
     )
+    bind_student_phone("S900")
 
     response = client.post("/api/workflows", json={"name": "越权流程"})
 
@@ -58,6 +64,7 @@ def test_delete_removes_flow_owned_data_and_retains_accounts_and_audit(
 ) -> None:
     login_teacher(client)
     created = create_published_flow(client)
+    allow_student_registration([{"studentNo": "S901", "name": "学生甲"}])
     client.post(
         "/api/auth/student/register",
         json={"name": "学生甲", "studentNo": "S901", "password": "Pass1234"},
@@ -122,6 +129,15 @@ def test_delete_removes_flow_owned_data_and_retains_accounts_and_audit(
             ],
         )
 
+    authenticate_teacher(client, employee_no="15001")
+    with get_connection() as connection:
+        accounts_before_delete = tuple(connection.execute(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM teacher_accounts),
+                (SELECT COUNT(*) FROM student_accounts)
+            """
+        ).fetchone())
     response = client.delete(f"/api/workflows/{flow_id}")
 
     assert response.status_code == 204
@@ -165,12 +181,12 @@ def test_delete_removes_flow_owned_data_and_retains_accounts_and_audit(
             """
         ).fetchone()
         audit_rows = connection.execute(
-            "SELECT action, entity_type, entity_id, before_data, after_data FROM audit_logs"
+            "SELECT action, entity_type, entity_id, before_data, after_data FROM audit_logs "
+            "WHERE action = 'delete' AND entity_type = 'flow'"
         ).fetchall()
 
     assert counts == {table: 0 for table in counts}
-    assert account_counts["teachers"] == 1
-    assert account_counts["students"] == 1
+    assert tuple(account_counts) == accounts_before_delete
     assert len(audit_rows) == 1
     assert audit_rows[0]["action"] == "delete"
     assert audit_rows[0]["entity_type"] == "flow"
