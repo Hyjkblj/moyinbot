@@ -137,6 +137,13 @@ def enter(user, flow_id):
             (instance_id, target["version_id"], target["roster_id"], *pair(user), *pair(user), now, now),
         )
         initialize_node_instances(db, instance_id, target["version_id"], config, now)
+        student = db.execute(
+            "SELECT student_account_id FROM flow_instances WHERE id=?", (instance_id,),
+        ).fetchone()
+        if student is not None and student["student_account_id"] is not None:
+            from app.repositories.memory_prefill_jobs import enqueue_available
+
+            enqueue_available(db, instance_id, int(student["student_account_id"]), config)
         return instance_id
 
 
