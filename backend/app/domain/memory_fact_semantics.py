@@ -191,6 +191,12 @@ def business_attribute_key(label):
     return (entity_type, key or _SUBJECT_PREDICATES.get(_compact_label(label))) if entity_type else None
 
 
+def student_attribute_key(label):
+    """Canonical student attribute shared by aliases such as 专业/专业名称."""
+    attribute = business_attribute_key(label)
+    return f"{attribute[0]}:{attribute[1]}" if attribute else None
+
+
 def explicit_period(value):
     """Use only recognizable year, term, and date formats for hard exclusions."""
     if not isinstance(value, str):

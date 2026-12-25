@@ -17,6 +17,7 @@ from app.domain.memory_fact_semantics import (
     comparison_key,
     observed_attribute,
     semantic_descriptor,
+    student_attribute_key,
     workbook_context_labels,
 )
 from app.domain.sequence_contract import digest, encode
@@ -365,11 +366,12 @@ def _candidate(connection, subject, target, memory_ref, record, cache, *, contex
     if context_version == 1 and entity_role == "moyin_form_submission":
         # A form-submission anchor is not a business subject. For a student's
         # form field, the stable comparison subject is the student plus the
-        # field label; otherwise two values of the same field look like two
-        # unrelated facts and a changed value is never surfaced as a conflict.
-        subject_identity_key = digest(["student-attribute", subject, descriptor["label"]])
+        # canonical attribute; otherwise two values of the same field look like
+        # two unrelated facts and a changed value is never surfaced as a conflict.
+        attribute = student_attribute_key(descriptor["label"]) or descriptor["label"]
+        subject_identity_key = digest(["student-attribute", subject, attribute])
         descriptor["entityRole"] = "student"
-        descriptor["studentAttribute"] = descriptor["label"]
+        descriptor["studentAttribute"] = attribute
         descriptor.pop("subjectIdentity", None)
     if source_contexts:
         ordered_contexts = [

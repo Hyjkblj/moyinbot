@@ -9,11 +9,11 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from app.domain.memory_consistency import should_run_consistency
 from app.domain.memory_fact_semantics import (
-    business_attribute_key,
     business_context,
     business_identifier,
     business_qualifier,
     observed_attribute,
+    student_attribute_key,
     workbook_context_labels,
 )
 from app.domain.sequence_contract import digest, encode
@@ -159,8 +159,9 @@ def project_submission(data, cursor=None, limit=32, *, context_version=0, projec
                 if value is not None:
                     observation = _observation({"fieldId": field_id}, label, value, fingerprint,
                                                {"nodeTitle": node.get("title", "")})
-                    if context_version == 1 and business_attribute_key(label) is not None:
-                        observation["context"]["studentAttribute"] = label
+                    attribute = student_attribute_key(label)
+                    if context_version == 1 and attribute is not None:
+                        observation["context"]["studentAttribute"] = attribute
                     observations.append(observation)
             if context_version == 1:
                 _attach_business_entities(

@@ -1,7 +1,8 @@
 from app.services.memory_consistency_v3 import _host_alignment
 
 
-def _batch(attribute="专业名称", observation_attribute="专业名称"):
+def _batch(attribute="academic_program:major_name", observation_attribute="academic_program:major_name",
+           observation_label="专业名称"):
     return {
         "protocolVersion": 3,
         "snapshotRef": "snapshot",
@@ -12,15 +13,15 @@ def _batch(attribute="专业名称", observation_attribute="专业名称"):
             "pairRef": "pair",
             "targetRef": "target",
             "observationRef": "observation",
-            "observationLabel": "专业名称",
+            "observationLabel": observation_label,
             "descriptor": {"studentAttribute": attribute},
             "observationContext": {"studentAttribute": observation_attribute},
         }],
     }
 
 
-def test_student_attribute_same_label_is_aligned_without_model():
-    result = _host_alignment(_batch())
+def test_student_attribute_alias_is_aligned_without_model():
+    result = _host_alignment(_batch(observation_label="专业"))
     assert result["alignments"] == [{
         "pairRef": "pair",
         "observationRef": "observation",
@@ -30,4 +31,4 @@ def test_student_attribute_same_label_is_aligned_without_model():
 
 
 def test_student_attribute_marker_must_match():
-    assert _host_alignment(_batch(observation_attribute="学号")) is None
+    assert _host_alignment(_batch(observation_attribute="person:student_no")) is None

@@ -163,8 +163,7 @@ def _host_alignment(batch):
     observation_context = pair.get("observationContext") or {}
     attribute = descriptor.get("studentAttribute")
     if (isinstance(attribute, str) and attribute
-            and observation_context.get("studentAttribute") == attribute
-            and pair.get("observationLabel") == attribute):
+            and observation_context.get("studentAttribute") == attribute):
         return {
             **{key: batch[key] for key in ("protocolVersion", "snapshotRef", "batchRef", "phase")},
             "alignments": [{"pairRef": pair["pairRef"], "observationRef": pair["observationRef"],
