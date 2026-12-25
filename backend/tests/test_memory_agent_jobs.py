@@ -107,6 +107,9 @@ def test_form_hint_is_scoped_and_read_labels_are_bound_to_the_approved_snapshot(
     }
     assert page["data"]["events"][0] == event and event["eventId"] in page["evidenceRefs"]
     assert "structuredForm" not in read(throughSeq=1)["data"]
+    assert queries.simple_form_submission(
+        [*page["data"]["events"], {"eventType": "flow.node_approved", "actor": "system"}]
+    ) == event
     assert queries._structured_form(event, 2) is None
     for change in ({"actor": "teacher"}, {"contentOmitted": True},
                    {"payload": {**event["payload"], "memoryDerivedFields": ["field-1"]}}):

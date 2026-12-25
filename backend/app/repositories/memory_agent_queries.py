@@ -644,10 +644,17 @@ def _inputs(action, input):
 
 def simple_form_submission(events):
     """Only a routing hint. The read must still bind the evidence to the published version."""
-    if (not events or len(events) > PAGE_SIZE or events[-1].get("eventType") not in {"flow.completed", "task.completed"}
+    if (not events or len(events) > PAGE_SIZE
             or any(event.get("eventType") not in {
                 "flow.entered", "flow.node_submitted", "flow.node_approved", "flow.completed", "task.completed",
             } or event.get("contentOmitted") for event in events)):
+        return None
+    # Review transitions can be appended after the completion marker. They do
+    # not change the submitted form, so accept only trailing approvals.
+    terminal = next((index for index in range(len(events) - 1, -1, -1)
+                     if events[index].get("eventType") in {"flow.completed", "task.completed"}), None)
+    if terminal is None or any(event.get("eventType") != "flow.node_approved"
+                               for event in events[terminal + 1:]):
         return None
     submitted = [event for event in events if event.get("eventType") == "flow.node_submitted"]
     if len(submitted) != 1:

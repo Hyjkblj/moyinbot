@@ -73,7 +73,7 @@ def prepare_graph_patch(patch, scope, subject, evidence):
                 matching_events = [evidence[ref]["event"] for ref in candidate["evidenceRefs"]
                                    if ref in evidence
                                    and evidence[ref]["sessionRef"] == candidate["sourceSessionRefs"][0]
-                                   and evidence[ref]["event"].get("eventType") == "flow.node_submitted"
+                                   and evidence[ref]["event"].get("eventType") in {"flow.node_submitted", "task.completed"}
                                    and evidence[ref]["event"].get("sourceRef", {}).get("submissionId")
                                    == content["identifiers"]["submission"]]
                 if not matching_events or anchor.get("modelWritable") is not False:

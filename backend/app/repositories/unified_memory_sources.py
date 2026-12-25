@@ -58,7 +58,8 @@ def source_records(subject, user, session_ref, *, connection=None):
             "status": "active", "createdAt": timestamp, "flow": flow, "displayName": row["name"]}
     event = {
         "recordType": "session_event", "schemaVersion": 1, "sessionType": SESSION_TYPE,
-        "sessionId": session_ref, "sessionSeq": 1, "eventId": event_id, "eventType": "task.completed",
+        "sessionId": session_ref, "sessionSeq": 1, "eventId": event_id, "eventType": "flow.node_submitted",
+        "legacyEventType": "task.completed",
         "occurredAt": timestamp, "recordedAt": timestamp, "actor": subject.split(":", 1)[0],
         "sourceRef": {"system": "moyin", "entityType": "node_submission", **flow,
                       "nodeKey": row["node_key"], "nodeInstanceId": record["nodeInstanceId"],

@@ -42,9 +42,17 @@ def _request(job: dict) -> dict:
         value = {"input": "Recover the previously validated commit.", "scope": job["scope"],
                  "pendingCommit": job["pendingCommit"]}
     else:
+        source = job.get("sourceSessionRef")
         value = {"input": "Extract evidence-backed reusable candidate memories from the authorized source Sessions.",
                  "scope": job["scope"]}
-        source = job.get("sourceSessionRef")
+        if isinstance(source, str) and source.startswith("unified-task-"):
+            value["input"] += (
+                " This is a completed unified form task. For the approved response field, create one local"
+                " entity memory with localRef 'submission', category 'entity', entityType"
+                " 'moyin_form_submission', name 'Approved form submission', and identifiers.submission"
+                " equal to the event sourceRef.submissionId. Use 'submission' as subjectLocalRef for the"
+                " response fact and predicate 'response'."
+            )
         if (job.get("tryStructuredForm") is True and source in job["scope"].get("authorizedSessionRefs", [])
                 and not job.get("chatSessionRefs") and not job["scope"].get("bindingRef")):
             value["sourceSessionRef"] = source

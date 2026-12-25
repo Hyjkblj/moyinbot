@@ -410,6 +410,8 @@ function graphAuthorization(input, scope, taxonomy) {
         return failure('stale_reference', 'read_frozen_entity_taxonomy');
     const definitions = new Map((Array.isArray(taxonomy.entityTypes) ? taxonomy.entityTypes : [])
         .map(value => { const item = record(value); return [item?.entityType, item]; }));
+    const sourceAnchors = new Set((Array.isArray(taxonomy.sourceAnchors) ? taxonomy.sourceAnchors : [])
+        .map(value => record(value)?.entityType).filter(value => typeof value === 'string'));
     const entities = new Map();
     const localCategories = new Map();
     for (const item of input.memories) {
@@ -418,22 +420,24 @@ function graphAuthorization(input, scope, taxonomy) {
             return failure('invalid_request', 'typed_graph_memory_and_spans_required');
         }
         if (content.category === 'entity') {
-            const definition = definitions.get(content.entityType);
-            if (!definition || content.entityKind !== definition.entityKind
-                || !Array.isArray(definition.stableIdentifierKeys) || !Array.isArray(definition.identifierScopeKeys)
-                || !Array.isArray(definition.requiredIdentityQualifiers))
-                return failure('invalid_request', 'entity_kind_type_mismatch');
-            if (content.entityType === 'student')
-                return failure('invalid_request', 'student_entity_requires_host_identity');
-            const identifiers = record(content.identifiers) ?? {};
-            const allowedIdentifiers = [...definition.stableIdentifierKeys, ...definition.identifierScopeKeys];
-            if (Object.keys(identifiers).some(key => !allowedIdentifiers.includes(key))) {
-                return failure('invalid_request', 'unregistered_entity_identifier');
-            }
-            const qualifiers = record(content.qualifiers) ?? {};
-            const allowedQualifiers = definition.requiredIdentityQualifiers;
-            if (Object.keys(qualifiers).some(key => !allowedQualifiers.includes(key))) {
-                return failure('invalid_request', 'unregistered_entity_identity_qualifier');
+            if (!sourceAnchors.has(content.entityType)) {
+                const definition = definitions.get(content.entityType);
+                if (!definition || content.entityKind !== definition.entityKind
+                    || !Array.isArray(definition.stableIdentifierKeys) || !Array.isArray(definition.identifierScopeKeys)
+                    || !Array.isArray(definition.requiredIdentityQualifiers))
+                    return failure('invalid_request', 'entity_kind_type_mismatch');
+                if (content.entityType === 'student')
+                    return failure('invalid_request', 'student_entity_requires_host_identity');
+                const identifiers = record(content.identifiers) ?? {};
+                const allowedIdentifiers = [...definition.stableIdentifierKeys, ...definition.identifierScopeKeys];
+                if (Object.keys(identifiers).some(key => !allowedIdentifiers.includes(key))) {
+                    return failure('invalid_request', 'unregistered_entity_identifier');
+                }
+                const qualifiers = record(content.qualifiers) ?? {};
+                const allowedQualifiers = definition.requiredIdentityQualifiers;
+                if (Object.keys(qualifiers).some(key => !allowedQualifiers.includes(key))) {
+                    return failure('invalid_request', 'unregistered_entity_identity_qualifier');
+                }
             }
             entities.set(item.localRef, String(content.entityType));
         }

@@ -12,7 +12,7 @@ from app.repositories.memory_consistency_sources import _approved_source, _proje
 
 
 def access(connection, account_id, version_id, target, *, visible=False, instance_id=None):
-    account = connection.execute("SELECT id,name,student_no,status,account_kind FROM student_accounts WHERE id=? AND status='active' AND account_kind='normal'", (account_id,)).fetchone()
+    account = connection.execute("SELECT id,name,student_no,status,account_kind,user_id,user_generation FROM student_accounts WHERE id=? AND status='active' AND account_kind='normal'", (account_id,)).fetchone()
     version = connection.execute(
         """SELECT v.*,f.owner_id,f.description,f.name AS flow_name FROM flow_versions v JOIN flows f ON f.id=v.flow_id
            WHERE v.id=? AND v.status IN ('published','disabled') AND f.status='published' AND f.kind='normal'""", (version_id,)).fetchone()
@@ -120,12 +120,111 @@ def read_candidates(connection, identity):
                "context": item.get("flowTitle", "") + " / " + item.get("nodeTitle", ""),
                "sourceDescription": "来源于本人已通过的流程记录",
                "fingerprint": q.digest([collection["snapshotFingerprint"], item])}
-        size += len(q.canonical(row).encode())
+        size += len(q.canonical(row))
         if len(items) >= 48 or size > 48 * 1024:
             complete = False
             break
         items.append(row)
+    if len(items) < 48 and size <= 48 * 1024:
+        unified, unified_complete = _unified_candidates(connection, identity)
+        for row in unified:
+            size += len(q.canonical(row))
+            if len(items) >= 48 or size > 48 * 1024:
+                complete = False
+                break
+            items.append(row)
+        complete = complete and unified_complete
     return items, complete
+
+
+def _unified_candidates(connection, identity):
+    """Read unified-task memories without requiring a legacy flow Session file."""
+    account = identity["account"]
+    user_id = account.get("user_id")
+    generation = account.get("user_generation")
+    if not isinstance(user_id, str) or not isinstance(generation, str):
+        return [], True
+    subject = identity["subject"]
+    tx = current_state()
+    rows = []
+    complete = True
+    for key, record in tx.scan(f"subjects/{subject}/memories/"):
+        if (not isinstance(record, dict) or record.get("sourceType") not in {"business_event", "unified_task_extraction"}
+                or record.get("status") not in {"active", "proposed"}):
+            continue
+        content = record.get("content")
+        sessions = record.get("sourceSessionRefs")
+        refs = record.get("evidenceRefs")
+        digests = record.get("evidenceDigests")
+        if (not isinstance(content, dict) or content.get("category") not in {"entity", "fact"}
+                or (content.get("category") == "entity"
+                    and (content.get("entityType") == "moyin_form_submission"
+                         or record.get("entityGraph", {}).get("projectionRole") == "source_anchor"))
+                or not isinstance(sessions, list) or not sessions
+                or not all(isinstance(item, str) and item.startswith("unified-task-") for item in sessions)
+                or not isinstance(refs, list) or not refs or not isinstance(digests, dict)):
+            continue
+        verified = []
+        for ref in refs:
+            event = tx.get(f"subjects/{subject}/unifiedMemory/events/{ref}")
+            if (not isinstance(event, dict) or event.get("eventId") != ref
+                    or event.get("subjectUserId") != user_id
+                    or event.get("subjectGeneration") != generation
+                    or event.get("actorUserId") != user_id
+                    or event.get("eventType") != "task.completed"
+                    or event.get("taskRelation") != "receiver"
+                    or event.get("acceptanceKind") != "self_submitted"
+                    or ref not in digests):
+                verified = []
+                break
+            verified.append(event)
+        if not verified:
+            continue
+        flow = verified[0]
+        row = connection.execute(
+            """SELECT n.node_key, n.status AS node_status, n.attempt_no,
+                      i.id AS instance_id, i.status AS instance_status, i.completed_at,
+                      i.receiver_user_id, i.receiver_user_generation,
+                      v.id AS version_id, v.config_snapshot, v.status AS version_status,
+                      f.id AS flow_id, f.name AS flow_title, f.status AS flow_status,
+                      f.authoring_mode, f.kind, s.payload_snapshot, s.status AS submission_status
+               FROM node_submissions s
+               JOIN node_instances n ON n.id=s.node_instance_id
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN flows f ON f.id=v.flow_id
+               WHERE s.id=? AND s.attempt_no=? AND n.id=?
+                 AND i.id=? AND v.id=? AND f.id=?""",
+            (flow.get("submissionId"), flow.get("attemptNo"), flow.get("nodeInstanceId"),
+             flow.get("instanceId"), flow.get("taskVersionId"), flow.get("taskId")),
+        ).fetchone()
+        if (row is None or row["submission_status"] != "approved" or row["node_status"] != "approved"
+                or row["instance_status"] != "completed" or not row["completed_at"]
+                or row["version_status"] not in {"published", "disabled"}
+                or row["flow_status"] != "published" or row["authoring_mode"] != "simple"
+                or row["kind"] != "normal" or row["receiver_user_id"] != user_id
+                or row["receiver_user_generation"] != generation):
+            continue
+        try:
+            config = json.loads(row["config_snapshot"])
+            node = next(node for node in config["nodes"] if node["id"] == row["node_key"])
+        except (TypeError, ValueError, KeyError, StopIteration):
+            continue
+        item = _project(content, node)
+        if item is None:
+            continue
+        item = {**item, "ref": key.rsplit("/", 1)[-1], "label": item.get("fieldLabel", item["label"]),
+                "context": row["flow_title"], "sourceDescription": "来源于本人已通过的流程记录",
+                "sourceLocations": [(row["flow_id"], row["node_key"])],
+                "fingerprint": q.digest([record, verified]),
+                "memoryRef": key.rsplit("/", 1)[-1],
+                "revision": record.get("version", 1), "status": record["status"],
+                "memoryType": record.get("memoryType"), "memoryKind": content["category"],
+                "validFrom": record.get("validFrom"), "validUntil": record.get("validUntil"),
+                "sourceRefs": sessions, "sourceVersions": record.get("sourceVersions", []),
+                "evidenceRefs": refs}
+        rows.append(item)
+    return rows, complete
 
 
 def allowed_candidates(definition, candidates):

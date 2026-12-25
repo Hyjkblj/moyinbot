@@ -16,9 +16,14 @@ function readForm(page, sessionRef, throughSeq, strictGraph) {
     const form = data?.structuredForm;
     if (page.status !== 'ok' || page.coverage !== 'complete' || page.nextCursor || !form
         || data.sessionRef !== sessionRef || data.asOfSessionSeq !== throughSeq
-        || !Array.isArray(data.events) || !['flow.completed', 'task.completed'].includes(data.events.at(-1)?.eventType)
+        || !Array.isArray(data.events)
         || data.events.some(e => e.contentOmitted || e.eventType === 'attachment.registered')
         || !Array.isArray(form.fields) || !form.fields.length || form.fields.length > 8)
+        return;
+    // Review transitions may follow the completion marker; only approvals are
+    // accepted after it, and the submitted form itself is unchanged.
+    const completionIndex = data.events.findLastIndex(e => ['flow.completed', 'task.completed'].includes(e.eventType));
+    if (completionIndex < 0 || data.events.slice(completionIndex + 1).some(e => e.eventType !== 'flow.node_approved'))
         return;
     const submissions = data.events.filter(e => e.eventType === 'flow.node_submitted');
     const [event] = submissions;
