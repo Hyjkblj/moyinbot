@@ -229,9 +229,8 @@ def flow_owner_id(actor: dict[str, object]) -> int | str:
     return int(actor["accountId"] if "accountId" in actor else actor["id"])
 
 
-def _flow_teacher_actor(actor: dict[str, object]) -> dict[str, object]:
-    if actor.get("accountType") == "student":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请以教师身份登录")
+def _flow_actor(actor: dict[str, object]) -> dict[str, object]:
+    """Return one workflow actor shape for every unified account."""
     return {**actor, "flowOwnerId": flow_owner_id(actor)}
 
 
@@ -244,7 +243,7 @@ def get_current_flow_actor(
     if moyin_user_session and settings.unified_identity_read:
         from app.services.user_identity import get_current_user_session
 
-        return _flow_teacher_actor(get_current_user_session(moyin_user_session))
+        return _flow_actor(get_current_user_session(moyin_user_session))
     if oa_session:
         from app.services.user_identity import exchange_session, get_current_user_session
 
@@ -254,7 +253,7 @@ def get_current_flow_actor(
             if not (settings.unified_identity_read and settings.unified_identity_write):
                 raise HTTPException(401, "统一工作台会话不可用，请重新登录")
             token, _ = exchange_session({"student": oa_session, "teacher": teacher_session}, None)
-            return _flow_teacher_actor(get_current_user_session(token))
+            return _flow_actor(get_current_user_session(token))
     teacher = get_current_teacher(teacher_session)
     return {**teacher, "accountType": "teacher", "flowOwnerId": int(teacher["id"])}
 

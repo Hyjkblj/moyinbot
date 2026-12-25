@@ -9,29 +9,13 @@ from app.repositories.export_jobs import (
 )
 from app.services.export_job_worker import SAFE_PRIVATE_EXPORT_MARKER, export_job_directory
 from app.services.security import flow_owner_id, get_current_flow_actor
-from app.services.user_identity import legacy_mapping_state
 
 router = APIRouter()
 
 
 def require_export_capability(actor: dict[str, object], *, allow_empty_receiver_read: bool = False) -> None:
-    # Export repositories still need the historical publisher key to authorize
-    # legacy flow versions. Unified teachers carry that mapped key in the
-    # server-issued context; receivers must never enter this management API.
-    if actor.get("userId") and actor.get("accountType") != "teacher" and not allow_empty_receiver_read:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "UNSUPPORTED_CAPABILITY",
-                "message": "当前统一接收会话未接入流程导出处理器",
-                "diagnostics": [{
-                    "nodeType": "workflow_export",
-                    "capability": "workflow_export",
-                    "mappingState": legacy_mapping_state(actor),
-                    "reason": "publisher_required",
-                }],
-            },
-        )
+    if not actor.get("userId") and actor.get("accountId") is None and actor.get("id") is None:
+        raise HTTPException(status_code=401, detail="统一会话已失效，请重新登录")
 
 
 def export_owner_key(actor: dict[str, object]) -> int | str:
@@ -53,8 +37,6 @@ def create_job(version_id: str, teacher=Depends(get_current_flow_actor)):
 @router.get("/export-jobs")
 def list_jobs(teacher=Depends(get_current_flow_actor)):
     require_export_capability(teacher, allow_empty_receiver_read=True)
-    if teacher.get("userId") and teacher.get("accountType") != "teacher":
-        return []
     return list_export_jobs(export_owner_key(teacher), reviewer=teacher)
 
 

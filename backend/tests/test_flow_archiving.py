@@ -46,17 +46,24 @@ def create_published_flow(client: TestClient) -> dict[str, object]:
     return {"flowId": flow["id"], "versionId": published["flowVersionId"]}
 
 
-def test_student_session_cannot_create_teacher_flow(client: TestClient) -> None:
+def test_student_session_can_create_and_own_flow(client: TestClient) -> None:
     allow_student_registration([{"studentNo": "S900", "name": "学生甲"}])
-    client.post(
+    registered = client.post(
         "/api/auth/student/register",
         json={"name": "学生甲", "studentNo": "S900", "password": "Pass1234"},
     )
+    assert registered.status_code == 201
     bind_student_phone("S900")
+    login = client.post(
+        "/api/auth/student/login",
+        json={"name": "学生甲", "studentNo": "S900", "password": "Pass1234"},
+    )
+    assert login.status_code == 200
 
     response = client.post("/api/workflows", json={"name": "越权流程"})
 
-    assert response.status_code == 401
+    assert response.status_code == 201
+    assert response.json()["id"]
 
 
 def test_delete_removes_flow_owned_data_and_retains_accounts_and_audit(

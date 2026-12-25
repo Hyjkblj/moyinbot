@@ -58,24 +58,31 @@ def reviewer_for_job(row) -> dict | None:
     if not row["owner_user_id"]:
         return None
     with get_connection() as db:
-        if row["owner_user_generation"]:
+        generation = row["owner_user_generation"]
+        if generation:
             account = db.execute(
-                """SELECT id,user_id,user_generation,status FROM teacher_accounts
-                   WHERE user_id=? AND user_generation=? AND status='active'""",
-                (row["owner_user_id"], row["owner_user_generation"]),
+                """SELECT id,user_id,user_generation,status,'teacher' AS account_type
+                   FROM teacher_accounts WHERE user_id=? AND user_generation=? AND status='active'
+                   UNION ALL
+                   SELECT id,user_id,user_generation,status,'student' AS account_type
+                   FROM student_accounts WHERE user_id=? AND user_generation=? AND status='active'
+                   ORDER BY id DESC LIMIT 1""",
+                (row["owner_user_id"], generation, row["owner_user_id"], generation),
             ).fetchone()
         else:
-            # Jobs created before the generation column was introduced can
-            # still run once against the current active mapping.
             account = db.execute(
-                """SELECT id,user_id,user_generation,status FROM teacher_accounts
-                   WHERE user_id=? AND status='active' ORDER BY id DESC LIMIT 1""",
-                (row["owner_user_id"],),
+                """SELECT id,user_id,user_generation,status,'teacher' AS account_type
+                   FROM teacher_accounts WHERE user_id=? AND status='active'
+                   UNION ALL
+                   SELECT id,user_id,user_generation,status,'student' AS account_type
+                   FROM student_accounts WHERE user_id=? AND status='active'
+                   ORDER BY id DESC LIMIT 1""",
+                (row["owner_user_id"], row["owner_user_id"]),
             ).fetchone()
     if account is None:
         return None
     return {
-        "accountType": "teacher", "accountId": int(account["id"]),
+        "accountType": str(account["account_type"]), "accountId": int(account["id"]),
         "userId": str(account["user_id"]), "userGeneration": str(account["user_generation"]),
     }
 

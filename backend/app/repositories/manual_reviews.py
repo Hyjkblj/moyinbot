@@ -18,13 +18,17 @@ class ManualReviewConflict(ValueError):
 
 
 def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_scope=None) -> bool:
-    """Return whether a unified teacher may review a flow through its ACL."""
+    """Return whether the current unified user may review through the flow ACL."""
     if not isinstance(reviewer, dict):
         return False
-    if reviewer.get("accountId") is not None and str(reviewer["accountId"]) == str(flow.get("owner_id", "")):
+    owner_id = str(flow.get("owner_id", ""))
+    owner_keys = {
+        str(value)
+        for value in (reviewer.get("userId"), reviewer.get("accountId"), reviewer.get("id"))
+        if value is not None
+    }
+    if owner_id in owner_keys:
         return True
-    if reviewer.get("accountType") != "teacher":
-        return False
     if flow.get("visibility") != "organization":
         return False
     import json

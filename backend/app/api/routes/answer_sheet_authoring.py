@@ -23,8 +23,6 @@ router = APIRouter()
 
 
 def _teacher_actor(actor: Annotated[dict, Depends(get_current_flow_actor)]) -> dict:
-    if actor.get("accountType") != "teacher":
-        raise HTTPException(status_code=401, detail="teacher session required")
     return actor
 
 

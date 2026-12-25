@@ -3,13 +3,12 @@ from typing import Literal
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
-from app.api.routes.auth import COOKIES, current_account, set_unified_user_cookie, session_cookie_secure
+from app.api.routes.auth import current_account, set_unified_user_cookie, session_cookie_secure
 from app.api.routes.student_memory_graph import _read
 from app.core.config import settings
 from app.core.extension_state import StateConflict, StateUnavailable
 from app.repositories import organizations
 from app.repositories.workflow_blueprints import list_blueprints
-from app.services.security import get_teacher_management_access
 from app.services.user_identity import (
     USER_SESSION_COOKIE,
     exchange_session,
@@ -33,14 +32,7 @@ def workspace_templates(request: Request, response: Response) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
     if account["mustChangePassword"] or (account["accountType"] == "student" and not account["phoneBound"]):
         raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号安全设置")
-    if account["accountType"] == "student":
-        return list_blueprints(False)
-    management = get_teacher_management_access(
-        account, teacher_session=request.cookies.get(COOKIES["teacher"]),
-        oa_session=request.cookies.get(COOKIES["student"]),
-        moyin_user_session=request.cookies.get(USER_SESSION_COOKIE),
-    )
-    return list_blueprints(bool(management["managementCapabilities"]))
+    return list_blueprints(True)
 
 
 @router.post("/auth/user-session")

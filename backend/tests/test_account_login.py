@@ -93,7 +93,7 @@ def test_login_prompts_only_when_both_credentials_are_verified(client):
     assert client.get("/api/admin/users").status_code == 403
 
 
-def test_workspace_templates_reuse_the_active_account_without_granting_management(client, monkeypatch):
+def test_workspace_templates_reuse_the_active_account_with_shared_access(client, monkeypatch):
     from app.api.routes import unified_identity
 
     monkeypatch.setattr(unified_identity, "list_blueprints", lambda include_inactive: [{"includesInactive": include_inactive}])
@@ -108,7 +108,7 @@ def test_workspace_templates_reuse_the_active_account_without_granting_managemen
         db.execute("UPDATE student_accounts SET must_change_password=0, phone='13800000000'")
     assert client.get("/api/auth/account-session").json()["accountType"] == "student"
     response = client.get(path)
-    assert response.json() == [{"includesInactive": False}]
+    assert response.json() == [{"includesInactive": True}]
     assert response.headers["Cache-Control"] == "no-store"
     assert client.get("/api/workspace/flows").json() == []
     assert client.get("/api/workflows").status_code == 401

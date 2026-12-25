@@ -11,7 +11,7 @@ from app.repositories.workflow_blueprints import (
     delete_blueprint,
 )
 from app.services.object_storage import ObjectStorageError
-from app.services.security import flow_owner_id, get_current_flow_actor, get_current_super_admin, get_teacher_management_access
+from app.services.security import flow_owner_id, get_current_flow_actor
 
 router = APIRouter()
 
@@ -40,21 +40,21 @@ def perform(operation):
 
 
 @router.get("")
-def get_templates(teacher: dict = Depends(get_teacher_management_access)):
-    return list_blueprints(bool(teacher["managementCapabilities"]))
+def get_templates(actor: dict = Depends(get_current_flow_actor)):
+    return list_blueprints(True)
 
 
 @router.post("", status_code=201)
-def publish(payload: PublishBlueprint, teacher: dict = Depends(get_current_super_admin)):
+def publish(payload: PublishBlueprint, actor: dict = Depends(get_current_flow_actor)):
     template_id = perform(lambda: publish_blueprint(
-        payload.sourceFlowId, payload.name, payload.description, int(teacher["id"]),
+        payload.sourceFlowId, payload.name, payload.description, flow_owner_id(actor),
     ))
     return {"id": template_id}
 
 
 @router.patch("/{template_id}")
-def availability(template_id: str, payload: BlueprintAvailability, teacher: dict = Depends(get_current_super_admin)):
-    perform(lambda: set_blueprint_active(template_id, payload.active, int(teacher["id"])))
+def availability(template_id: str, payload: BlueprintAvailability, actor: dict = Depends(get_current_flow_actor)):
+    perform(lambda: set_blueprint_active(template_id, payload.active, flow_owner_id(actor)))
     return {"id": template_id, "active": payload.active}
 
 
@@ -64,5 +64,5 @@ def use(template_id: str, teacher: dict = Depends(get_current_flow_actor)):
 
 
 @router.delete("/{template_id}", status_code=204)
-def delete(template_id: str, teacher: dict = Depends(get_current_super_admin)):
-    perform(lambda: delete_blueprint(template_id, int(teacher['id'])))
+def delete(template_id: str, actor: dict = Depends(get_current_flow_actor)):
+    perform(lambda: delete_blueprint(template_id, flow_owner_id(actor)))

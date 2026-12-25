@@ -14,32 +14,14 @@ from app.repositories.manual_reviews import (
 )
 from app.services.object_storage import ObjectStorageError, ObjectStorageNotConfigured, get_object_storage
 from app.services.security import flow_owner_id, get_current_flow_actor, get_current_runtime_student
-from app.services.user_identity import legacy_mapping_state
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 def require_review_capability(actor: dict[str, object]) -> None:
-    # Unified sessions require an authorized review subject before entering
-    # repositories that still identify reviewers by a historical account FK.
-    # A unified teacher is already mapped to the historical publisher account
-    # and may use the existing reviewer repository. A unified student is a
-    # receiver and must never be allowed to guess a teacher/reviewer FK.
-    if actor.get("userId") and actor.get("accountType") != "teacher":
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "UNSUPPORTED_CAPABILITY",
-                "message": "当前统一会话未接入审核者处理器",
-                "diagnostics": [{
-                    "nodeType": "manual_review",
-                    "capability": "manual_review",
-                    "mappingState": legacy_mapping_state(actor),
-                    "reason": "missing_processor",
-                }],
-            },
-        )
+    if not actor.get("userId") and actor.get("accountId") is None and actor.get("id") is None:
+        raise HTTPException(status_code=401, detail="统一会话已失效，请重新登录")
 
 
 class ApprovalRequest(BaseModel):
