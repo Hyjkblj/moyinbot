@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import json
 import textwrap
 import zipfile
@@ -8,11 +9,8 @@ from pathlib import Path
 import pytest
 
 from app.core.config import settings
-from app.services.audit_script_runtime import (
-    AuditScriptResolutionError,
-    AuditScriptRuntimeDescriptor,
-    resolve_audit_script_version,
-)
+from app.services.audit_script_runtime import AuditScriptRuntimeDescriptor
+from app.services.audit_script_parameters import AuditScriptConfig
 from app.services.audit_script_executor import (
     AuditMaterial,
     AuditScriptExecutionError,
@@ -51,10 +49,11 @@ def ooxml_bytes(folder: str) -> bytes:
 def runtime_descriptor(path: Path, language: str) -> AuditScriptRuntimeDescriptor:
     return AuditScriptRuntimeDescriptor(
         script_id="script-id",
-        version=1,
+        generation=1,
+        content_hash=hashlib.sha256(path.read_bytes()).hexdigest(),
         language=language,
         entry_path=path,
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        config=AuditScriptConfig((), (), (), 4, "0" * 64),
     )
 
 
@@ -154,6 +153,7 @@ def test_stage_audit_materials_rejects_duplicate_file_ids(tmp_path: Path) -> Non
         )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="audit script pipe selector is POSIX-only")
 @pytest.mark.parametrize("language", ["py", "js"])
 def test_execute_audit_script_runs_multifile_json_protocol(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
@@ -217,6 +217,7 @@ def test_execute_audit_script_rejects_empty_materials(tmp_path: Path) -> None:
         execute_audit_script(runtime_descriptor(entry, "py"), [], {}, storage=MemoryStorage({}))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="audit script pipe selector is POSIX-only")
 @pytest.mark.parametrize(
     ("source", "setting", "limit", "message"),
     [
@@ -264,170 +265,3 @@ def test_execute_audit_script_rejects_runtime_failures_and_cleans_temp_directory
         execute_audit_script(runtime_descriptor(entry, "py"), materials, {}, storage=storage)
 
     assert_runtime_root_clean(audit_root)
-
-
-@pytest.fixture
-def versioned_script(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, Path]:
-    root = tmp_path / "scripts"
-    script = root / "material-check"
-    version_1 = script / "versions" / "1" / "handler.py"
-    version_2 = script / "versions" / "2" / "handler.py"
-    version_1.parent.mkdir(parents=True)
-    version_2.parent.mkdir(parents=True)
-    version_1.write_text("print('version 1')", encoding="utf-8")
-    version_2.write_text("print('version 2')", encoding="utf-8")
-    (script / "manifest.json").write_text(
-        json.dumps(
-            {
-                "id": "material-check",
-                "name": "材料校验",
-                "description": "校验材料结构",
-                "language": "py",
-                "version": 2,
-                "entry": "handler.py",
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(settings, "audit_scripts_root", str(root))
-    return version_1, version_2
-
-
-def file_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def test_resolves_the_requested_immutable_version(versioned_script: tuple[Path, Path]) -> None:
-    version_1, version_2 = versioned_script
-
-    descriptor = resolve_audit_script_version("material-check", 1, file_hash(version_1))
-
-    assert descriptor.script_id == "material-check"
-    assert descriptor.version == 1
-    assert descriptor.language == "py"
-    assert descriptor.entry_path == version_1.resolve()
-    assert descriptor.sha256 == file_hash(version_1)
-    assert version_2.is_file()
-
-
-@pytest.mark.parametrize("latest_state", ["missing", "oversized"])
-def test_resolves_old_version_when_latest_entry_is_unusable(
-    versioned_script: tuple[Path, Path],
-    monkeypatch: pytest.MonkeyPatch,
-    latest_state: str,
-) -> None:
-    version_1, version_2 = versioned_script
-    expected_hash = file_hash(version_1)
-    if latest_state == "missing":
-        version_2.unlink()
-    else:
-        version_2.write_bytes(b"x" * 100)
-        monkeypatch.setattr(settings, "audit_script_max_bytes", 64)
-
-    descriptor = resolve_audit_script_version("material-check", 1, expected_hash)
-
-    assert descriptor.entry_path == version_1.resolve()
-    assert descriptor.sha256 == expected_hash
-
-
-def test_runtime_rejects_duplicate_manifest_ids(versioned_script: tuple[Path, Path]) -> None:
-    version_1, _ = versioned_script
-    duplicate = Path(settings.audit_scripts_root) / "duplicate-directory"
-    duplicate_entry = duplicate / "versions" / "1" / "handler.py"
-    duplicate_entry.parent.mkdir(parents=True)
-    duplicate_entry.write_text("print('duplicate')", encoding="utf-8")
-    (duplicate / "manifest.json").write_text(
-        (version_1.parents[2] / "manifest.json").read_text("utf-8"),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(AuditScriptResolutionError):
-        resolve_audit_script_version("material-check", 1, file_hash(version_1))
-
-
-def test_rejects_mismatched_expected_hash(versioned_script: tuple[Path, Path]) -> None:
-    with pytest.raises(AuditScriptResolutionError):
-        resolve_audit_script_version("material-check", 1, "different-hash")
-
-
-def test_rejects_missing_directory_version(versioned_script: tuple[Path, Path]) -> None:
-    version_1, _ = versioned_script
-    with pytest.raises(AuditScriptResolutionError):
-        resolve_audit_script_version("material-check", 99, file_hash(version_1))
-
-
-def test_rejects_entry_path_outside_script_root(
-    versioned_script: tuple[Path, Path], tmp_path: Path
-) -> None:
-    version_1, _ = versioned_script
-    manifest_path = version_1.parents[2] / "manifest.json"
-    manifest = json.loads(manifest_path.read_text("utf-8"))
-    manifest["entry"] = "../../../../escaped.py"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-
-    with pytest.raises(AuditScriptResolutionError) as exc_info:
-        resolve_audit_script_version("material-check", 1, file_hash(version_1))
-
-    assert str(tmp_path) not in str(exc_info.value)
-
-
-def test_rejects_missing_entry_file(versioned_script: tuple[Path, Path]) -> None:
-    version_1, _ = versioned_script
-    expected_hash = file_hash(version_1)
-    version_1.unlink()
-
-    with pytest.raises(AuditScriptResolutionError):
-        resolve_audit_script_version("material-check", 1, expected_hash)
-
-
-def test_rejects_entry_file_with_changed_hash(versioned_script: tuple[Path, Path]) -> None:
-    version_1, _ = versioned_script
-    expected_hash = file_hash(version_1)
-    version_1.write_bytes(b"tampered")
-
-    with pytest.raises(AuditScriptResolutionError) as exc_info:
-        resolve_audit_script_version("material-check", 1, expected_hash)
-
-    assert file_hash(version_1) != expected_hash
-    assert str(version_1) not in str(exc_info.value)
-
-
-def test_does_not_leak_path_when_entry_read_fails(
-    versioned_script: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    version_1, _ = versioned_script
-    expected_hash = file_hash(version_1)
-
-    def fail_to_open(path: Path, *args: object, **kwargs: object) -> object:
-        raise OSError(f"cannot read {path}")
-
-    monkeypatch.setattr(Path, "open", fail_to_open)
-
-    with pytest.raises(AuditScriptResolutionError) as exc_info:
-        resolve_audit_script_version("material-check", 1, expected_hash)
-
-    assert str(version_1) not in str(exc_info.value)
-
-
-def test_does_not_leak_path_when_manifest_read_fails(
-    versioned_script: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    version_1, _ = versioned_script
-    expected_hash = file_hash(version_1)
-    manifest_path = version_1.parents[2] / "manifest.json"
-    original_read_text = Path.read_text
-
-    def fail_manifest_read(path: Path, *args: object, **kwargs: object) -> str:
-        if path == manifest_path:
-            raise OSError(f"cannot read {path}")
-        return original_read_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", fail_manifest_read)
-
-    with pytest.raises(AuditScriptResolutionError) as exc_info:
-        resolve_audit_script_version("material-check", 1, expected_hash)
-
-    assert str(manifest_path) not in str(exc_info.value)

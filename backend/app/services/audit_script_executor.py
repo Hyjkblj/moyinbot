@@ -157,7 +157,7 @@ def _run_process(
 ) -> bytes:
     _raise_if_cancelled(cancelled)
     command = _command_for(descriptor)
-    runtime_settings = validate_script_settings(descriptor.config, payload["context"]["scriptSettings"])
+    runtime_settings = validate_script_settings(descriptor.config, payload["context"].get("scriptSettings", {}))
     # Single-request scripts need time for both file processing and the model request.
     timeout_seconds = float(runtime_settings.get(
         "executionTimeoutSeconds",
@@ -249,7 +249,10 @@ def _run_process(
         selector.close()
         # Kill the whole task group, including LibreOffice descendants, before workspace cleanup.
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            if os.name == "nt":
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         process.wait()

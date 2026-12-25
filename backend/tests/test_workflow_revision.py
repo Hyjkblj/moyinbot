@@ -7,7 +7,6 @@ from app.domain.workflow_revision import (
     PublishedNodeDeletionError,
     PublishedNodeMutationError,
     analyze_revision,
-    assert_published_edges_present,
     assert_published_nodes_present,
     assert_valid_revision,
 )
@@ -59,14 +58,14 @@ def without_node(config: dict, node_id: str) -> dict:
     return current
 
 
-def test_content_change_invalidates_only_changed_node_and_successors():
+def test_form_content_change_preserves_progress():
     current = deepcopy(BASE_CONFIG)
     current["nodes"][1]["requirement"] = "修改后的要求"
 
     impact = analyze_revision(BASE_CONFIG, current)
 
     assert impact["changedNodeIds"] == ["left"]
-    assert impact["invalidatedNodeIds"] == ["left", "join"]
+    assert impact["invalidatedNodeIds"] == []
 
 
 def test_layout_and_deadline_changes_do_not_invalidate_progress():
@@ -101,8 +100,8 @@ def test_published_edge_deletion_is_rejected():
         edge for edge in current["edges"] if edge["id"] != "root-left"
     ]
 
-    with pytest.raises(PublishedEdgeDeletionError, match="已发布连线不可删除"):
-        assert_published_edges_present(BASE_CONFIG, current)
+    with pytest.raises(PublishedEdgeDeletionError, match="已发布连线不可删除或改向"):
+        assert_valid_revision(BASE_CONFIG, current)
 
 
 def test_published_node_movement_is_layout_only():
@@ -110,32 +109,6 @@ def test_published_node_movement_is_layout_only():
     current["nodes"][0].update({"x": 640, "y": 320})
 
     assert analyze_revision(BASE_CONFIG, current)["invalidatedNodeIds"] == []
-
-
-def test_audit_script_version_change_invalidates_the_published_file_node():
-    previous = {
-        "nodes": [
-            {
-                "id": "file",
-                "kind": "file",
-                "title": "材料",
-                "requirement": "上传材料",
-                "auditScriptId": "script-1",
-                "auditScriptVersion": 1,
-                "auditScriptHash": "old-hash",
-            }
-        ],
-        "edges": [],
-    }
-    current = deepcopy(previous)
-    current["nodes"][0].update(
-        {"auditScriptVersion": 2, "auditScriptHash": "new-hash"}
-    )
-
-    impact = analyze_revision(previous, current)
-
-    assert impact["changedNodeIds"] == ["file"]
-    assert impact["invalidatedNodeIds"] == ["file"]
 
 
 def confirmation_config() -> dict:
@@ -169,17 +142,13 @@ def confirmation_config() -> dict:
     }
 
 
-def test_published_scan_audit_prompt_can_be_revised() -> None:
+def test_published_scan_audit_prompt_remains_locked() -> None:
     previous = confirmation_config()
     current = deepcopy(previous)
     current["nodes"][0]["scanAuditPrompt"] = "检查签名、日期和印章"
 
-    assert_valid_revision(previous, current)
-
-    impact = analyze_revision(previous, current)
-
-    assert impact["changedNodeIds"] == ["confirmation-1"]
-    assert impact["invalidatedNodeIds"] == ["confirmation-1", "archive-1"]
+    with pytest.raises(PublishedNodeMutationError):
+        assert_valid_revision(previous, current)
 
 
 def test_published_scan_audit_mode_remains_locked() -> None:
