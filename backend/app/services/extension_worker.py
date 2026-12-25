@@ -52,7 +52,7 @@ async def run_extension_worker(stop: asyncio.Event):
     from app.services.student_memory_graph_worker import run_student_memory_graph_worker
     from app.services.memory_agent_fill_worker import run_memory_fill_worker
     from app.services.memory_fill_application_worker import run_memory_fill_application_worker
-    from app.services.memory_prefill_worker import run_memory_prefill_worker
+    from app.services.memory_prefill_worker import PREFILL_WORKERS, run_memory_prefill_worker
     from app.services.content_template_worker import run_content_template_worker
     from app.services.excel_memory_worker import run_excel_memory_worker
 
@@ -73,9 +73,12 @@ async def run_extension_worker(stop: asyncio.Event):
     fill_apply_task = asyncio.create_task(
         run_memory_fill_application_worker(stop), name="memory-fill-application-worker",
     )
-    memory_prefill_task = asyncio.create_task(
-        run_memory_prefill_worker(stop), name="memory-prefill-worker",
-    )
+    memory_prefill_tasks = [
+        asyncio.create_task(
+            run_memory_prefill_worker(stop), name=f"memory-prefill-worker-{index}",
+        )
+        for index in range(PREFILL_WORKERS)
+    ]
     content_template_task = asyncio.create_task(
         run_content_template_worker(stop), name="content-template-worker",
     )
@@ -122,11 +125,9 @@ async def run_extension_worker(stop: asyncio.Event):
             await fill_apply_task
         except asyncio.CancelledError:
             pass
-        memory_prefill_task.cancel()
-        try:
-            await memory_prefill_task
-        except asyncio.CancelledError:
-            pass
+        for task in memory_prefill_tasks:
+            task.cancel()
+        await asyncio.gather(*memory_prefill_tasks, return_exceptions=True)
         content_template_task.cancel()
         try:
             await content_template_task

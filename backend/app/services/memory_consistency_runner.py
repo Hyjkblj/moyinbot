@@ -1,18 +1,26 @@
 """Run the TypeScript semantic audit against an authorized Memory snapshot."""
 
 import asyncio
+import copy
 import json
 import logging
 import os
 import time
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.domain.memory_fact_semantics import student_attribute_key
+from app.domain.memory_semantic_parts import requires_component_extraction
 from app.repositories import memory_agent_fill, memory_consistency
+from app.repositories.memory_agent_queries import digest
 from app.services.audit_script_executor import AuditScriptExecutionCancelled
 
 logger = logging.getLogger(__name__)
+_PREFILL_CACHE = OrderedDict()
+_PREFILL_CACHE_TTL = 300
+_PREFILL_CACHE_MAX = 256
 
 
 def model_config():
@@ -129,11 +137,97 @@ async def _run_matching(task, config, *, prefill=False, cancelled=None):
     return result
 
 
-async def _compare(task, config, cancelled):
-    result = await _run_matching(task, config, cancelled=cancelled)
-    if not isinstance(result, dict) or set(result) != {"decisions"} or not isinstance(result["decisions"], list):
-        raise ValueError("Invalid audit runner result")
-    return result["decisions"]
+def _prefill_cache_get(key):
+    entry = _PREFILL_CACHE.get(key)
+    if entry is None:
+        return None
+    created, value = entry
+    if time.monotonic() - created > _PREFILL_CACHE_TTL:
+        _PREFILL_CACHE.pop(key, None)
+        return None
+    _PREFILL_CACHE.move_to_end(key)
+    return copy.deepcopy(value)
+
+
+def _prefill_cache_put(key, value):
+    _PREFILL_CACHE[key] = (time.monotonic(), copy.deepcopy(value))
+    _PREFILL_CACHE.move_to_end(key)
+    while len(_PREFILL_CACHE) > _PREFILL_CACHE_MAX:
+        _PREFILL_CACHE.popitem(last=False)
+
+
+async def _run_prefill_matching(task, config):
+    key = digest({"task": task, "model": config.get("model"), "baseUrl": config.get("baseUrl")})
+    cached = _prefill_cache_get(key)
+    if cached is not None:
+        return cached
+    result = await _run_matching(task, config, prefill=True)
+    if isinstance(result, dict) and isinstance(result.get("matches"), dict):
+        _prefill_cache_put(key, result)
+    return result
+
+
+def _deterministic_prefill_matches(task):
+    """Resolve exact and canonical field/value matches without a model call."""
+    fields = task.get("fields") if isinstance(task, dict) else None
+    memories = task.get("memories") if isinstance(task, dict) else None
+    if not isinstance(fields, list) or not isinstance(memories, list):
+        return {}
+    by_ref = {memory.get("ref"): memory for memory in memories
+              if isinstance(memory, dict) and isinstance(memory.get("ref"), str)}
+    matches = {}
+    for field in fields:
+        if not isinstance(field, dict) or not isinstance(field.get("ref"), str):
+            continue
+        label = field.get("label")
+        target_key = student_attribute_key(label)
+        if target_key is None:
+            continue
+        source_ref = field.get("sourceRef")
+        if isinstance(source_ref, str):
+            memory = by_ref.get(source_ref)
+            if memory is None:
+                continue
+            source_label = memory.get("label")
+            value = memory.get("value")
+            if (student_attribute_key(source_label) != target_key
+                    or requires_component_extraction(label, source_label)
+                    or not isinstance(value, str) or not value.strip()):
+                continue
+            matches[field["ref"]] = {"sources": [{"ref": source_ref, "value": value}]}
+            continue
+        group = [memory for memory in memories
+                 if isinstance(memory, dict)
+                 and student_attribute_key(memory.get("label")) == target_key]
+        values = {memory.get("value") for memory in group
+                  if isinstance(memory.get("value"), str) and memory["value"].strip()}
+        if len(values) != 1 or any(not isinstance(memory.get("value"), str)
+                                   or not memory["value"].strip() for memory in group):
+            continue
+        value = next(iter(values))
+        if any(requires_component_extraction(label, memory.get("label")) for memory in group):
+            continue
+        matches[field["ref"]] = {
+            "sources": [{"ref": memory["ref"], "value": value} for memory in group],
+        }
+    return matches
+
+
+async def _prefill_matches(task, config):
+    deterministic = _deterministic_prefill_matches(task)
+    remaining = [field for field in task.get("fields", [])
+                 if isinstance(field, dict) and field.get("ref") not in deterministic]
+    if not remaining:
+        return deterministic
+    result = await _run_prefill_matching({**task, "fields": remaining}, config)
+    raw = result.get("matches") if isinstance(result, dict) else None
+    if isinstance(raw, dict):
+        deterministic.update({ref: value for ref, value in raw.items()
+                              if isinstance(ref, str) and isinstance(value, dict)})
+    return deterministic
+
+
+
 
 
 async def prefill_form(node_instance_id: str, account_id: int) -> str:
@@ -149,12 +243,11 @@ async def prefill_form(node_instance_id: str, account_id: int) -> str:
     mapped_snapshot = mapped.get("snapshot")
     if isinstance(mapped_snapshot, dict):
         try:
-            result = await _run_matching(mapped_snapshot["task"], config, prefill=True)
+            raw_matches = await _prefill_matches(mapped_snapshot["task"], config)
         except (OSError, ValueError, TimeoutError):
             logger.warning("Student mapped form matcher unavailable")
         else:
-            raw_matches = result.get("matches") if isinstance(result, dict) else None
-            if isinstance(raw_matches, dict) and raw_matches:
+            if raw_matches:
                 field_ids = {item["fieldRef"]: item["fieldId"] for item in mapped_snapshot["items"]}
                 matches = {field_ids[ref]: match for ref, match in raw_matches.items() if ref in field_ids}
                 if matches:
@@ -169,12 +262,11 @@ async def prefill_form(node_instance_id: str, account_id: int) -> str:
     if snapshot is None:
         return instance_id
     try:
-        result = await _run_matching(snapshot["task"], config, prefill=True)
+        matches = await _prefill_matches(snapshot["task"], config)
     except (OSError, ValueError, TimeoutError):
         logger.warning("Student form prefill matcher unavailable")
         return instance_id
-    matches = result.get("matches") if isinstance(result, dict) else None
-    if isinstance(matches, dict) and matches:
+    if matches:
         await asyncio.to_thread(memory_agent_fill.apply_default_form_prefill, node_instance_id, account_id,
                                 snapshot["fingerprint"], matches)
     return instance_id

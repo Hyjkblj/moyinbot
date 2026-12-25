@@ -10,6 +10,7 @@ from app.repositories import memory_prefill_jobs
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 1
 RETRY_LIMIT = 3
+PREFILL_WORKERS = 4
 
 
 async def run_one_memory_prefill_job(*, stop: asyncio.Event | None = None) -> bool:
