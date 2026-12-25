@@ -14,11 +14,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
-from test_memory_agent_integration import BACKEND, CORE, NODE, IsolatedOwner
+from test_memory_agent_integration import BACKEND, NODE, IsolatedOwner
 
 from app.api.routes.student_memory_fill import router
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core import private_task_migration
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
 from app.core.extension_state import state_root, subject_key
 from app.repositories import flow_instances, memory_agent_fill, memory_flow_sessions, memory_prefill_jobs
 from app.repositories.flow_instances import get_instance, save_node_draft
@@ -194,6 +195,8 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
         main["infoFields"][1]["label"] = "指导教师"
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+        private_task_migration.migrate_private_tasks()
         db.execute("ALTER TABLE student_accounts ADD COLUMN phone TEXT")
         db.execute("ALTER TABLE student_accounts ADD COLUMN phone_verified_at TEXT")
         db.execute("""INSERT INTO student_accounts(id,student_no,name,password_hash,phone,created_at,updated_at)
@@ -325,7 +328,7 @@ def test_cross_flow_fill_uses_approved_field_values_and_revalidates_source(tmp_p
             "sequence": 1, "submissionId": "submission", "fieldIds": ["thesis_category"],
         }
         result = subprocess.run(
-            [str(NODE), str(CORE / "dist/plugins/memory/approved-form-refresh.js")],
+            [str(NODE), str(BACKEND / "runtime/memory-agent/core/plugins/memory/approved-form-refresh.js")],
             input=json.dumps(repair), capture_output=True, encoding="utf-8", cwd=BACKEND,
             env={**owner.env, "MOYIN_BACKEND_DIRECTORY": str(BACKEND), "MOYIN_BACKEND_PYTHON": sys.executable},
             timeout=40,
@@ -425,6 +428,8 @@ def test_student_fill_is_private_idempotent_and_rejects_stale_draft(tmp_path, mo
     monkeypatch.setattr(memory_fill_artifacts, "get_object_storage", InMemoryStorage)
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+        private_task_migration.migrate_private_tasks()
         db.execute("ALTER TABLE student_accounts ADD COLUMN phone TEXT")
         db.execute("ALTER TABLE student_accounts ADD COLUMN phone_verified_at TEXT")
         db.execute(
@@ -669,6 +674,8 @@ def test_workbook_source_list_is_projected_only_for_matching_pending_draft_file(
     encoded = json.dumps(config)
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+        private_task_migration.migrate_private_tasks()
         db.execute(
             "INSERT INTO student_accounts(id,student_no,name,password_hash,created_at,updated_at) VALUES (1,'S1','Alice','-',?,?)",
             (now, now),

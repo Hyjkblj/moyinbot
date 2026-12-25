@@ -194,9 +194,9 @@ def test_frozen_v3_policy_requests_legacy_observation_projection(v3_audit, monke
     versions = []
     original = runner.project_submission
 
-    def project(data, cursor=None, *, context_version=0):
+    def project(data, cursor=None, *, context_version=0, **kwargs):
         versions.append(context_version)
-        return original(data, cursor, context_version=context_version)
+        return original(data, cursor, context_version=context_version, **kwargs)
 
     monkeypatch.setattr(runner, "project_submission", project)
     asyncio.run(runner.run_comparison(
@@ -205,6 +205,36 @@ def test_frozen_v3_policy_requests_legacy_observation_projection(v3_audit, monke
 
     assert versions == [0]
     assert v3_audit(state["id"])["nodeStatus"] == "approved"
+
+
+def test_single_candidate_same_value_is_matched(v3_audit, monkeypatch):
+    state = v3_audit()
+
+    def page(*args):
+        return {"coverage": "complete", "nextCursor": None, "items": [{
+            "candidateRef": "candidate-a", "value": "6栋302", "comparisonKey": "dorm",
+            "descriptor": {"attribute": "宿舍"}}]}
+
+    def matching(batch, config, **kwargs):
+        async def response():
+            aligning = batch["phase"] == "align"
+            rows = [{"pairRef": p["pairRef"], "observationRef": p["observationRef"],
+                     **({"targetRefs": [p["targetRef"]], "identity": "same_fact"} if aligning else
+                        {"targetRef": p["targetRef"], "candidateRef": p["candidateRef"], "status": "match"})}
+                    for p in batch["pairs"]]
+            return {**{key: batch[key] for key in ("protocolVersion", "snapshotRef", "batchRef", "phase")},
+                    "alignments": rows if aligning else [], "decisions": [] if aligning else rows,
+                    "coveredPairs": [p["pairRef"] for p in batch["pairs"]], "remainingPairs": []}
+        return response()
+
+    monkeypatch.setattr(runner, "read_candidate_page", page)
+    asyncio.run(runner.run_comparison(job_for(state), lambda: False, matching, lambda: {}))
+    assert v3_audit(state["id"])["nodeStatus"] == "approved"
+    with get_connection() as db:
+        result = json.loads(db.execute("SELECT result_json FROM audit_jobs WHERE id=?", (state["id"],)).fetchone()[0])
+    assert result["outcome"] == "passed"
+    assert result["fieldResults"] == [{"label": "宿舍", "locator": {"fieldId": "dormitory"},
+                                       "status": "matched"}]
 
 
 def test_conflict_confirm_recheck_reaches_approval(v3_audit, monkeypatch):

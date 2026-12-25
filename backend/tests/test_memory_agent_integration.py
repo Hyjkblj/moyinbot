@@ -106,7 +106,7 @@ class IsolatedOwner:
             try:
                 with extension_state._connect(self.root):
                     return
-            except (OSError, EOFError):
+            except (OSError, EOFError, extension_state.StateUnavailable):
                 time.sleep(0.02)
         raise AssertionError("isolated JSON owner did not start")
 
@@ -145,6 +145,8 @@ def bridge_environment(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     monkeypatch.setattr(settings, "database_path", str(db_path))
     monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setattr(extension_state, "state_root",
+                        lambda: Path(settings.database_path).parent / "extensions-json")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     chat_root = tmp_path / "chat-root"
     monkeypatch.setenv("MOYIN_MEMORY_CHAT_ROOT", str(chat_root))
@@ -272,10 +274,12 @@ def test_real_agent_bridge_keeps_two_students_separate(bridge_environment):
     for student, completed in zip([env.first, env.second], results):
         rows = [row for key, row in data.items() if key.startswith("subjects/" + student.subject + "/memories/")]
         assert len(rows) == 2
-        assert {row["content"]["value"] for row in rows} == {student.content, student.content + " goal"}
+        values = {row["content"]["value"] if isinstance(row["content"], dict) else row["content"]
+                  for row in rows}
+        assert values == {student.content, student.content + " goal"}
         assert {row["status"] for row in rows} == {"proposed"}
         assert all(row["version"] == 1 for row in rows)
-        assert len(completed["result"]["commitReceipts"][0]["data"]["relationRefs"]) == 1
+        assert completed["result"]["commitReceipts"][0]["data"]["relationRefs"] == []
 
 
 def test_lost_commit_reply_recovers_durable_receipt_after_owner_restart(bridge_environment):

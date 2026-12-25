@@ -5,10 +5,10 @@ from contextlib import closing
 
 import pytest
 
-from app.core import extension_state
+from app.core import extension_state, private_task_migration
 from app.core.audit_migration import AUDIT_JOBS_SCHEMA
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
 from app.repositories import audit_jobs, memory_candidate_supports
 from test_memory_agent_integration import IsolatedOwner
 
@@ -32,6 +32,8 @@ def v3_audit(tmp_path, monkeypatch):
     monkeypatch.setattr(extension_state, "state_root", lambda: workdir / "extensions-json")
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+        private_task_migration.migrate_private_tasks()
         db.executescript(AUDIT_JOBS_SCHEMA)
         from app.core.memory_consistency_migration import SCHEMA as CONFIRMATION_SCHEMA
         db.executescript(CONFIRMATION_SCHEMA)
