@@ -159,6 +159,18 @@ def _host_alignment(batch):
     if batch.get("alignmentContextVersion") != 1 or batch["phase"] != "align":
         return None
     pair, = batch["pairs"]
+    descriptor = pair.get("descriptor") or {}
+    observation_context = pair.get("observationContext") or {}
+    attribute = descriptor.get("studentAttribute")
+    if (isinstance(attribute, str) and attribute
+            and observation_context.get("studentAttribute") == attribute
+            and pair.get("observationLabel") == attribute):
+        return {
+            **{key: batch[key] for key in ("protocolVersion", "snapshotRef", "batchRef", "phase")},
+            "alignments": [{"pairRef": pair["pairRef"], "observationRef": pair["observationRef"],
+                            "targetRefs": [pair["targetRef"]], "identity": "same_fact"}],
+            "decisions": [], "coveredPairs": [pair["pairRef"]], "remainingPairs": [],
+        }
     if not _identity_conflict(pair["descriptor"], pair["observationLabel"], pair["observationContext"]):
         return None
     return {

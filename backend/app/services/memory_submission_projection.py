@@ -9,6 +9,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from app.domain.memory_consistency import should_run_consistency
 from app.domain.memory_fact_semantics import (
+    business_attribute_key,
     business_context,
     business_identifier,
     business_qualifier,
@@ -156,8 +157,11 @@ def project_submission(data, cursor=None, limit=32, *, context_version=0, projec
                 raise ValueError("Invalid form snapshot")
             for field_id, label, value in _form_values(node, payload):
                 if value is not None:
-                    observations.append(_observation({"fieldId": field_id}, label, value, fingerprint,
-                                                     {"nodeTitle": node.get("title", "")}))
+                    observation = _observation({"fieldId": field_id}, label, value, fingerprint,
+                                               {"nodeTitle": node.get("title", "")})
+                    if context_version == 1 and business_attribute_key(label) is not None:
+                        observation["context"]["studentAttribute"] = label
+                    observations.append(observation)
             if context_version == 1:
                 _attach_business_entities(
                     observations, lambda _item: "form",

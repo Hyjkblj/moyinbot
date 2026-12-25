@@ -362,6 +362,15 @@ def _candidate(connection, subject, target, memory_ref, record, cache, *, contex
         content, descriptor, subject_context,
         **({"dictionary_version": ALIGNMENT_CONTEXT_DICTIONARY_VERSION} if context_version == 1 else {}),
     )
+    if context_version == 1 and entity_role == "moyin_form_submission":
+        # A form-submission anchor is not a business subject. For a student's
+        # form field, the stable comparison subject is the student plus the
+        # field label; otherwise two values of the same field look like two
+        # unrelated facts and a changed value is never surfaced as a conflict.
+        subject_identity_key = digest(["student-attribute", subject, descriptor["label"]])
+        descriptor["entityRole"] = "student"
+        descriptor["studentAttribute"] = descriptor["label"]
+        descriptor.pop("subjectIdentity", None)
     if source_contexts:
         ordered_contexts = [
             {**source_contexts[key][0], **_bounded_evidence_refs(source_contexts[key][1])}
