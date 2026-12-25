@@ -194,7 +194,11 @@ def business_attribute_key(label):
 def student_attribute_key(label):
     """Canonical student attribute shared by aliases such as 专业/专业名称."""
     attribute = business_attribute_key(label)
-    return f"{attribute[0]}:{attribute[1]}" if attribute else None
+    if attribute:
+        return f"{attribute[0]}:{attribute[1]}"
+    from app.domain.memory_semantic_parts import normalize_predicate
+    predicate = normalize_predicate(label)
+    return f"student:{predicate}" if predicate else None
 
 
 def explicit_period(value):
