@@ -205,18 +205,18 @@ def split_document_markdown(markdown: str) -> list[MarkdownBlock]:
 
 def _iter_document_tables(document: object) -> list[object]:
     tables: list[object] = []
-    seen_tables: set[int] = set()
+    seen_tables: set[object] = set()
 
     def visit(table: object) -> None:
-        identity = id(table._tbl)
+        identity = table._tbl
         if identity in seen_tables:
             return
         seen_tables.add(identity)
         tables.append(table)
-        seen_cells: set[int] = set()
+        seen_cells: set[object] = set()
         for row in table.rows:
             for cell in row.cells:
-                cell_identity = id(cell._tc)
+                cell_identity = cell._tc
                 if cell_identity in seen_cells:
                     continue
                 seen_cells.add(cell_identity)
@@ -230,10 +230,10 @@ def _iter_document_tables(document: object) -> list[object]:
 
 def _table_annotation(table: object, table_number: int) -> str:
     empty_cells: list[str] = []
-    seen_cells: set[int] = set()
+    seen_cells: set[object] = set()
     for row_number, row in enumerate(table.rows, start=1):
         for column_number, cell in enumerate(row.cells, start=1):
-            identity = id(cell._tc)
+            identity = cell._tc
             if identity in seen_cells:
                 continue
             seen_cells.add(identity)
@@ -248,14 +248,14 @@ def _table_annotation(table: object, table_number: int) -> str:
 
 def _container_text(container: object) -> str:
     values: list[str] = []
-    seen_cells: set[int] = set()
+    seen_cells: set[object] = set()
 
     def visit(value: object) -> None:
         values.extend(paragraph.text for paragraph in value.paragraphs if paragraph.text)
         for table in value.tables:
             for row in table.rows:
                 for cell in row.cells:
-                    identity = id(cell._tc)
+                    identity = cell._tc
                     if identity in seen_cells:
                         continue
                     seen_cells.add(identity)
@@ -267,11 +267,11 @@ def _container_text(container: object) -> str:
 
 def _header_footer_texts(document: object, attribute_names: tuple[str, ...]) -> list[str]:
     values: list[str] = []
-    seen_parts: set[int] = set()
+    seen_parts: set[object] = set()
     for section in document.sections:
         for attribute_name in attribute_names:
             part = getattr(section, attribute_name)
-            identity = id(part._element)
+            identity = part._element
             if identity in seen_parts:
                 continue
             seen_parts.add(identity)

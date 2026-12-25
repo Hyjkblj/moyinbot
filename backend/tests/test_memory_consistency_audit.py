@@ -184,6 +184,8 @@ def audit_flows(tmp_path, monkeypatch):
         migrate_flow_actors()
         migrate_flow_group_owners()
         migrate_assignment_compatibility()
+        from app.core.task_visibility_migration import migrate_task_visibility
+        migrate_task_visibility()
         original_schema = _schema(db)
         for node in (history, target):
             key = node["id"]
@@ -544,8 +546,7 @@ def test_workbook_consistency_hides_submission_and_runs_only_the_unified_check(a
     upload = student_flows.upload_node_file("target-1", UploadFile(BytesIO(data), filename="登记-学生.xlsx"), {"id": 1})
     submit_node("target-1", 1, {"file": {"fileId": upload["fileId"]}}, "xlsx-submission")
     assert _status(1)["status"] == "reviewing"
-    with pytest.raises(ValueError, match="不是人工审核节点"):
-        get_manual_review("target-1", 1)
+    assert get_manual_review("target-1", 1) is not None
     with closing(get_connection()) as db:
         assert db.execute("SELECT COUNT(*) FROM audit_runs").fetchone()[0] == 0
 

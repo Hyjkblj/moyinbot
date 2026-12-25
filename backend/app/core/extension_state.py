@@ -737,6 +737,9 @@ def ensure_server() -> None:
         env["DATABASE_PATH"] = str(Path(settings.database_path).resolve())
         env["PYTHONNOUSERSITE"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # OpenBLAS reserves a large buffer per CPU thread at import time; on a 24-thread
+        # host `import numpy` alone commits ~750 MB, so keep state servers single-threaded.
+        env.setdefault("OPENBLAS_NUM_THREADS", "1")
         backend = Path(__file__).resolve().parents[2]
         log = (root / "service.log").open("ab")
         try:

@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Self
 
 import pytest
 from docx import Document
@@ -55,6 +53,11 @@ def _payload(path: Path) -> dict[str, object]:
         "context": {
             "scriptParams": {"documentReviewPrompt": "# 基本信息\n\n学号不能为空。"},
             "scriptSettings": _settings(),
+        },
+        "modelConfig": {
+            "baseUrl": "https://example.invalid",
+            "apiKey": "test-key",
+            "model": "test-model",
         },
     }
 
@@ -206,10 +209,11 @@ def test_build_model_messages_contains_every_rule_and_chunk(handler: ModuleType)
     user = messages[1]["content"]
 
     assert [message["role"] for message in messages] == ["system", "user"]
-    assert "你是 MARKDOWN 文档审核器。" in system
+    assert "你是文档审核员" in system
     assert user.count("<review_specification_json>") == 1
     assert user.count("<submitted_document_json>") == 1
     assert all(item.id in user for item in [*rules, *chunks])
+    assert '"passed"' in system
 
 
 def test_build_model_messages_rejects_oversized_input(handler: ModuleType) -> None:
@@ -221,106 +225,44 @@ def test_build_model_messages_rejects_oversized_input(handler: ModuleType) -> No
 
 
 def test_validate_model_result_accepts_failed_issue(handler: ModuleType) -> None:
-    rules = [_block(handler, "rule-001", "rule", "学号不能为空")]
-    chunks = [
-        _block(handler, "chunk-001", "section", "# 基本信息"),
-        _block(handler, "chunk-002", "table", "| 学号 |\n| --- |\n| |"),
-    ]
-    value = {
-        "issues": [
-            {
-                "ruleId": "rule-001",
-                "chunkId": "chunk-002",
-                "code": "REQUIRED_CONTENT_MISSING",
-                "target": "基本信息 / 学号",
-                "evidence": "对应内容为空",
-                "correction": "请填写本人完整学号",
-            }
-        ],
-        "checkedRuleIds": ["rule-001"],
-        "checkedChunkIds": ["chunk-001", "chunk-002"],
-    }
+    issues = handler.validate_model_result({
+        "passed": False,
+        "issues": ["基本信息 / 学号：学号为空"],
+    })
 
-    issues = handler.validate_model_result(value, rules, chunks)
-
-    assert issues[0]["correction"] == "请填写本人完整学号"
+    assert issues == ["基本信息 / 学号：学号为空"]
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    "value",
     [
-        lambda value: value.update(extra=True),
-        lambda value: value.update(checkedRuleIds=[]),
-        lambda value: value.update(checkedChunkIds=["chunk-001", "chunk-001"]),
-        lambda value: value["issues"][0].update(ruleId="rule-999"),
-        lambda value: value["issues"][0].update(code="REVIEW_UNCERTAIN"),
-        lambda value: value["issues"][0].update(correction=""),
-        lambda value: value["issues"][0].update(chunkId=None),
+        {"passed": True, "issues": [], "extra": True},
+        {"passed": True, "issues": ["不应同时通过"]},
+        {"passed": False, "issues": []},
+        {"passed": False, "issues": "学号为空"},
+        {"passed": False, "issues": ["  "]},
+        {"passed": False, "issues": ["重复问题", "重复问题"]},
+        {"passed": False, "issues": ["甲" * 1001]},
     ],
 )
 def test_validate_model_result_rejects_invalid_protocol(
-    handler: ModuleType, mutate: object
+    handler: ModuleType, value: object
 ) -> None:
-    rules = [_block(handler, "rule-001", "rule", "学号不能为空")]
-    chunks = [_block(handler, "chunk-001", "section", "# 基本信息")]
-    value = {
-        "issues": [
-            {
-                "ruleId": "rule-001",
-                "chunkId": "chunk-001",
-                "code": "CONTENT_REQUIREMENT_NOT_MET",
-                "target": "基本信息 / 学号",
-                "evidence": "格式不符合要求",
-                "correction": "请填写完整学号",
-            }
-        ],
-        "checkedRuleIds": ["rule-001"],
-        "checkedChunkIds": ["chunk-001"],
-    }
-    mutate(value)
-
     with pytest.raises(ValueError):
-        handler.validate_model_result(value, rules, chunks)
+        handler.validate_model_result(value)
 
 
-def test_validate_target_not_found_requires_null_chunk(handler: ModuleType) -> None:
-    rules = [_block(handler, "rule-001", "rule", "填写附件说明")]
-    chunks = [_block(handler, "chunk-001", "section", "# 基本信息")]
-    value = {
-        "issues": [
-            {
-                "ruleId": "rule-001",
-                "chunkId": None,
-                "code": "TARGET_NOT_FOUND",
-                "target": "附件说明",
-                "evidence": "全部文档块中未找到该填写位置",
-                "correction": "请补充附件说明填写位置并填写要求内容",
-            }
-        ],
-        "checkedRuleIds": ["rule-001"],
-        "checkedChunkIds": ["chunk-001"],
-    }
-
-    assert handler.validate_model_result(value, rules, chunks)[0]["chunkId"] is None
-
-
-def test_merge_issues_only_exposes_target_and_correction(handler: ModuleType) -> None:
-    issues = [
-        {
-            "ruleId": "rule-001",
-            "chunkId": "chunk-001",
-            "code": "REQUIRED_CONTENT_MISSING",
-            "target": "基本信息 * 学号",
-            "evidence": "原文为空",
-            "correction": "请填写本人完整学号",
-        }
-    ]
+def test_merge_issues_only_exposes_escaped_issue_text(handler: ModuleType) -> None:
+    issues = ["基本信息 * 学号 原文为空。", "请填写本人完整学号。"]
 
     reason = handler.merge_issues_to_markdown(issues)
 
-    assert "基本信息 \\* 学号" in reason
+    assert "基本信息 \\* 学号 原文为空。" in reason
     assert "请填写本人完整学号。" in reason
-    assert "原文为空" not in reason
+    assert reason.splitlines() == [
+        "- 基本信息 \\* 学号 原文为空。",
+        "- 请填写本人完整学号。",
+    ]
 
 
 def test_run_returns_empty_reason_when_every_rule_passes(
@@ -329,15 +271,15 @@ def test_run_returns_empty_reason_when_every_rule_passes(
     path = tmp_path / "sample.docx"
     Document().save(path)
     monkeypatch.setattr(handler, "convert_docx", lambda _: "# 基本信息\n\n学号：20260001")
-    monkeypatch.setattr(
-        handler,
-        "request_review",
-        lambda system, user, settings: {
-            "issues": [],
-            "checkedRuleIds": ["rule-001"],
-            "checkedChunkIds": ["chunk-001"],
-        },
-    )
+
+    class PassingClient:
+        def __init__(self, config: object) -> None:
+            assert config
+
+        def request_json(self, **_: object) -> dict[str, object]:
+            return {"passed": True, "issues": []}
+
+    monkeypatch.setattr(handler, "AuditLLMClient", PassingClient)
 
     result = handler.run(_payload(path))
 
@@ -352,24 +294,15 @@ def test_run_returns_only_failed_corrections(
     path = tmp_path / "sample.docx"
     Document().save(path)
     monkeypatch.setattr(handler, "convert_docx", lambda _: "# 基本信息\n\n学号：")
-    monkeypatch.setattr(
-        handler,
-        "request_review",
-        lambda system, user, settings: {
-            "issues": [
-                {
-                    "ruleId": "rule-001",
-                    "chunkId": "chunk-001",
-                    "code": "REQUIRED_CONTENT_MISSING",
-                    "target": "基本信息 / 学号",
-                    "evidence": "学号为空",
-                    "correction": "请填写本人完整学号",
-                }
-            ],
-            "checkedRuleIds": ["rule-001"],
-            "checkedChunkIds": ["chunk-001"],
-        },
-    )
+
+    class FailingClient:
+        def __init__(self, config: object) -> None:
+            assert config
+
+        def request_json(self, **_: object) -> dict[str, object]:
+            return {"passed": False, "issues": ["基本信息 / 学号：学号为空"]}
+
+    monkeypatch.setattr(handler, "AuditLLMClient", FailingClient)
 
     result = handler.run(_payload(path))
 
@@ -378,16 +311,11 @@ def test_run_returns_only_failed_corrections(
     assert result["details"]["issues"] == [
         {
             "fileId": "file-1",
-            "code": "REQUIRED_CONTENT_MISSING",
-            "message": "请填写本人完整学号",
-            "ruleId": "rule-001",
-            "chunkId": "chunk-001",
-            "target": "基本信息 / 学号",
+            "code": "CONTENT_REQUIREMENT_NOT_MET",
+            "message": "基本信息 / 学号：学号为空",
         }
     ]
-    assert "基本信息 / 学号" in result["reason"]
-    assert "请填写本人完整学号" in result["reason"]
-    assert "学号为空" not in result["reason"]
+    assert "基本信息 / 学号：学号为空" in result["reason"]
 
 
 @pytest.mark.parametrize("failure", [ValueError("转换失败"), RuntimeError("请求失败")])
@@ -407,47 +335,3 @@ def test_run_propagates_system_failures(
 
     with pytest.raises(type(failure)):
         handler.run(_payload(path))
-
-
-def test_request_review_uses_environment_model_and_reads_strict_json_object(
-    handler: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    expected = {"issues": [], "checkedRuleIds": [], "checkedChunkIds": []}
-    requested_body: dict[str, object] = {}
-
-    class Response:
-        def __enter__(self) -> Self:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def read(self, _: int) -> bytes:
-            return json.dumps(
-                {"choices": [{"message": {"content": json.dumps(expected)}}]}
-            ).encode()
-
-    def open_request(request: object, timeout: float) -> Response:
-        nonlocal requested_body
-        requested_body = json.loads(request.data)
-        assert timeout == 60
-        return Response()
-
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    monkeypatch.setenv("DEEPSEEK_API_URL", "https://api.deepseek.com")
-    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
-    monkeypatch.setattr(handler, "urlopen", open_request)
-
-    assert handler.request_review("system", "user", _settings()) == expected
-    assert requested_body["model"] == "deepseek-v4-flash"
-
-
-def test_request_review_rejects_missing_environment_model(
-    handler: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    monkeypatch.setenv("DEEPSEEK_API_URL", "https://api.deepseek.com")
-    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
-
-    with pytest.raises(RuntimeError, match="DOCX LLM 审核服务未配置"):
-        handler.request_review("system", "user", _settings())

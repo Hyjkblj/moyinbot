@@ -168,6 +168,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         deadline = effective_deadline(db, instance_id, row["version_id"], state["node_key"])
         _, _, ready = resolve_routes(db, instance_id, config)
         status = pending_node_status(state["node_key"] in ready, node.get("startAt"), deadline, kind=node["kind"])
+        if operation is not None and status == "expired":
+            raise TaskError(422, "NODE_EXPIRED", "节点已超过截止时间")
+        approved_resubmission = (
+            state["status"] == "approved" and node["kind"] in {"form", "answer_sheet"}
+        )
         try:
             if node["kind"] == "form":
                 payload = normalize_form_answers(node, payload, strict=operation is not None)
@@ -338,7 +343,8 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
             )
         if (
             status != "available"
-            or state["status"] not in {"available", "draft", "locked", "scheduled", "expired", "rejected"}
+            or (state["status"] not in {"available", "draft", "locked", "scheduled", "expired", "rejected"}
+                and not approved_resubmission)
             or (state["status"] == "audit_error" and node["kind"] not in {"file", "confirmation"})
         ):
             raise TaskError(409, "NODE_NOT_EDITABLE", "当前节点不可提交或保存")
@@ -362,7 +368,8 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                      answer_sheet_context_json=excluded.answer_sheet_context_json""",
                 (node_id, snapshot, revision + 1, now, json.dumps(draft_context, ensure_ascii=False, sort_keys=True)),
             )
-            db.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
+            if not approved_resubmission:
+                db.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
         else:
             attempt = state["attempt_no"] + 1
             submission_id = str(uuid4())

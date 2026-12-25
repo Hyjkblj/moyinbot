@@ -137,6 +137,13 @@ async def _run_matching(task, config, *, prefill=False, cancelled=None):
     return result
 
 
+async def _compare(task, config, cancelled):
+    result = await _run_matching(task, config, cancelled=cancelled)
+    if not isinstance(result, dict) or set(result) != {"decisions"} or not isinstance(result["decisions"], list):
+        raise ValueError("Invalid audit runner result")
+    return result["decisions"]
+
+
 def _prefill_cache_get(key):
     entry = _PREFILL_CACHE.get(key)
     if entry is None:

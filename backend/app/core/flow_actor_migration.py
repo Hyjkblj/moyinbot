@@ -85,6 +85,9 @@ def migrate_assignment_compatibility() -> None:
             if db.execute("SELECT 1 FROM schema_migrations WHERE id=?",
                           (ASSIGNMENT_COMPATIBILITY_MIGRATION,)).fetchone():
                 return
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(flow_instances)")}
+            if not {"assignment_id", "receiver_user_id", "receiver_user_generation"} <= columns:
+                return
             table_sql = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='flow_instances'"
             ).fetchone()["sql"]

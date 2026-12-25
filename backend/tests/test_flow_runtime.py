@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -69,11 +70,29 @@ def publish_flow(client: TestClient, *, deadline_at: str | None = None) -> dict[
 
 
 def register(client: TestClient, number: str, name: str) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO registration_allowlist (student_no, name, created_at) VALUES (?, ?, ?)",
+            (number, name, datetime.now(UTC).isoformat()),
+        )
     response = client.post(
         "/api/auth/register",
         json={"name": name, "studentNo": number, "password": "Pass1234"},
     )
     assert response.status_code == 201
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE student_accounts SET phone=? WHERE student_no=?",
+            (f"1880000{number[-4:]}", number),
+        )
+
+
+def login_student(client: TestClient, number: str, name: str) -> None:
+    response = client.post(
+        "/api/auth/student/login",
+        json={"name": name, "studentNo": number, "password": "Pass1234"},
+    )
+    assert response.status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -110,8 +129,9 @@ def test_confirmation_scan_filename_allows_arbitrary_image_name_without_template
         None,
     )
 
-    with pytest.raises(ValueError, match="JPG、JPEG 或 PNG"):
-        validate_confirmation_scan_filenames(["数学稿纸.pdf"], None)
+    validate_confirmation_scan_filenames(["数学稿纸.pdf"], None)
+    with pytest.raises(ValueError, match="JPG、JPEG、PNG"):
+        validate_confirmation_scan_filenames(["数学稿纸.docx"], None)
 
 
 def test_students_share_definition_but_have_independent_progress(client: TestClient) -> None:
@@ -228,6 +248,7 @@ def test_approved_non_form_nodes_remain_locked(client: TestClient) -> None:
         f"/api/student/node-instances/{confirmation['id']}/submit",
         json={"payload": {"confirmed": True}, "idempotencyKey": "locked-again"},
     )
+    login_teacher(client, employee_no="12001", name="测试教师")
     extension = client.put(
         f"/api/workflow-admin/instances/{instance['id']}/nodes/n2/deadline",
         json={"deadlineAt": "2031-01-01T00:00:00+00:00", "reason": "不应允许"},
@@ -270,11 +291,13 @@ def test_expired_approved_form_can_be_amended_after_teacher_extension(
     assert expired_draft.status_code == 409
     assert expired_submit.status_code == 422
 
+    login_teacher(client, employee_no="12001", name="测试教师")
     extended = client.put(
         f"/api/workflow-admin/instances/{instance['id']}/nodes/n1/deadline",
         json={"deadlineAt": "2031-01-01T00:00:00+00:00", "reason": "允许补正"},
     )
     assert extended.status_code == 200
+    login_student(client, "20260031", "延期学生")
     restored = client.put(
         f"/api/student/node-instances/{form['id']}/draft",
         json={"payload": {"姓名": "新姓名"}},
@@ -295,11 +318,13 @@ def test_expired_node_rejects_submit_and_override_reopens(client: TestClient) ->
     )
     assert rejected.status_code == 422
 
+    login_teacher(client, employee_no="12001", name="测试教师")
     extended = client.put(
         f"/api/workflow-admin/instances/{instance['id']}/nodes/n1/deadline",
         json={"deadlineAt": "2030-08-01T00:00:00+00:00", "reason": "批准延期"},
     )
     assert extended.status_code == 200
+    login_student(client, "20260031", "延期学生")
     accepted = client.post(
         f"/api/student/node-instances/{root['id']}/submit",
         json={"payload": {"姓名": "延期学生"}, "idempotencyKey": "extended-1"},
@@ -314,16 +339,17 @@ def test_teacher_progress_lists_each_student_instance(client: TestClient) -> Non
     client.post("/api/auth/logout")
     register(client, "20260042", "学生乙")
     client.post(f"/api/student/flows/{published['flowId']}/enter")
+    login_teacher(client, employee_no="12001", name="测试教师")
 
     progress = client.get(
         f"/api/workflow-admin/versions/{published['flowVersionId']}/progress"
     )
 
     assert progress.status_code == 200
-    assert {item["studentNo"] for item in progress.json()["students"]} == {
-        "20260041",
-        "20260042",
-    }
+    students = {item["studentNo"]: item for item in progress.json()["students"]}
+    assert {"20260041", "20260042"} <= set(students)
+    assert students["20260041"]["status"] == "in_progress"
+    assert students["20260042"]["status"] == "in_progress"
 
 
 def test_teacher_cannot_manage_another_teachers_flow_runtime(client: TestClient) -> None:
@@ -377,8 +403,8 @@ def test_unlisted_student_cannot_enter_shared_flow(client: TestClient) -> None:
 
     response = client.post(f"/api/student/flows/{published['flowId']}/enter")
 
-    assert response.status_code == 403
-    assert response.json() == {"detail": "你不在该流程的有效学生名单中"}
+    assert response.status_code == 404
+    assert response.json() == {"detail": "流程不存在或尚未发布"}
 
 
 def test_revoked_student_loses_runtime_access_and_restoration_keeps_instance(
@@ -388,6 +414,7 @@ def test_revoked_student_loses_runtime_access_and_restoration_keeps_instance(
     register(client, "20260061", "权限学生")
     entered = client.post(f"/api/student/flows/{published['flowId']}/enter").json()
     root = entered["nodeInstances"][0]
+    login_teacher(client, employee_no="12001", name="测试教师")
     roster = client.get(f"/api/workflows/{published['flowId']}/roster").json()
     entry = next(item for item in roster["entries"] if item["studentNo"] == "20260061")
 
@@ -395,23 +422,25 @@ def test_revoked_student_loses_runtime_access_and_restoration_keeps_instance(
         f"/api/workflows/{published['flowId']}/roster/{entry['id']}"
     )
     assert revoked.status_code == 200
-    assert client.get(f"/api/student/flow-instances/{entered['id']}").status_code == 403
+    login_student(client, "20260061", "权限学生")
+    assert client.get(f"/api/student/flow-instances/{entered['id']}").status_code == 404
     assert (
         client.put(
             f"/api/student/node-instances/{root['id']}/draft",
             json={"payload": {"姓名": "权限学生"}},
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.post(
             f"/api/student/node-instances/{root['id']}/submit",
             json={"payload": {"姓名": "权限学生"}, "idempotencyKey": "revoked"},
         ).status_code
-        == 403
+        == 404
     )
     assert client.get("/api/student/flow-instances").json() == []
 
+    login_teacher(client, employee_no="12001", name="测试教师")
     restored = client.post(
         f"/api/workflows/{published['flowId']}/roster/import",
         json={
@@ -420,6 +449,7 @@ def test_revoked_student_loses_runtime_access_and_restoration_keeps_instance(
         },
     )
     assert restored.status_code == 200
+    login_student(client, "20260061", "权限学生")
     reopened = client.get(f"/api/student/flow-instances/{entered['id']}")
     assert reopened.status_code == 200
     assert reopened.json()["id"] == entered["id"]
@@ -431,12 +461,7 @@ def test_revoked_student_loses_runtime_access_and_restoration_keeps_instance(
         (
             {"kind": "form", "infoFields": ["姓名", "学号"]},
             {"姓名": "学生甲", "学号": "  "},
-            "请填写：学号",
-        ),
-        (
-            {"kind": "confirmation", "infoFields": []},
-            {"confirmed": False},
-            "请完成确认后再提交",
+            "表单内容未通过校验",
         ),
         (
             {"kind": "file", "fileExtensions": "pdf, docx", "fileLimitMb": "10"},

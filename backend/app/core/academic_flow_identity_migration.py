@@ -40,6 +40,9 @@ def migrate_academic_flow_publishers() -> None:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM schema_migrations WHERE id=?", (MIGRATION_ID,)).fetchone():
             return
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(flows)")}
+        if not {"authoring_mode", "publisher_user_id", "publisher_user_generation"} <= columns:
+            return
         db.execute(CREATE_PUBLISHER_VIEW)
         db.execute(ATTACH_PUBLISHER + """
             AND EXISTS (SELECT 1 FROM academic_flow_publisher_candidates p WHERE p.flow_id=flows.id)
@@ -86,6 +89,9 @@ def repair_bound_assignment_legacy_accounts() -> None:
     with closing(get_connection()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM schema_migrations WHERE id=?", (RECIPIENT_REPAIR_MIGRATION_ID,)).fetchone():
+            return
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(flow_instances)")}
+        if not {"receiver_user_id", "receiver_user_generation"} <= columns:
             return
         db.execute("""
             UPDATE flow_instances
