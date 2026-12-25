@@ -44,8 +44,8 @@ if (input.mode === 'request') {
   const result = await gateway[input.method](input.input, runtimeScope, signal);
   process.stdout.write(JSON.stringify(result));
 } else if (input.mode === 'recover') {
-  const result = await runMemoryJobRequest({ input: 'Recover the exact validated operation.', scope: input.scope,
-    pendingCommit: input.pendingCommit }, { gateway, provider: { async complete() { throw new Error('provider must not be called during recovery'); } } });
+  const result = await runMemoryJobRequest({ input: 'Recover the exact validated operation.', scope: runtimeScope,
+    pendingCommit: { ...input.pendingCommit, scope: runtimeScope } }, { gateway, provider: { async complete() { throw new Error('provider must not be called during recovery'); } } });
   process.stdout.write(JSON.stringify(result));
 } else {
   let stage = 0;
