@@ -26,6 +26,14 @@ def evidence(tmp_path, monkeypatch):
     config = json.dumps({"nodes": [node], "edges": []})
     with closing(get_connection()) as connection, connection:
         connection.executescript(SCHEMA)
+    from app.core.private_task_migration import migrate_private_tasks
+    from app.core.flow_actor_migration import migrate_flow_actors
+    migrate_private_tasks()
+    migrate_flow_actors()
+    with closing(get_connection()) as connection, connection:
+        for column in ("user_id", "user_generation"):
+            connection.execute(f"ALTER TABLE student_accounts ADD COLUMN {column} TEXT")
+        connection.execute("CREATE UNIQUE INDEX idx_student_accounts_unified_user ON student_accounts(user_id, user_generation) WHERE user_id IS NOT NULL")
         connection.execute("INSERT INTO teacher_accounts (id,employee_no,name,password_hash,created_at,updated_at) VALUES (1,'10001','Teacher','-',?,?)", (created, created))
         for student_id, name in [(1, "Alice"), (2, "Bob")]:
             connection.execute("INSERT INTO student_accounts (id,student_no,name,password_hash,created_at,updated_at) VALUES (?,?,?,'-',?,?)", (student_id, str(student_id), name, created, created))

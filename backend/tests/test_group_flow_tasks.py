@@ -71,6 +71,16 @@ def environment(tmp_path, monkeypatch, request):
         if not line.strip().startswith(("authoring_", "source_documents_json")))
     with get_connection() as db:
         db.executescript(old_schema)
+    from app.core.private_task_migration import migrate_private_tasks
+    from app.core.flow_actor_migration import migrate_flow_actors
+    migrate_private_tasks()
+    migrate_flow_actors()
+    with get_connection() as db:
+        for table in ("student_accounts", "teacher_accounts"):
+            for column in ("user_id", "user_generation"):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            db.execute(f"CREATE UNIQUE INDEX idx_{table}_unified_user ON {table}(user_id, user_generation) WHERE user_id IS NOT NULL")
+    with get_connection() as db:
         db.execute("ALTER TABLE teacher_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
         for number in (1, 2):
             db.execute("""INSERT INTO teacher_accounts

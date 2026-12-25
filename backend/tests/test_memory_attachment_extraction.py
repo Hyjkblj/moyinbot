@@ -5,7 +5,6 @@ import io
 import json
 import os
 import subprocess
-import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -42,7 +41,7 @@ def sample(format_name):
         book.active["B2"] = "=1+1"
         book.save(output)
     elif format_name == "xls":
-        import xlwt
+        xlwt = pytest.importorskip("xlwt")
         book = xlwt.Workbook()
         sheet = book.add_sheet("信息")
         sheet.write(0, 0, "专业")
@@ -94,9 +93,11 @@ def attachment(query_state, request):
     now = queries.now()
     node = {"id": "file-node", "kind": "file", "title": "开题报告"}
     with closing(get_connection()) as conn, conn:
-        conn.execute("ALTER TABLE student_accounts ADD COLUMN phone TEXT")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(student_accounts)")}
+        if "phone" not in columns:
+            conn.execute("ALTER TABLE student_accounts ADD COLUMN phone TEXT")
         conn.execute("UPDATE student_accounts SET phone='13000000001' WHERE id=1")
-        conn.execute("INSERT INTO teacher_accounts(id,employee_no,name,password_hash,created_at,updated_at) VALUES(1,'001','教师','-',?,?)", (now, now))
+        conn.execute("INSERT OR IGNORE INTO teacher_accounts(id,employee_no,name,password_hash,created_at,updated_at) VALUES(1,'001','教师','-',?,?)", (now, now))
         conn.execute("UPDATE flows SET owner_id=1")
         conn.execute("UPDATE flow_versions SET config_snapshot=?", (json.dumps({"nodes": [node], "edges": []}),))
         conn.execute("UPDATE flow_instances SET status='completed',completed_at=? WHERE id='instance-1'", (now,))
@@ -306,30 +307,41 @@ def test_rejected_history_hidden_and_pdf_not_downloaded(attachment):
     assert result["issues"][0]["code"] == "unsupported_format"
 
 
-def test_fragment_issue_and_commit_cross_actual_json_owner_ipc(attachment, monkeypatch):
+def test_fragment_issue_and_commit_through_authenticated_owner_ipc(attachment, tmp_path, monkeypatch):
+    from test_memory_agent_integration import IsolatedOwner
     from app.core import extension_state
     from app.core.config import settings
+
     env = attachment
-    # Preserve this fixture's seed in a real owner journal, then remove the
-    # in-process test transaction so every command goes through authenticated IPC.
-    store = extension_state.JournalStore(env["tx"].owner.root)
+    root = env["tx"].owner.root
+    owner = IsolatedOwner(root, {**__import__("os").environ, "DATABASE_PATH": settings.database_path})
+    owner._stop_stale_root(root)
+    store = extension_state.JournalStore(root)
     seeded = extension_state.Transaction(store)
     for key, value in {**env["tx"].owner.data, **env["tx"].changes}.items():
         seeded.changes[key] = copy.deepcopy(value)
-    store.commit(seeded, uuid.uuid4().hex, {"seed": True})
+    store.commit(seeded, __import__("uuid").uuid4().hex, {"seed": True})
     store.log.close()
     store.lock.close()
-    monkeypatch.setenv("DATABASE_PATH", settings.database_path)
+    owner.start()
     token = extension_state._active.set(None)
     try:
+        monkeypatch.setattr(extension_state, "state_root", lambda: root)
         parsed = read_file(env)
         assert parsed["status"] == "ok", parsed
         reference = parsed["data"]["fragments"][0]["memoryEvidenceRef"]
         validated = call(env, "validate_memory_patch", patch_for(env, reference))
         assert validated["status"] == "ok", validated
-        committed = call(env, "commit_memory_patch", {"validatedPatchRef": validated["data"]["validatedPatchRef"],
-            "validationHash": validated["data"]["validationHash"], "operationId": env["scope"]["operationId"]})
+        committed = call(
+            env,
+            "commit_memory_patch",
+            {
+                "validatedPatchRef": validated["data"]["validatedPatchRef"],
+                "validationHash": validated["data"]["validationHash"],
+                "operationId": env["scope"]["operationId"],
+            },
+        )
         assert committed["status"] == "ok", committed
     finally:
-        extension_state.shutdown_existing()
+        owner.stop()
         extension_state._active.reset(token)
