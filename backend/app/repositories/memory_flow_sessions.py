@@ -16,10 +16,9 @@ from app.domain.file_review_steps import structured_steps
 from app.domain.node_assets import node_asset_references
 from app.domain.node_configuration import ANSWER_KEY, META_KEY
 
-
 _PURPOSES = ["memory_extraction"]
 _GRAPH_PURPOSES = ["memory_extraction", "student_assistant"]
-_ACTORS = {"student", "assistant", "teacher", "system"}
+_ACTORS = {"user", "student", "assistant", "teacher", "system"}
 _OUTBOX_PREFIX = "memorySessions/flowOutbox/"
 logger = logging.getLogger(__name__)
 
@@ -112,32 +111,81 @@ def _safe_node_context(node: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _session_scope(connection, account_id: int, instance_id: str):
-    account = connection.execute(
-        "SELECT id, created_at FROM student_accounts WHERE id = ? AND status = 'active' AND account_kind = 'normal'",
-        (account_id,),
-    ).fetchone()
-    if account is None:
-        return None
-    try:
-        identity = subject_key("student", account_id, connection)
-    except ValueError:
-        return None
+def _session_scope(connection, account_id: int | None, instance_id: str, *,
+                   user_id: str | None = None, user_generation: str | None = None):
+    """Resolve a flow session by the current user anchor and task assignment.
+
+    Legacy callers still pass a student FK. Unified task callers pass the
+    server-resolved user pair; the nullable legacy FK is intentionally not used
+    as the authorization key for those rows.
+    """
+    account = None
+    identity = None
+    if user_id is not None or user_generation is not None:
+        if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+            return None
+        candidates = connection.execute(
+            """SELECT 'student' AS account_type, id, created_at
+               FROM student_accounts
+               WHERE user_id=? AND user_generation=? AND status='active' AND account_kind='normal'
+               UNION ALL
+               SELECT 'teacher' AS account_type, id, created_at
+               FROM teacher_accounts
+               WHERE user_id=? AND user_generation=? AND status='active'""",
+            (user_id, user_generation, user_id, user_generation),
+        ).fetchall()
+        if len(candidates) != 1:
+            return None
+        candidate = candidates[0]
+        try:
+            identity = subject_key(candidate["account_type"], int(candidate["id"]), connection)
+        except (KeyError, TypeError, ValueError):
+            return None
+        account_id = int(candidate["id"]) if candidate["account_type"] == "student" else None
+        subject = {"userId": user_id, "accountGeneration": user_generation}
+    else:
+        if account_id is None:
+            return None
+        account = connection.execute(
+            "SELECT id, created_at, user_id, user_generation FROM student_accounts "
+            "WHERE id = ? AND status = 'active' AND account_kind = 'normal'",
+            (account_id,),
+        ).fetchone()
+        if account is None:
+            return None
+        try:
+            identity = subject_key("student", account_id, connection)
+        except ValueError:
+            return None
+        subject = {
+            "userId": str(account_id),
+            "accountGeneration": hashlib.sha256(str(account["created_at"]).encode("utf-8")).hexdigest()[:24],
+        }
+    if account_id is not None:
+        instance_predicate = "i.student_account_id = ?"
+        instance_params = (instance_id, account_id)
+    else:
+        instance_predicate = """i.student_account_id IS NULL
+             AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+             AND EXISTS (
+                 SELECT 1 FROM flow_roster_entries r
+                 WHERE r.id=i.assignment_id AND r.status='active'
+                   AND r.binding_state='bound'
+                   AND r.receiver_user_id=i.receiver_user_id
+                   AND r.receiver_user_generation=i.receiver_user_generation
+             )"""
+        instance_params = (instance_id, user_id, user_generation)
     instance = connection.execute(
-        """SELECT i.id AS flow_instance_id, i.flow_version_id, i.started_at, i.status,
+        f"""SELECT i.id AS flow_instance_id, i.flow_version_id, i.started_at, i.status,
                   v.flow_id, v.config_snapshot, v.config_hash
            FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
-           WHERE i.id = ? AND i.student_account_id = ?
+           WHERE i.id = ? AND {instance_predicate}
              AND v.status != 'preview'
              AND NOT EXISTS (SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id = i.id)""",
-        (instance_id, account_id),
+        instance_params,
     ).fetchone()
     if instance is None:
         return None
-    subject = {
-        "userId": str(account_id),
-        "accountGeneration": hashlib.sha256(str(account["created_at"]).encode("utf-8")).hexdigest()[:24],
-    }
     flow = {
         "flowId": str(instance["flow_id"]),
         "flowVersionId": str(instance["flow_version_id"]),
@@ -273,6 +321,11 @@ def _valid_event(event: dict[str, Any], meta: dict[str, Any], sequence: int, *,
              and _is_id(source.get("submissionId")) and isinstance(source.get("attemptNo"), int)
              and not isinstance(source.get("attemptNo"), bool) and source["attemptNo"] > 0))
         and isinstance(event.get("payload"), dict)
+        and (event_type != "attachment.registered"
+             or not isinstance(event["payload"].get("attachment"), dict)
+             or event["payload"]["attachment"].get("resourceType") != "user_upload"
+             or source.get("receiverUserId") == meta["subject"].get("userId")
+             and source.get("receiverUserGeneration") == meta["subject"].get("accountGeneration"))
         and event.get("allowedUses") == expected_uses
         and isinstance(event.get("quality"), dict)
         and event["quality"].get("sourceConfirmed") is True
@@ -386,7 +439,8 @@ def _append_flow_event(path: Path, meta: dict[str, Any], flow: dict[str, str], *
         "entityType": source["entityType"],
         **flow,
         **{key: source[key] for key in (
-            "nodeKey", "nodeInstanceId", "submissionId", "attemptNo", "sourceRevision", "contentHash"
+            "nodeKey", "nodeInstanceId", "submissionId", "attemptNo", "sourceRevision", "contentHash",
+            "receiverUserId", "receiverUserGeneration"
         ) if key in source and source[key] is not None},
     }
     return _append_event(path, meta, {
@@ -445,17 +499,39 @@ def _record_node_context(connection, session_id: str, path: Path, meta: dict[str
                            }})
 
 
-def _flow_rows(connection, account_id: int, instance_id: str):
-    scope = _session_scope(connection, account_id, instance_id)
+def _flow_rows(connection, account_id: int | None, instance_id: str, *,
+               user_id: str | None = None, user_generation: str | None = None):
+    scope = _session_scope(
+        connection, account_id, instance_id,
+        user_id=user_id, user_generation=user_generation,
+    )
     if scope is None:
         return None
     subject, flow, identity = scope
-    instance = connection.execute(
-        """SELECT i.started_at, i.status, i.completed_at, v.config_snapshot, v.config_hash
-           FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
-           WHERE i.id = ? AND i.student_account_id = ?""",
-        (instance_id, account_id),
-    ).fetchone()
+    if account_id is not None:
+        instance = connection.execute(
+            """SELECT i.started_at, i.status, i.completed_at, v.config_snapshot, v.config_hash
+               FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
+               WHERE i.id = ? AND i.student_account_id = ?""",
+            (instance_id, account_id),
+        ).fetchone()
+    else:
+        instance = connection.execute(
+            """SELECT i.started_at, i.status, i.completed_at, v.config_snapshot, v.config_hash
+               FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
+               WHERE i.id = ? AND i.student_account_id IS NULL
+                 AND i.receiver_user_id = ? AND i.receiver_user_generation = ?""",
+            (instance_id, user_id, user_generation),
+        ).fetchone()
+        if instance is None:
+            instance = connection.execute(
+                """SELECT i.started_at, i.status, i.completed_at, v.config_snapshot, v.config_hash
+                   FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
+                   JOIN student_accounts a ON a.id=i.student_account_id
+                   WHERE i.id = ? AND a.user_id = ? AND a.user_generation = ?
+                     AND a.status='active' AND a.account_kind='normal'""",
+                (instance_id, user_id, user_generation),
+            ).fetchone()
     nodes = connection.execute(
         "SELECT id, node_key, opened_at FROM node_instances WHERE flow_instance_id = ? ORDER BY rowid",
         (instance_id,),
@@ -619,13 +695,15 @@ def enqueue_memory_graph_event(account_id: int, expected_subject_identity: str, 
                                          occurred_at, payload))
 
 
-def _capture_flow_operation(operation_name: str, account_id: int,
+def _capture_flow_operation(operation_name: str, account_id: int | None,
                             node_instance_id: str | None = None, flow_instance_id: str | None = None,
                             submission_idempotency_key: str | None = None,
                             expected_subject_identity: str | None = None,
                             automatic_approval_id: str | None = None, *,
-                            draft_snapshot: dict[str, str] | None = None) -> bool:
-    """Capture committed student operations; called after the SQL transaction exits."""
+                            draft_snapshot: dict[str, str] | None = None,
+                            user_id: str | None = None,
+                            user_generation: str | None = None) -> bool:
+    """Capture committed user operations; called after the SQL transaction exits."""
     if operation_name not in {"enter_flow", "save_node_draft", "submit_node"}:
         return False
     instance_id = flow_instance_id if operation_name == "enter_flow" else None
@@ -642,19 +720,26 @@ def _capture_flow_operation(operation_name: str, account_id: int,
             instance_id = str(row["flow_instance_id"])
         if not instance_id:
             return False
-        rows = _flow_rows(connection, int(account_id), str(instance_id))
+        if user_id is None and user_generation is None:
+            rows = _flow_rows(connection, int(account_id), str(instance_id))
+        else:
+            rows = _flow_rows(
+                connection, int(account_id) if account_id is not None else None, str(instance_id),
+                user_id=user_id, user_generation=user_generation,
+            )
         if rows is None:
             return False
         subject, flow, identity, instance, node_rows = rows
         if expected_subject_identity is not None and identity != expected_subject_identity:
             return False
+        unified_user = user_id is not None and user_generation is not None
         session_id, path = _session_path(flow, subject)
         meta = _meta(session_id, subject, flow)
 
         if operation_name == "enter_flow":
             _append_flow_event(
                 path, meta, flow, event_type="flow.entered",
-                key="flow-entered:" + flow["flowInstanceId"], actor="student",
+                key="flow-entered:" + flow["flowInstanceId"], actor="user" if unified_user else "student",
                 occurred_at=instance["started_at"], source={"entityType": "flow_instance"},
                 payload={"flowVersionId": flow["flowVersionId"]},
             )
@@ -669,6 +754,9 @@ def _capture_flow_operation(operation_name: str, account_id: int,
         node_key = str(node["node_key"])
         source_base = {"entityType": "node_instance", "nodeKey": node_key,
                        "nodeInstanceId": str(node["id"])}
+        if unified_user:
+            source_base.update({"receiverUserId": user_id,
+                                "receiverUserGeneration": user_generation})
         if operation_name == "save_node_draft":
             draft = draft_snapshot
             if draft is None:
@@ -686,7 +774,7 @@ def _capture_flow_operation(operation_name: str, account_id: int,
             _append_flow_event(
                 path, meta, flow, event_type="flow.node_draft_saved",
                 key="node-draft:" + str(node_instance_id) + ":" + str(draft["updated_at"]) + ":" + content_hash,
-                actor="student", occurred_at=draft["updated_at"],
+                actor="user" if unified_user else "student", occurred_at=draft["updated_at"],
                 source={**source_base, "entityType": "node_draft", "sourceRevision": str(draft["updated_at"]),
                         "contentHash": "sha256:" + content_hash},
                 payload={"snapshot": snapshot, **({"memoryDerivedFields": memory_derived} if memory_derived else {}),
@@ -711,16 +799,25 @@ def _capture_flow_operation(operation_name: str, account_id: int,
         memory_derived = _exclude_memory_filled_answers(submitted_snapshot, submission["memory_fill_json"])
         _append_flow_event(
             path, meta, flow, event_type="flow.node_submitted",
-            key="node-submission:" + submission_id, actor="student",
+            key="node-submission:" + submission_id, actor="user" if unified_user else "student",
             occurred_at=submission["submitted_at"], source=source,
             payload={"payloadSnapshot": submitted_snapshot,
                      **({"memoryDerivedFields": memory_derived} if memory_derived else {})},
         )
-        files = connection.execute(
-            """SELECT id, original_name, content_type, size_bytes, sha256, created_at
-               FROM student_uploaded_files WHERE submission_id = ? ORDER BY display_order, created_at, id""",
-            (submission_id,),
-        ).fetchall()
+        if account_id is None:
+            files = connection.execute(
+                """SELECT id, original_name, content_type, size_bytes, sha256, created_at
+                   FROM receiver_uploaded_files
+                   WHERE submission_id = ? AND receiver_user_id=? AND receiver_user_generation=?
+                   ORDER BY display_order, created_at, id""",
+                (submission_id, user_id, user_generation),
+            ).fetchall()
+        else:
+            files = connection.execute(
+                """SELECT id, original_name, content_type, size_bytes, sha256, created_at
+                   FROM student_uploaded_files WHERE submission_id = ? ORDER BY display_order, created_at, id""",
+                (submission_id,),
+            ).fetchall()
         derived_file_ids = {item["fileId"] for item in memory_derived if "fileId" in item}
         for file in files:
             if file["id"] in derived_file_ids:
@@ -728,9 +825,10 @@ def _capture_flow_operation(operation_name: str, account_id: int,
             _append_flow_event(
                 path, meta, flow, event_type="attachment.registered",
                 key="submission-file:" + submission_id + ":" + str(file["id"]),
-                actor="student", occurred_at=file["created_at"], source=source,
+                actor="user" if unified_user else "student", occurred_at=file["created_at"], source=source,
                 payload={"attachment": {
-                    "resourceType": "student_upload", "resourceId": str(file["id"]),
+                    "resourceType": "user_upload" if account_id is None else "student_upload",
+                    "resourceId": str(file["id"]),
                     "role": "submission", "originalName": str(file["original_name"]),
                     "contentType": str(file["content_type"]), "sizeBytes": int(file["size_bytes"]),
                     "sha256": str(file["sha256"]), "sourceVersion": attempt_no,
@@ -750,43 +848,135 @@ def _capture_flow_operation(operation_name: str, account_id: int,
         return True
 
 
+def capture_user_operation(operation_name: str, *, user_id: str, user_generation: str,
+                           node_instance_id: str | None = None,
+                           flow_instance_id: str | None = None,
+                           operation_id: str | None = None) -> bool:
+    """Archive a committed unified-user operation that has no legacy capture shape.
+
+    This is deliberately metadata-only. Submission and draft operations use the
+    richer immutable snapshot path above; auxiliary actions still leave a
+    durable, authorized audit event instead of silently disappearing.
+    """
+    if not isinstance(operation_name, str) or not _is_id(operation_name):
+        return False
+    if not isinstance(user_id, str) or not isinstance(user_generation, str):
+        return False
+    with get_connection() as connection:
+        instance_id = flow_instance_id
+        if instance_id is None and node_instance_id:
+            row = connection.execute(
+                "SELECT flow_instance_id FROM node_instances WHERE id=?", (node_instance_id,),
+            ).fetchone()
+            instance_id = str(row["flow_instance_id"]) if row else None
+        if not instance_id:
+            return False
+        rows = _flow_rows(
+            connection, None, str(instance_id),
+            user_id=user_id, user_generation=user_generation,
+        )
+        if rows is None:
+            return False
+        subject, flow, _identity, _instance, node_rows = rows
+        node = next((row for row in node_rows if str(row["id"]) == str(node_instance_id)), None)
+        source = {"entityType": "user_operation", "operationName": operation_name}
+        if node is not None:
+            source.update(nodeKey=str(node["node_key"]), nodeInstanceId=str(node["id"]))
+        key = "user-operation:" + str(operation_id or _digest_parts(
+            operation_name, str(instance_id), user_id, user_generation,
+        ))
+        session_id, path = _session_path(flow, subject)
+        _append_flow_event(
+            path, _meta(session_id, subject, flow), flow,
+            event_type="task.user_operation.completed", key=key, actor="system",
+            occurred_at=_iso_now(), source=source,
+            payload={"operationName": operation_name},
+        )
+        return True
+
+
 @command
-def capture_review_transition(account_id: int, node_instance_id: str, submission_id: str,
+def capture_review_transition(account_id: int | None, node_instance_id: str, submission_id: str,
                               review_id: str, actor: str, status: str,
-                              occurred_at: str | None = None) -> bool:
+                              occurred_at: str | None = None, *,
+                              user_id: str | None = None,
+                              user_generation: str | None = None) -> bool:
     """Queue a committed final review transition for silent background persistence."""
     if actor not in {"teacher", "system"}:
         raise ValueError("Invalid review actor")
     if status not in {"approved", "rejected"}:
         return False
-    identity = subject_key("student", int(account_id))
+    if user_id is not None or user_generation is not None:
+        if not isinstance(user_id, str) or not isinstance(user_generation, str):
+            return False
+        with get_connection() as connection:
+            row = connection.execute(
+                "SELECT flow_instance_id FROM node_instances WHERE id=?", (node_instance_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            scope = _session_scope(
+                connection, None, str(row["flow_instance_id"]),
+                user_id=user_id, user_generation=user_generation,
+            )
+            if scope is None:
+                return False
+            identity = scope[2]
+    else:
+        if account_id is None:
+            return False
+        identity = subject_key("student", int(account_id))
     key = _OUTBOX_PREFIX + "review/" + _digest_parts(str(submission_id), str(review_id))
-    current_state().put(key, _queued_outbox_record(key, {
-        "kind": "review", "subjectKey": identity, "accountId": int(account_id),
-        "nodeInstanceId": str(node_instance_id),
-        "submissionId": str(submission_id), "reviewId": str(review_id), "actor": actor,
-        "status": status, "occurredAt": occurred_at,
-    }))
+    record = {
+        "kind": "review", "subjectKey": identity,
+        "nodeInstanceId": str(node_instance_id), "submissionId": str(submission_id),
+        "reviewId": str(review_id), "actor": actor, "status": status, "occurredAt": occurred_at,
+    }
+    if user_id is not None:
+        record.update(userId=user_id, userGeneration=user_generation)
+    else:
+        record["accountId"] = int(account_id)
+    current_state().put(key, _queued_outbox_record(key, record))
     return True
 
 
-def _append_review_transition(account_id: int, node_instance_id: str, submission_id: str,
+def _append_review_transition(account_id: int | None, node_instance_id: str, submission_id: str,
                               review_id: str, actor: str, status: str,
                               occurred_at: str | None = None,
-                              expected_subject_identity: str | None = None) -> bool:
+                              expected_subject_identity: str | None = None, *,
+                              user_id: str | None = None,
+                              user_generation: str | None = None) -> bool:
     with get_connection() as connection:
-        submission = connection.execute(
-            """SELECT s.id, s.attempt_no, s.status, s.submitted_at,
-                      n.id AS node_instance_id, n.node_key, n.flow_instance_id,
-                      i.student_account_id
-               FROM node_submissions s JOIN node_instances n ON n.id = s.node_instance_id
-               JOIN flow_instances i ON i.id = n.flow_instance_id
-               WHERE s.id = ? AND n.id = ? AND i.student_account_id = ?""",
-            (submission_id, node_instance_id, int(account_id)),
-        ).fetchone()
+        if user_id is not None and user_generation is not None:
+            submission = connection.execute(
+                """SELECT s.id, s.attempt_no, s.status, s.submitted_at,
+                          n.id AS node_instance_id, n.node_key, n.flow_instance_id,
+                          i.student_account_id, i.receiver_user_id, i.receiver_user_generation
+                   FROM node_submissions s JOIN node_instances n ON n.id = s.node_instance_id
+                   JOIN flow_instances i ON i.id = n.flow_instance_id
+                   WHERE s.id = ? AND n.id = ? AND i.student_account_id IS NULL
+                     AND i.receiver_user_id=? AND i.receiver_user_generation=?""",
+                (submission_id, node_instance_id, user_id, user_generation),
+            ).fetchone()
+        elif account_id is not None:
+            submission = connection.execute(
+                """SELECT s.id, s.attempt_no, s.status, s.submitted_at,
+                          n.id AS node_instance_id, n.node_key, n.flow_instance_id,
+                          i.student_account_id, i.receiver_user_id, i.receiver_user_generation
+                   FROM node_submissions s JOIN node_instances n ON n.id = s.node_instance_id
+                   JOIN flow_instances i ON i.id = n.flow_instance_id
+                   WHERE s.id = ? AND n.id = ? AND i.student_account_id = ?""",
+                (submission_id, node_instance_id, int(account_id)),
+            ).fetchone()
+        else:
+            return False
         if submission is None:
             return False
-        scope = _session_scope(connection, int(account_id), str(submission["flow_instance_id"]))
+        scope = (_session_scope(
+            connection, None, str(submission["flow_instance_id"]),
+            user_id=user_id, user_generation=user_generation,
+        ) if user_id is not None else
+            _session_scope(connection, int(account_id), str(submission["flow_instance_id"])))
         if scope is None:
             return False
         subject, flow, identity = scope
@@ -816,10 +1006,13 @@ def _append_review_transition(account_id: int, node_instance_id: str, submission
             "submissionId": str(submission["id"]), "attemptNo": int(submission["attempt_no"]),
             "sourceRevision": str(review_id),
         }
+        if user_id is not None:
+            source.update(receiverUserId=user_id, receiverUserGeneration=user_generation)
         event = _append_flow_event(
             path, meta, flow,
             event_type="flow.node_approved" if status == "approved" else "flow.node_rejected",
-            key="node-review:" + str(submission_id) + ":" + str(review_id), actor=actor,
+            key="node-review:" + str(submission_id) + ":" + str(review_id),
+            actor="user" if actor == "teacher" else actor,
             occurred_at=occurred_at, source=source,
             payload={"status": status, "reviewId": str(review_id)},
         )
@@ -846,11 +1039,19 @@ def drain_flow_session_outbox(limit: int = 50) -> dict[str, int]:
                     draft_snapshot=item.get("draftSnapshot"),
                 )
             elif item.get("kind") == "review":
-                _append_review_transition(
-                    int(item["accountId"]), str(item["nodeInstanceId"]),
-                    str(item["submissionId"]), str(item["reviewId"]), str(item["actor"]),
-                    str(item["status"]), item.get("occurredAt"), item.get("subjectKey"),
-                )
+                if item.get("userId") is not None:
+                    _append_review_transition(
+                        None, str(item["nodeInstanceId"]), str(item["submissionId"]),
+                        str(item["reviewId"]), str(item["actor"]), str(item["status"]),
+                        item.get("occurredAt"), item.get("subjectKey"),
+                        user_id=str(item["userId"]), user_generation=str(item["userGeneration"]),
+                    )
+                else:
+                    _append_review_transition(
+                        int(item["accountId"]), str(item["nodeInstanceId"]),
+                        str(item["submissionId"]), str(item["reviewId"]), str(item["actor"]),
+                        str(item["status"]), item.get("occurredAt"), item.get("subjectKey"),
+                    )
             elif item.get("kind") == "memory_graph":
                 captured = _capture_memory_graph_event(item)
                 if not captured and tx.get("deletions/" + str(item.get("subjectKey"))) is None:

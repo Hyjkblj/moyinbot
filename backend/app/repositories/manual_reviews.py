@@ -157,12 +157,19 @@ def _context(connection, node_instance_id, teacher_id, reviewer=None):
 
 
 def _capture_review_after_commit(row, status, submission_id, review_id, reviewed_at):
-    if status not in {"approved", "rejected"} or row["student_account_id"] is None:
+    if status not in {"approved", "rejected"}:
         return
     try:
         from app.repositories.memory_flow_sessions import capture_review_transition
-        capture_review_transition(int(row["student_account_id"]), str(row["id"]), str(submission_id),
-                                  review_id, "teacher", status, reviewed_at)
+        if row["student_account_id"] is None:
+            capture_review_transition(
+                None, str(row["id"]), str(submission_id), review_id, "teacher", status, reviewed_at,
+                user_id=str(row["receiver_user_id"]),
+                user_generation=str(row["receiver_user_generation"]),
+            )
+        else:
+            capture_review_transition(int(row["student_account_id"]), str(row["id"]), str(submission_id),
+                                      review_id, "teacher", status, reviewed_at)
     except Exception:
         logger.exception("File review committed; Memory Session review capture failed (%s)", review_id)
 

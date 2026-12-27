@@ -275,3 +275,93 @@ def test_account_deletion_removes_only_matching_flow_ledgers(tmp_path):
     assert memory_flow_sessions.cleanup_deleted_flow_sessions(owner) == 1
     assert not removed.exists()
     assert retained.exists()
+
+
+def test_unified_receiver_without_legacy_account_gets_a_real_flow_session(tmp_path, monkeypatch):
+    """A bound user task must archive evidence even when the legacy FK is null."""
+    from app.core.extension_state import subject_key
+
+    user_id = "u_receiver"
+    generation = "g_receiver"
+    now = "2026-11-27T10:00:00.000Z"
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE student_accounts (
+                id INTEGER PRIMARY KEY, student_no TEXT, name TEXT,
+                password_hash TEXT, status TEXT, account_kind TEXT,
+                created_at TEXT, updated_at TEXT, user_id TEXT, user_generation TEXT
+            );
+            CREATE TABLE teacher_accounts (
+                id INTEGER PRIMARY KEY, employee_no TEXT, name TEXT,
+                password_hash TEXT, status TEXT, role TEXT,
+                created_at TEXT, updated_at TEXT, user_id TEXT, user_generation TEXT
+            );
+            CREATE TABLE flows (
+                id TEXT PRIMARY KEY, name TEXT, status TEXT, kind TEXT,
+                created_at TEXT, updated_at TEXT
+            );
+            CREATE TABLE flow_versions (
+                id TEXT PRIMARY KEY, flow_id TEXT, version_no INTEGER,
+                config_snapshot TEXT, config_hash TEXT, status TEXT
+            );
+            CREATE TABLE flow_roster_entries (
+                id INTEGER PRIMARY KEY, flow_id TEXT, status TEXT,
+                binding_state TEXT, receiver_user_id TEXT, receiver_user_generation TEXT
+            );
+            CREATE TABLE flow_instances (
+                id TEXT PRIMARY KEY, flow_version_id TEXT, student_account_id INTEGER,
+                assignment_id INTEGER, receiver_user_id TEXT, receiver_user_generation TEXT,
+                status TEXT, started_at TEXT, completed_at TEXT
+            );
+            CREATE TABLE flow_preview_sessions (flow_instance_id TEXT);
+            CREATE TABLE node_instances (
+                id TEXT PRIMARY KEY, flow_instance_id TEXT, node_key TEXT, opened_at TEXT
+            );
+            INSERT INTO teacher_accounts VALUES
+                (9, '90009', '统一用户', 'hash', 'active', 'teacher', 'TIME', 'TIME', 'USER', 'GEN');
+            INSERT INTO flows VALUES ('flow-u', '统一任务', 'published', 'normal', ?, ?);
+            INSERT INTO flow_versions VALUES
+                ('version-u', 'flow-u', 1,
+                 '{"nodes":[{"id":"form-u","kind":"form","title":"回答"}]}',
+                 'config-u', 'published');
+            INSERT INTO flow_roster_entries VALUES
+                (7, 'flow-u', 'active', 'bound', 'USER', 'GEN');
+            INSERT INTO flow_instances VALUES
+                ('instance-u', 'version-u', NULL, 7, 'USER', 'GEN', 'in_progress', 'TIME', NULL);
+            INSERT INTO node_instances VALUES ('node-u', 'instance-u', 'form-u', 'TIME');
+        """)
+        connection.execute("UPDATE teacher_accounts SET created_at=?,updated_at=?,user_id=?,user_generation=?",
+                           (now, now, user_id, generation))
+        connection.execute("UPDATE flow_roster_entries SET receiver_user_id=?,receiver_user_generation=?",
+                           (user_id, generation))
+        connection.execute("UPDATE flow_instances SET receiver_user_id=?,receiver_user_generation=?,started_at=?",
+                           (user_id, generation, now))
+        connection.execute("UPDATE node_instances SET opened_at=?", (now,))
+        monkeypatch.setattr(memory_flow_sessions, "subject_key", subject_key)
+        monkeypatch.setattr(memory_flow_sessions, "get_connection", lambda: connection)
+        monkeypatch.setattr(memory_flow_sessions, "state_root", lambda: tmp_path)
+
+        scope = memory_flow_sessions._session_scope(
+            connection, None, "instance-u", user_id=user_id, user_generation=generation,
+        )
+        assert scope is not None
+        subject, flow, identity = scope
+        assert subject == {"userId": user_id, "accountGeneration": generation}
+        assert identity.startswith("teacher:9:")
+        assert flow["flowInstanceId"] == "instance-u"
+
+        assert memory_flow_sessions._capture_flow_operation(
+            "save_node_draft", None, "node-u", expected_subject_identity=identity,
+            user_id=user_id, user_generation=generation,
+            draft_snapshot={"payload": '{"answer":"统一归档"}', "updated_at": now,
+                            "memory_fill_json": "{}"},
+        )
+
+    session_id, path = memory_flow_sessions._session_path(flow, subject)
+    records, partial = memory_flow_sessions._read_ledger(
+        path, memory_flow_sessions._meta(session_id, subject, flow),
+    )
+    assert partial is None
+    assert records[-1]["eventType"] == "flow.node_draft_saved"
+    assert records[-1]["payload"]["snapshot"] == {"answer": "统一归档"}

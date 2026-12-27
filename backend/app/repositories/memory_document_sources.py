@@ -18,7 +18,9 @@ def approved_event(event, *, connection=None, completed_only=False, retained_oa=
     event_type = event.get("eventType", "")
     if event_type in {"flow.node_context", "flow.node_draft_saved", "flow.node_rejected"}:
         return False
-    if event_type == "attachment.registered" and event.get("payload", {}).get("attachment", {}).get("resourceType") != "student_upload":
+    if event_type == "attachment.registered" and event.get("payload", {}).get("attachment", {}).get("resourceType") not in {
+        "student_upload", "user_upload",
+    }:
         return False
     if not source.get("submissionId"):
         return event_type in {"flow.entered", "task.entered", "flow.completed", "task.completed"}
@@ -45,10 +47,23 @@ def approved_event(event, *, connection=None, completed_only=False, retained_oa=
         if attachment is None:
             return True
         from app.repositories.effective_files import effective_files
-        file = conn.execute(
-            "SELECT * FROM student_uploaded_files WHERE id=? AND submission_id=? AND node_instance_id=?",
-            (attachment.get("resourceId"), source["submissionId"], source["nodeInstanceId"]),
-        ).fetchone()
+        if attachment.get("resourceType") == "user_upload":
+            file = conn.execute(
+                """SELECT u.* FROM receiver_uploaded_files u
+                   JOIN node_submissions s ON s.id=u.submission_id AND s.node_instance_id=u.node_instance_id
+                   JOIN node_instances n ON n.id=u.node_instance_id
+                   WHERE u.id=? AND u.submission_id=? AND u.node_instance_id=?
+                     AND n.flow_instance_id=?
+                     AND u.receiver_user_id=? AND u.receiver_user_generation=?""",
+                (attachment.get("resourceId"), source["submissionId"],
+                 source["nodeInstanceId"], source["flowInstanceId"],
+                 source.get("receiverUserId"), source.get("receiverUserGeneration")),
+            ).fetchone()
+        else:
+            file = conn.execute(
+                "SELECT * FROM student_uploaded_files WHERE id=? AND submission_id=? AND node_instance_id=?",
+                (attachment.get("resourceId"), source["submissionId"], source["nodeInstanceId"]),
+            ).fetchone()
         return bool(file and file["sha256"] == attachment.get("sha256")
                     and file["size_bytes"] == attachment.get("sizeBytes")
                     and not effective_files(conn, [file])[0].get("content_version"))

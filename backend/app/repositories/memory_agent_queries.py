@@ -127,7 +127,12 @@ def authorize_scope(scope, *, connection=None) -> str:
             or len(sessions) != len(set(sessions)) or not isinstance(watermarks, dict)
             or set(watermarks) != set(sessions) or any(type(v) is not int or v < 0 for v in watermarks.values())):
         raise MemoryAccessError("invalid_request")
-    if any(ref.startswith(unified_memory_sources.SESSION_PREFIX) != user.startswith("u_") for ref in sessions):
+    # A unified user may own both the newer completion projection and a raw
+    # workflow session. Numeric legacy subjects remain restricted to legacy
+    # sources, so a unified reference can never be smuggled through that path.
+    if not user.startswith("u_") and any(
+        ref.startswith(unified_memory_sources.SESSION_PREFIX) for ref in sessions
+    ):
         raise MemoryAccessError("forbidden")
     budget = scope.get("callBudget")
     limits = {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608}
@@ -270,13 +275,25 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
         if not isinstance(flow, dict) or not _ref(flow.get("flowInstanceId")):
             raise MemoryAccessError("forbidden")
         with (closing(get_connection()) if connection is None else nullcontext(connection)) as conn:
-            resolved = memory_flow_sessions._session_scope(conn, int(scope["subject"]["userId"]), flow["flowInstanceId"])
+            if scope["subject"]["userId"].startswith("u_"):
+                resolved = memory_flow_sessions._session_scope(
+                    conn, None, flow["flowInstanceId"],
+                    user_id=scope["subject"]["userId"],
+                    user_generation=scope["subject"]["accountGeneration"],
+                )
+            else:
+                resolved = memory_flow_sessions._session_scope(
+                    conn, int(scope["subject"]["userId"]), flow["flowInstanceId"],
+                )
             if resolved is None or resolved[0] != scope["subject"]:
                 raise MemoryAccessError("forbidden")
             active_flow = resolved[1]
             if retained_oa:
                 from app.repositories.memory_source_access import historical_version_ids
-                version_ids = historical_version_ids(conn, active_flow, int(scope["subject"]["userId"]))
+                if scope["subject"]["userId"].startswith("u_"):
+                    version_ids = set()
+                else:
+                    version_ids = historical_version_ids(conn, active_flow, int(scope["subject"]["userId"]))
                 if not version_ids:
                     raise MemoryAccessError("forbidden")
             else:
@@ -284,10 +301,11 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
             expected_meta = memory_flow_sessions._meta(session_ref, scope["subject"], active_flow)
             if not memory_flow_sessions._same_scope(meta, expected_meta, version_ids=version_ids):
                 raise MemoryAccessError("forbidden")
-            try:
-                assert_student_roster_access(conn, flow["flowId"], int(scope["subject"]["userId"]))
-            except RosterAccessError as exc:
-                raise MemoryAccessError("forbidden") from exc
+            if not scope["subject"]["userId"].startswith("u_"):
+                try:
+                    assert_student_roster_access(conn, flow["flowId"], int(scope["subject"]["userId"]))
+                except RosterAccessError as exc:
+                    raise MemoryAccessError("forbidden") from exc
         if memory_flow_sessions._session_path(flow, scope["subject"])[0] != session_ref:
             raise MemoryAccessError("forbidden")
         for sequence, event in enumerate(events, 1):

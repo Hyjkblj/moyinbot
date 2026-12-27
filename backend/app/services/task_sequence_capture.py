@@ -80,8 +80,22 @@ def capture_task_operation(function):
         arguments = dict(signature.bind(*args, **kwargs).arguments)
         student_id = _resolve_student_id(arguments)
         if student_id is None:
-            # Unified teacher receivers have no student Memory Session.
-            return function(*args, **kwargs)
+            result = function(*args, **kwargs)
+            user_id = arguments.get("user_id")
+            user_generation = arguments.get("user_generation")
+            node_instance_id = arguments.get("node_instance_id")
+            if (isinstance(user_id, str) and isinstance(user_generation, str)
+                    and isinstance(node_instance_id, str)):
+                try:
+                    from app.repositories.memory_flow_sessions import capture_user_operation
+
+                    capture_user_operation(
+                        function.__name__, user_id=user_id, user_generation=user_generation,
+                        node_instance_id=node_instance_id,
+                    )
+                except Exception:
+                    logger.exception("Unified task SQL committed; auxiliary archive deferred")
+            return result
         arguments["student_id"] = student_id
         token = None
         operation_id = uuid.uuid4().hex
@@ -111,4 +125,46 @@ def capture_task_operation(function):
             return result
         finally:
             _auto_approved_submission.reset(capture_token)
+    return wrapped
+
+
+def capture_unified_task_operation(function):
+    """Archive unified-user runtime operations after their SQL transaction commits.
+
+    The unified executor stores a nullable legacy student FK. This wrapper keeps
+    capture keyed by the request's server-resolved user pair and lets the
+    repository enforce the assignment and generation fence again after commit.
+    """
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        from app.repositories import memory_flow_sessions
+
+        arguments = dict(signature.bind(*args, **kwargs).arguments)
+        user = arguments.get("user")
+        result = function(*args, **kwargs)
+        if not isinstance(user, dict):
+            return result
+        user_id, generation = user.get("userId"), user.get("userGeneration")
+        if not isinstance(user_id, str) or not user_id or not isinstance(generation, str) or not generation:
+            return result
+        try:
+            if function.__name__ == "enter":
+                memory_flow_sessions._capture_flow_operation(
+                    "enter_flow", None, flow_instance_id=str(result),
+                    user_id=user_id, user_generation=generation,
+                )
+            elif function.__name__ == "write_node":
+                operation = arguments.get("operation")
+                memory_flow_sessions._capture_flow_operation(
+                    "submit_node" if operation is not None else "save_node_draft", None,
+                    node_instance_id=str(arguments["node_id"]),
+                    submission_idempotency_key=str(operation) if operation is not None else None,
+                    user_id=user_id, user_generation=generation,
+                )
+        except Exception:
+            logger.exception("Unified task SQL committed; Memory Session capture deferred")
+        return result
+
     return wrapped

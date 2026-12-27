@@ -52,18 +52,28 @@ def _authorize(context, evidence_ref):
     subject, flow = context.get("subject"), context.get("flow")
     if not isinstance(subject, dict) or not isinstance(flow, dict):
         raise EvidenceError("forbidden")
-    account_id = subject.get("userId")
-    if not isinstance(account_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", account_id):
-        raise EvidenceError("forbidden")
-    account_id = int(account_id)
+    user_id = subject.get("userId")
+    account_generation = subject.get("accountGeneration")
+    unified_user = isinstance(user_id, str) and user_id.startswith("u_")
+    if unified_user:
+        if not _identifier(user_id) or not _identifier(account_generation):
+            raise EvidenceError("forbidden")
+        account_id = None
+    else:
+        if not isinstance(user_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", user_id):
+            raise EvidenceError("forbidden")
+        account_id = int(user_id)
     watermark = context.get("asOfSessionSeq")
     instance_id = flow.get("flowInstanceId")
-    if account_id >= 2**63 or not _identifier(instance_id) or type(watermark) is not int or watermark < 1:
+    if (account_id is not None and account_id >= 2**63) or not _identifier(instance_id) \
+            or type(watermark) is not int or watermark < 1:
         raise EvidenceError("forbidden")
 
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
-        scope = _session_scope(connection, account_id, instance_id)
+        scope = (_session_scope(connection, None, instance_id,
+                                user_id=user_id, user_generation=account_generation)
+                 if unified_user else _session_scope(connection, account_id, instance_id))
         if scope is None or scope[0] != subject:
             raise EvidenceError("forbidden")
         active_flow = scope[1]
@@ -72,7 +82,8 @@ def _authorize(context, evidence_ref):
         active_meta = _meta(session_id, subject, active_flow)
         if not _same_scope({**active_meta, "flow": flow}, active_meta, version_ids=version_ids):
             raise EvidenceError("forbidden")
-        assert_student_roster_access(connection, active_flow["flowId"], account_id)
+        if not unified_user:
+            assert_student_roster_access(connection, active_flow["flowId"], account_id)
 
         # The owner writes this deletion fence atomically before removing SQL rows.
         deletion_file = state_root().parent / "extension-deletions.json"
@@ -101,7 +112,11 @@ def _authorize(context, evidence_ref):
         if not isinstance(resource, dict) or not _identifier(resource.get("resourceId")):
             raise EvidenceError("unavailable")
 
-        file = _current_file(connection, account_id, event["sourceRef"], resource, active_flow["flowVersionId"])
+        file = _current_file(
+            connection, account_id, event["sourceRef"], resource, active_flow["flowVersionId"],
+            user_id=user_id if unified_user else None,
+            user_generation=account_generation if unified_user else None,
+        )
         if not _sha256(resource.get("sha256")) or resource["sha256"] != file["sha256"]:
             raise EvidenceError("stale_reference")
         if resource.get("sizeBytes") != file["size_bytes"]:
@@ -111,7 +126,8 @@ def _authorize(context, evidence_ref):
         return file["storage_key"], file["original_name"], file["size_bytes"], file["sha256"], resource["sourceVersion"]
 
 
-def _current_file(connection, account_id, source, resource, active_version_id):
+def _current_file(connection, account_id, source, resource, active_version_id, *,
+                  user_id=None, user_generation=None):
     node = connection.execute(
         "SELECT id FROM node_instances WHERE id = ? AND flow_instance_id = ? AND node_key = ?",
         (source["nodeInstanceId"], source["flowInstanceId"], source["nodeKey"]),
@@ -119,6 +135,26 @@ def _current_file(connection, account_id, source, resource, active_version_id):
     if node is None:
         raise EvidenceError("stale_reference")
     resource_id = resource["resourceId"]
+    if resource["resourceType"] == "user_upload" and resource.get("role") == "submission":
+        if not _identifier(user_id) or not _identifier(user_generation):
+            raise EvidenceError("forbidden")
+        file = connection.execute(
+            """SELECT u.* FROM receiver_uploaded_files u
+               JOIN node_submissions s ON s.id = u.submission_id AND s.node_instance_id = u.node_instance_id
+               JOIN node_instances n ON n.id = s.node_instance_id
+               WHERE u.id = ? AND u.receiver_user_id = ? AND u.receiver_user_generation = ?
+                 AND u.node_instance_id = ? AND s.id = ? AND s.attempt_no = ?
+                 AND s.attempt_no > n.attempt_reset_no
+                 AND s.status='approved' AND n.status='approved' AND s.attempt_no=n.attempt_no""",
+            (resource_id, user_id, user_generation, node["id"],
+             source.get("submissionId"), source.get("attemptNo")),
+        ).fetchone()
+        if file is None or resource.get("sourceVersion") != source.get("attemptNo"):
+            raise EvidenceError("stale_reference")
+        if effective_files(connection, [file])[0].get("content_version"):
+            raise EvidenceError("stale_reference")
+        return file
+
     if resource["resourceType"] == "student_upload" and resource.get("role") == "submission":
         file = connection.execute(
             """SELECT u.* FROM student_uploaded_files u

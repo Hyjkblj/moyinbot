@@ -26,8 +26,8 @@ def evidence(tmp_path, monkeypatch):
     config = json.dumps({"nodes": [node], "edges": []})
     with closing(get_connection()) as connection, connection:
         connection.executescript(SCHEMA)
-    from app.core.private_task_migration import migrate_private_tasks
     from app.core.flow_actor_migration import migrate_flow_actors
+    from app.core.private_task_migration import migrate_private_tasks
     migrate_private_tasks()
     migrate_flow_actors()
     with closing(get_connection()) as connection, connection:
@@ -148,6 +148,95 @@ def test_discards_parsed_text_if_roster_access_changes_during_download(evidence)
         return data
 
     assert execute_request(request, read_file=read_file) == {"status": "forbidden", "coverage": "partial"}
+
+
+def test_unified_receiver_attachment_is_authorized_and_generation_scoped(evidence):
+    request, _, data = evidence
+    user_id, generation = "u_receiver", "generation-1"
+    created = "2026-11-28T10:00:00.000Z"
+    digest = hashlib.sha256(data).hexdigest()
+    with closing(get_connection()) as connection, connection:
+        teacher_columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_accounts)")}
+        if "user_id" not in teacher_columns:
+            connection.execute("ALTER TABLE teacher_accounts ADD COLUMN user_id TEXT")
+            connection.execute("ALTER TABLE teacher_accounts ADD COLUMN user_generation TEXT")
+        assignment = connection.execute("SELECT id FROM flow_roster_entries WHERE flow_id='flow'").fetchone()
+        connection.execute(
+            """UPDATE teacher_accounts SET user_id=?, user_generation=? WHERE id=1""",
+            (user_id, generation),
+        )
+        connection.execute(
+            """UPDATE flow_roster_entries
+               SET student_no=NULL, receiver_user_id=?, receiver_user_generation=?, binding_state='bound'
+               WHERE id=?""",
+            (user_id, generation, assignment["id"]),
+        )
+        connection.execute(
+            """UPDATE flow_instances SET student_account_id=NULL, assignment_id=?,
+               receiver_user_id=?, receiver_user_generation=? WHERE id='instance'""",
+            (assignment["id"], user_id, generation),
+        )
+        connection.execute(
+            """INSERT INTO receiver_uploaded_files
+               (id,node_instance_id,receiver_user_id,receiver_user_generation,submission_id,
+                storage_key,original_name,content_type,size_bytes,sha256,etag,created_at)
+               VALUES ('receiver-file','node-instance',?,?, 'submission','private/receiver-file',
+                       'receiver.pdf','application/pdf',?,?, 'etag',?)""",
+            (user_id, generation, len(data), digest, created),
+        )
+        scope = memory_flow_sessions._session_scope(
+            connection, None, "instance", user_id=user_id, user_generation=generation,
+        )
+        assert scope is not None
+        subject, flow, identity = scope
+    session_id, path = memory_flow_sessions._session_path(flow, subject)
+    meta = memory_flow_sessions._meta(session_id, subject, flow)
+    assert memory_flow_sessions._capture_flow_operation(
+        "submit_node", None, "node-instance", submission_idempotency_key="key",
+        expected_subject_identity=identity, user_id=user_id, user_generation=generation,
+    )
+    assert memory_flow_sessions._append_review_transition(
+        None, "node-instance", "submission", "review-1", "teacher", "approved", created,
+        user_id=user_id, user_generation=generation,
+    )
+    records, partial = memory_flow_sessions._read_ledger(path, meta)
+    assert partial is None
+    parent = next(event for event in records if event["eventType"] == "attachment.registered"
+                  and event["payload"]["attachment"].get("resourceType") == "user_upload")
+    review = next(event for event in records if event["eventType"] == "flow.node_approved")
+    assert review["actor"] == "user"
+    assert review["sourceRef"]["receiverUserId"] == user_id
+    assert parent["sourceRef"]["receiverUserId"] == user_id
+    assert parent["sourceRef"]["receiverUserGeneration"] == generation
+    context = {"sessionId": session_id, "subject": subject, "flow": flow,
+               "purpose": "memory_extraction", "asOfSessionSeq": len(records)}
+    request = {"action": "read", "context": context, "evidenceRef": parent["eventId"],
+               "locator": {"format": "pdf", "fromPage": 1}, "offset": 0}
+    assert execute_request(request, read_file=lambda *_: data)["status"] == "ok"
+    from app.repositories.memory_consistency_sources import _eligible_attachment
+    with closing(get_connection()) as connection:
+        assert _eligible_attachment(connection, parent)
+    wrong_user_request = {**request, "context": {**context,
+                           "subject": {**subject, "userId": "u_other"}}}
+    assert execute_request(wrong_user_request,
+                           read_file=lambda *_: pytest.fail("cross-user read must not download"))["status"] == "forbidden"
+
+    with closing(get_connection()) as connection, connection:
+        connection.execute(
+            "UPDATE receiver_uploaded_files SET receiver_user_generation='generation-other' WHERE id='receiver-file'",
+        )
+        assert not _eligible_attachment(connection, parent)
+        connection.execute(
+            "UPDATE receiver_uploaded_files SET receiver_user_generation=? WHERE id='receiver-file'",
+            (generation,),
+        )
+        connection.execute("UPDATE flow_roster_entries SET status='revoked' WHERE id=?", (assignment["id"],))
+    assert execute_request(request, read_file=lambda *_: pytest.fail("revoked read must not download"))["status"] == "forbidden"
+
+    with closing(get_connection()) as connection, connection:
+        connection.execute("UPDATE flow_roster_entries SET status='active' WHERE id=?", (assignment["id"],))
+        connection.execute("UPDATE teacher_accounts SET user_generation='generation-2' WHERE id=1")
+    assert execute_request(request, read_file=lambda *_: pytest.fail("old generation must not download"))["status"] == "forbidden"
 
 
 def test_bounded_oss_stream_closes_when_content_exceeds_limit():

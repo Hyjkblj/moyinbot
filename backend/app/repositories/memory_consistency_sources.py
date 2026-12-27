@@ -69,12 +69,25 @@ def _eligible_attachment(connection, event):
     from app.repositories.effective_files import effective_files
 
     attachment = event["payload"].get("attachment", {})
-    if attachment.get("resourceType") != "student_upload" or not attachment.get("sha256"):
+    if attachment.get("resourceType") not in {"student_upload", "user_upload"} or not attachment.get("sha256"):
         return False
-    row = connection.execute(
-        "SELECT id, sha256 FROM student_uploaded_files WHERE id=? AND submission_id=?",
-        (attachment.get("resourceId"), event["sourceRef"]["submissionId"]),
-    ).fetchone()
+    source = event["sourceRef"]
+    if attachment.get("resourceType") == "user_upload":
+        if not source.get("receiverUserId") or not source.get("receiverUserGeneration"):
+            return False
+        row = connection.execute(
+            """SELECT id, sha256 FROM receiver_uploaded_files
+               WHERE id=? AND submission_id=? AND node_instance_id=?
+                 AND receiver_user_id=? AND receiver_user_generation=?""",
+            (attachment.get("resourceId"), source.get("submissionId"), source.get("nodeInstanceId"),
+             source.get("receiverUserId"), source.get("receiverUserGeneration")),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """SELECT id, sha256 FROM student_uploaded_files
+               WHERE id=? AND submission_id=? AND node_instance_id=?""",
+            (attachment.get("resourceId"), source.get("submissionId"), source.get("nodeInstanceId")),
+        ).fetchone()
     return bool(row and effective_files(connection, [row])[0]["sha256"] == attachment["sha256"])
 
 

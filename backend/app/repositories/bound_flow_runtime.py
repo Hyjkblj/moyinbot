@@ -2,17 +2,18 @@
 import json
 from uuid import uuid4
 
-from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
-from app.domain.excel_memory import automatic_excel
 from app.domain.answer_sheet import grade_answer_sheet, normalize_answer_sheet_submission
 from app.domain.answer_sheet_context import capture_context
-from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
-from app.repositories.answer_sheet_keys import get_version_answer_key
+from app.domain.excel_memory import automatic_excel
 from app.domain.file_review_steps import apply_legacy_review_steps_to_config, structured_steps
+from app.domain.form_fields import FormAnswerValidationError, normalize_form_answers
 from app.domain.task_access import TaskError, may_show_publisher_result
 from app.domain.workflow import confirmation_requires_scans
 from app.domain.workflow_capabilities import capability_diagnostics
 from app.domain.workflow_runtime import pending_node_status, validate_confirmation_scan_filenames
+from app.repositories import receiver_files
+from app.repositories.answer_sheet_grades import answer_sheet_condition_form_values
+from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.branch_state import resolve_routes, sync_branch_states
 from app.repositories.flow_files import (
     FileContextError,
@@ -20,13 +21,17 @@ from app.repositories.flow_files import (
     attach_uploaded_files,
     get_pending_scans_for_submit,
 )
-from app.repositories.flow_templates import get_version_template_original_name
-from app.repositories import receiver_files
 from app.repositories.flow_runtime_state import (
-    advance_downstream, complete_flow_if_ready, effective_deadline, initialize_node_instances, version_config,
+    advance_downstream,
+    complete_flow_if_ready,
+    effective_deadline,
+    initialize_node_instances,
+    version_config,
 )
+from app.repositories.flow_templates import get_version_template_original_name
 from app.repositories.private_tasks import record_task_event, task_transaction
 from app.services.security import utc_now_iso
+from app.services.task_sequence_capture import capture_unified_task_operation
 
 ASSIGNMENTS = """
     FROM flow_roster_entries r
@@ -112,6 +117,7 @@ def require_supported(config):
         )
 
 
+@capture_unified_task_operation
 def enter(user, flow_id):
     with task_transaction(user, write=True) as db:
         target = db.execute(
@@ -147,6 +153,7 @@ def enter(user, flow_id):
         return instance_id
 
 
+@capture_unified_task_operation
 def write_node(user, node_id, payload, expected_revision, *, operation=None):
     with task_transaction(user, write=True) as db:
         row = db.execute(
