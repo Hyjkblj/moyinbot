@@ -469,6 +469,10 @@ def test_invalidation_audit_captures_state_draft_and_submissions_before_delete(
     context = _completed_flow(client)
     original = context["instance"]
     node_ids = {key: node["id"] for key, node in _nodes(original).items()}  # type: ignore[arg-type]
+    with get_connection() as connection:
+        original_join = connection.execute(
+            "SELECT * FROM node_instances WHERE id = ?", (node_ids["join"],)
+        ).fetchone()
     _add_node_artifacts(original["id"], node_ids)  # type: ignore[index,arg-type]
     changed = deepcopy(BASE_CONFIG)
     changed["edges"].extend(
@@ -505,15 +509,17 @@ def test_invalidation_audit_captures_state_draft_and_submissions_before_delete(
             "SELECT * FROM node_submissions WHERE node_instance_id = ? ORDER BY attempt_no, id",
             (node_ids["join"],),
         ).fetchall()
+    assert node["status"] == "locked"
+    assert node["approved_at"] is None
     expected_join = {
         "oldVersionId": context["published"]["flowVersionId"],
         "newVersionId": republished["flowVersionId"],
         "invalidationReasons": ["predecessors_changed"],
         "nodeInstance": {
-            "id": node["id"], "flowInstanceId": node["flow_instance_id"],
-            "nodeKey": node["node_key"], "status": node["status"],
-            "openedAt": node["opened_at"], "submittedAt": node["submitted_at"],
-            "approvedAt": node["approved_at"], "attemptNo": node["attempt_no"],
+            "id": original_join["id"], "flowInstanceId": original_join["flow_instance_id"],
+            "nodeKey": original_join["node_key"], "status": original_join["status"],
+            "openedAt": original_join["opened_at"], "submittedAt": original_join["submitted_at"],
+            "approvedAt": original_join["approved_at"], "attemptNo": original_join["attempt_no"],
         },
         "draft": {
             "nodeInstanceId": draft["node_instance_id"],

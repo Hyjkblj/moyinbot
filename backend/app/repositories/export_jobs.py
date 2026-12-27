@@ -4,6 +4,7 @@ import uuid
 
 from app.core.database import get_connection
 from app.domain.memory_consistency import private_submission
+from app.repositories.flow_authorization import current_flow_reviewer
 from app.repositories.manual_reviews import reviewer_authorized_for_flow
 from app.services.security import utc_now_iso
 
@@ -19,7 +20,7 @@ def job_payload(row):
 
 def _flow_version(db, version_id: str):
     row = db.execute(
-        """SELECT v.id AS version_id, v.status AS version_status, f.*
+        """SELECT v.id AS version_id, v.status AS version_status, v.config_snapshot, f.*
            FROM flow_versions v JOIN flows f ON f.id=v.flow_id
            WHERE v.id=?""",
         (version_id,),
@@ -31,9 +32,8 @@ def _flow_version(db, version_id: str):
 
 def _authorized_version(db, version_id: str, owner_key: int | str, reviewer: dict | None = None):
     row = _flow_version(db, version_id)
-    if str(row["owner_id"]) == str(owner_key):
-        return row
-    if reviewer is not None and reviewer_authorized_for_flow(dict(row), reviewer):
+    actor = current_flow_reviewer(db, reviewer, legacy_owner_key=owner_key)
+    if actor is not None and reviewer_authorized_for_flow(dict(row), actor, connection=db):
         return row
     raise KeyError(version_id)
 
@@ -44,59 +44,45 @@ def _requester_key(owner_key: int | str, reviewer: dict | None) -> str:
 
 def _authorize_job(db, row, owner_key: int | str, reviewer: dict | None = None):
     flow = _authorized_version(db, row["version_id"], owner_key, reviewer)
-    if str(row["owner_user_id"] or row["teacher_id"]) != _requester_key(owner_key, reviewer):
-        raise KeyError(row["id"])
-    if reviewer and row["owner_user_generation"] and (
-        str(row["owner_user_generation"]) != str(reviewer.get("userGeneration"))
+    actor = current_flow_reviewer(db, reviewer, legacy_owner_key=owner_key)
+    if actor is None or (row["owner_user_id"], row["owner_user_generation"]) != (
+        actor["userId"], actor["userGeneration"],
     ):
         raise KeyError(row["id"])
     return flow
 
 
-def reviewer_for_job(row) -> dict | None:
+def reviewer_for_job(row) -> dict:
     """Rehydrate the generation-fenced reviewer used by the export worker."""
-    if not row["owner_user_id"]:
-        return None
+    if not row["owner_user_id"] or not row["owner_user_generation"]:
+        raise KeyError(row["id"])
     with get_connection() as db:
-        generation = row["owner_user_generation"]
-        if generation:
-            account = db.execute(
-                """SELECT id,user_id,user_generation,status,'teacher' AS account_type
-                   FROM teacher_accounts WHERE user_id=? AND user_generation=? AND status='active'
-                   UNION ALL
-                   SELECT id,user_id,user_generation,status,'student' AS account_type
-                   FROM student_accounts WHERE user_id=? AND user_generation=? AND status='active'
-                   ORDER BY id DESC LIMIT 1""",
-                (row["owner_user_id"], generation, row["owner_user_id"], generation),
-            ).fetchone()
-        else:
-            account = db.execute(
-                """SELECT id,user_id,user_generation,status,'teacher' AS account_type
-                   FROM teacher_accounts WHERE user_id=? AND status='active'
-                   UNION ALL
-                   SELECT id,user_id,user_generation,status,'student' AS account_type
-                   FROM student_accounts WHERE user_id=? AND status='active'
-                   ORDER BY id DESC LIMIT 1""",
-                (row["owner_user_id"], row["owner_user_id"]),
-            ).fetchone()
-    if account is None:
-        return None
-    return {
-        "accountType": str(account["account_type"]), "accountId": int(account["id"]),
-        "userId": str(account["user_id"]), "userGeneration": str(account["user_generation"]),
-    }
+        actor = current_flow_reviewer(db, {
+            "userId": row["owner_user_id"], "userGeneration": row["owner_user_generation"],
+        })
+    if actor is None:
+        raise KeyError(row["id"])
+    return actor
 
 
 def create_export_job(version_id: str, teacher_id: int | str, *, reviewer: dict | None = None):
     with get_connection() as db:
         db.execute("BEGIN IMMEDIATE")
+        reviewer = current_flow_reviewer(db, reviewer, legacy_owner_key=teacher_id)
+        if reviewer is None:
+            raise KeyError(version_id)
         version = _authorized_version(db, version_id, teacher_id, reviewer)
         requester = _requester_key(teacher_id, reviewer)
+        db.execute(
+            """UPDATE material_export_jobs SET status='failed',error='用户代次已变更，请重新生成资料包',finished_at=?
+               WHERE owner_user_id=? AND owner_user_generation IS NOT ? AND status IN ('pending','running')""",
+            (utc_now_iso(), requester, reviewer["userGeneration"]),
+        )
         row = db.execute(
             """SELECT * FROM material_export_jobs
-               WHERE COALESCE(owner_user_id, CAST(teacher_id AS TEXT))=? AND version_id=?
+               WHERE owner_user_id=? AND owner_user_generation=? AND version_id=?
                  AND status IN ('pending','running')""",
-            (requester, version_id),
+            (requester, reviewer["userGeneration"], version_id),
         ).fetchone()
         if row is None:
             job_id = str(uuid.uuid4())

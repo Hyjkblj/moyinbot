@@ -394,7 +394,7 @@ def test_submit_freezes_visibility_denominator_and_export(client):
             f"/api/workflows/{flow_id}/nodes/quiz/answer-sheet/authoring",
             json={"config": flow, "operation": "compile", "manuscript": SCRIPT},
         ).status_code
-        == 401
+        == 404
     )
     student.close()
 

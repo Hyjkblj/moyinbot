@@ -28,15 +28,19 @@ def unified_student() -> dict[str, object]:
     }
 
 
-def test_unified_teacher_reuses_mapped_management_owner() -> None:
+def test_legacy_storage_alias_is_not_an_authorization_identity() -> None:
     actor = unified_teacher()
 
     require_review_capability(actor)
     require_export_capability(actor)
 
     assert export_owner_key(actor) == 17
-    assert reviewer_authorized_for_flow({"owner_id": "17", "visibility": "private"},
-                                        {"accountId": 17})
+    assert not reviewer_authorized_for_flow({"owner_id": "17", "visibility": "private"},
+                                            {"accountId": 17})
+    assert reviewer_authorized_for_flow({
+        "owner_id": "17", "visibility": "private", "publisher_user_id": actor["userId"],
+        "publisher_user_generation": actor["userGeneration"],
+    }, actor)
 
 
 @pytest.mark.parametrize("guard", [require_review_capability, require_export_capability])
@@ -45,11 +49,13 @@ def test_unified_student_has_the_same_review_and_export_capabilities(guard) -> N
 
     assert export_owner_key(unified_student()) == "user-student-1"
     assert reviewer_authorized_for_flow(
-        {"owner_id": "user-student-1", "visibility": "private"}, unified_student(),
+        {"owner_id": "user-student-1", "visibility": "private",
+         "publisher_user_id": "user-student-1", "publisher_user_generation": "generation-1"}, unified_student(),
     )
 def test_organization_member_is_authorized_only_by_published_flow_acl():
     reviewer = {**unified_teacher(), "accountId": 99}
-    flow = {"owner_id": "17", "visibility": "organization", "visibility_org_ids_json": '["org-parent"]'}
+    flow = {"owner_id": "17", "visibility": "organization", "visibility_org_ids_json": '["org-parent"]',
+            "include_descendants": 1}
     scope = {"directIds": ["org-child"], "ancestorIds": ["org-parent"]}
     assert reviewer_authorized_for_flow(flow, reviewer, organization_scope=scope)
     assert not reviewer_authorized_for_flow(

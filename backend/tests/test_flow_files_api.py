@@ -3,17 +3,17 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
+from app.api.routes import student_flows, workflows
 from app.core.config import settings
 from app.core.extension_state import shutdown_existing
 from app.main import app
-from app.api.routes import student_flows, workflows
+from app.repositories import flow_instances
 from app.repositories.flow_files import add_pending_scan
 from app.services.security import utc_now_iso
 from tests.teacher_auth_helpers import login_teacher, provision_teacher
-
 
 ONE_PIXEL_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -327,3 +327,37 @@ def test_confirmation_submit_rejects_wrong_scan_filename_before_audit(client):
             "SELECT submission_id FROM student_uploaded_files WHERE id = ?",
             (valid_scan.json()["fileId"],),
         ).fetchone()[0] is not None
+
+
+def test_get_instance_reserves_write_lock_before_branch_sync(client, monkeypatch):
+    test_client, _ = client
+    published = publish_file_flow(test_client)
+    register_student(test_client, "20260071", "上传学生")
+    instance = test_client.post(f"/api/student/flows/{published['flowId']}/enter").json()
+    writer_outcomes = []
+    original_sync = flow_instances.sync_branch_states
+
+    def sync_after_competing_writer(connection, instance_id, config):
+        competing_connection = sqlite3.connect(settings.database_path, timeout=0)
+        try:
+            try:
+                competing_connection.execute(
+                    "UPDATE flow_instances SET status = status WHERE id = ?", (instance_id,)
+                )
+                competing_connection.commit()
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                    raise
+                writer_outcomes.append("blocked")
+            else:
+                writer_outcomes.append("committed")
+        finally:
+            competing_connection.close()
+        original_sync(connection, instance_id, config)
+
+    monkeypatch.setattr(flow_instances, "sync_branch_states", sync_after_competing_writer)
+
+    loaded = flow_instances.get_instance(instance["id"])
+
+    assert loaded["id"] == instance["id"]
+    assert writer_outcomes == ["blocked"]

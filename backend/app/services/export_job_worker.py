@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.core.config import settings
 from app.core.database import get_connection
-from app.repositories.export_jobs import reviewer_for_job
+from app.repositories.export_jobs import _authorize_job, reviewer_for_job
 from app.repositories.teacher_node_exports import get_version_submission_export
 from app.services.material_archive import build_version_submission_archive, cleanup_material_archive
 from app.services.security import utc_now_iso
@@ -49,7 +49,7 @@ def package_next_export():
     archive = None
     try:
         reviewer = reviewer_for_job(job)
-        owner_key = reviewer["accountId"] if reviewer else job["teacher_id"]
+        owner_key = reviewer["userId"]
         selection = get_version_submission_export(
             job["version_id"], owner_key, reviewer=reviewer,
         )
@@ -57,6 +57,8 @@ def package_next_export():
         (directory / SAFE_PRIVATE_EXPORT_MARKER).write_text("filtered", encoding="ascii")
         expires = (datetime.now(UTC) + timedelta(days=7)).isoformat()
         with get_connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            _authorize_job(db, job, owner_key, reviewer)
             updated = db.execute("""UPDATE material_export_jobs SET status = 'completed', filename = ?,
                 finished_at = ?, expires_at = ?, seen_at = NULL WHERE id = ? AND status = 'running'""",
                 (archive.filename, utc_now_iso(), expires, job["id"])).rowcount

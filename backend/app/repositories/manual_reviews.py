@@ -1,12 +1,12 @@
-"""Teacher-owned manual review queues and approvals."""
+"""Resource-authorized manual review queues and approvals."""
 import logging
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.workflow_runtime import node_by_key
-from app.repositories.file_reviews import has_manual_review, review_stage
-from app.repositories.flow_roster import assert_student_roster_access
 from app.repositories.branch_state import sync_branch_states
+from app.repositories.file_reviews import has_manual_review, review_stage
+from app.repositories.flow_authorization import current_flow_reviewer
+from app.repositories.flow_roster import assert_student_roster_access, student_roster_match_sql
 from app.repositories.flow_runtime_state import version_config
 from app.services.security import utc_now_iso
 
@@ -17,57 +17,64 @@ class ManualReviewConflict(ValueError):
     pass
 
 
-def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_scope=None) -> bool:
+def reviewer_authorized_for_flow(flow: dict, reviewer: dict, *, organization_scope=None, connection=None) -> bool:
     """Return whether the current unified user may review through the flow ACL."""
     if not isinstance(reviewer, dict):
         return False
-    owner_id = str(flow.get("owner_id", ""))
-    owner_keys = {
-        str(value)
-        for value in (reviewer.get("userId"), reviewer.get("accountId"), reviewer.get("id"))
-        if value is not None
-    }
-    if owner_id in owner_keys:
+    if connection is not None:
+        reviewer = current_flow_reviewer(connection, reviewer)
+        if reviewer is None:
+            return False
+    user_id, generation = reviewer.get("userId"), reviewer.get("userGeneration")
+    if not isinstance(user_id, str) or not user_id or not isinstance(generation, str) or not generation:
+        return False
+    if (flow.get("publisher_user_id"), flow.get("publisher_user_generation")) == (user_id, generation):
         return True
     if flow.get("visibility") != "organization":
         return False
     import json
+
     from app.repositories import organizations
     try:
-        allowed = set(json.loads(flow.get("visibility_org_ids_json") or "[]"))
+        configured = json.loads(flow.get("visibility_org_ids_json") or "[]")
+        if not isinstance(configured, list) or not all(isinstance(item, str) for item in configured):
+            return False
+        allowed = set(configured)
     except (TypeError, ValueError, json.JSONDecodeError):
         return False
     if not allowed or not reviewer.get("userId") or not reviewer.get("userGeneration"):
         return False
-    scope = organization_scope or organizations.scope(str(reviewer["userId"]), str(reviewer["userGeneration"]))
-    member_orgs = set(scope.get("directIds", [])) | set(scope.get("ancestorIds", []))
+    scope = organization_scope if organization_scope is not None else organizations.scope(user_id, generation)
+    member_orgs = set(scope.get("directIds", []))
+    if flow.get("include_descendants"):
+        member_orgs.update(scope.get("ancestorIds", []))
     return bool(member_orgs & allowed)
 
 
 def _version(connection, version_id, node_key, teacher_id, reviewer=None):
+    actor = current_flow_reviewer(connection, reviewer, legacy_owner_key=teacher_id)
+    if actor is None:
+        raise KeyError(version_id)
     version = connection.execute(
-        """SELECT v.*, f.owner_id, f.visibility, f.visibility_org_ids_json
+        """SELECT v.*, f.owner_id, f.publisher_user_id, f.publisher_user_generation,
+                  f.visibility, f.visibility_org_ids_json, f.include_descendants
            FROM flow_versions v JOIN flows f ON f.id = v.flow_id
            WHERE v.id = ? AND (
-             (v.status = 'published' AND (f.owner_id = ? OR (? IS NOT NULL AND f.visibility = 'organization'))) OR
+             v.status = 'published' OR
              (v.status = 'preview' AND EXISTS (
-               SELECT 1 FROM flow_preview_sessions p WHERE p.flow_version_id = v.id
-                   AND p.teacher_account_id = ? AND p.status = 'active' AND p.expires_at > ?)))""",
-        (version_id, str(teacher_id), reviewer.get('accountId') if isinstance(reviewer, dict) else None, teacher_id, utc_now_iso()),
+               SELECT 1 FROM flow_preview_sessions p JOIN teacher_accounts a ON a.id=p.teacher_account_id
+               WHERE p.flow_version_id = v.id AND a.user_id=? AND a.user_generation=?
+                   AND a.status='active' AND p.status = 'active' AND p.expires_at > ?)))""",
+        (version_id, actor['userId'], actor['userGeneration'], utc_now_iso()),
     ).fetchone()
     if version is None:
         raise KeyError(version_id)
-    if reviewer is not None and version['status'] == 'published':
-        flow = {'owner_id': version['owner_id'], 'visibility': version['visibility'],
-                'visibility_org_ids_json': version['visibility_org_ids_json']}
-        if not reviewer_authorized_for_flow(flow, reviewer):
-            raise KeyError(version_id)
+    if version['status'] == 'published' and not reviewer_authorized_for_flow(dict(version), actor, connection=connection):
+        raise KeyError(version_id)
     config = version_config(connection, version_id)
     node = node_by_key(config, node_key)
     if not has_manual_review(node):
         raise ValueError('该节点不是人工审核节点')
-    if reviewer is None and node.get('kind') in {'file', 'confirmation'} and str(version['published_by']) != str(teacher_id):
-        raise KeyError(version_id)
     return version, config, node
 
 

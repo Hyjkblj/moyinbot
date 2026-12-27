@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -10,8 +11,8 @@ from pathlib import Path
 
 import pymupdf as fitz
 import pytest
-from openpyxl import Workbook, load_workbook
 from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
 
 from app.api.routes import manual_reviews, student_flows, workflows
 from app.core.config import settings
@@ -20,7 +21,6 @@ from app.core.extension_state import shutdown_existing
 from app.main import app
 from app.services.security import create_student_session, utc_now_iso
 from tests.teacher_auth_helpers import login_teacher, provision_teacher
-
 
 ONE_PIXEL_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -710,6 +710,27 @@ def test_unified_student_excel_memory_entry_uses_unified_session(env) -> None:
     )
     assert receipt.status_code == 200, receipt.text
     assert receipt.json()["originalDownloaded"] is True
+
+
+def test_unified_student_template_download_does_not_raise_archive_identity_warning(env, caplog) -> None:
+    teacher, student, _ = env
+    config = {
+        "nodes": [{
+            "id": "file-node", "kind": "file", "title": "材料填写",
+            "requirement": "下载模板并填写", "infoFields": [], "fileExtensions": "docx",
+        }],
+        "edges": [],
+    }
+    published = publish_flow(
+        teacher, config, name="统一归档身份流程", template=("file-node", "材料模板.docx"),
+    )
+    _, node_id = enter(student, published["flowId"])
+
+    with caplog.at_level(logging.WARNING, logger="app.services.task_sequence_capture"):
+        downloaded = student.post(f"/api/student/node-instances/{node_id}/template/download")
+
+    assert downloaded.status_code == 200, downloaded.text
+    assert "Task archive request unavailable" not in caplog.text
 
 
 def test_unified_student_presence_progress_and_filling_preview_are_available(env) -> None:

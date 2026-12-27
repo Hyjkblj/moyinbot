@@ -3,19 +3,20 @@ from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from typing import Any
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
-from app.repositories.flow_assets import get_node_template
-from app.repositories.flow_runtime_state import version_config
+from app.domain.memory_consistency import private_submission
 from app.domain.workflow_runtime import incoming_nodes, node_by_key
 from app.repositories.answer_sheet_grades import (
     answer_sheet_condition_form_values,
     calculate_answer_sheet_grade,
 )
 from app.repositories.answer_sheet_keys import get_version_answer_key
-from app.repositories.review_step_exports import ReviewStepExport, get_review_step_exports
+from app.repositories.flow_assets import get_node_template
+from app.repositories.flow_authorization import current_flow_reviewer
+from app.repositories.flow_roster import student_roster_match_sql
+from app.repositories.flow_runtime_state import version_config
 from app.repositories.manual_reviews import reviewer_authorized_for_flow
-from app.domain.memory_consistency import private_submission
+from app.repositories.review_step_exports import ReviewStepExport, get_review_step_exports
 
 CURRENT_SUBMISSION_STATUSES = ("reviewing", "approved", "rejected", "audit_error")
 
@@ -84,7 +85,7 @@ def published_version_for_reviewer(flow_id: str, reviewer: dict[str, Any]) -> st
             raise KeyError(flow_id)
         flow = dict(row)
         reviewer = {**reviewer, "accountId": reviewer.get("accountId", reviewer.get("id"))}
-        if not reviewer_authorized_for_flow(flow, reviewer):
+        if not reviewer_authorized_for_flow(flow, reviewer, connection=connection):
             raise KeyError(flow_id)
         return str(row["version_id"])
 
@@ -96,22 +97,17 @@ def get_version_submission_export(
         connection.execute("BEGIN")
         version = connection.execute(
             """
-            SELECT v.config_snapshot, f.name
+            SELECT v.config_snapshot, f.*
             FROM flow_versions v JOIN flows f ON f.id = v.flow_id
             WHERE v.id = ? AND v.status = 'published'
-              AND (f.owner_id = ? OR (? IS NOT NULL AND f.visibility = 'organization'))
             """,
-            (version_id, str(teacher_id), reviewer.get("accountId") if reviewer else None),
+            (version_id,),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
-        if reviewer is not None:
-            flow = connection.execute(
-                "SELECT owner_id,visibility,visibility_org_ids_json FROM flows WHERE id=(SELECT flow_id FROM flow_versions WHERE id=?)",
-                (version_id,),
-            ).fetchone()
-            if flow is None or not reviewer_authorized_for_flow(dict(flow), reviewer):
-                raise KeyError(version_id)
+        actor = current_flow_reviewer(connection, reviewer, legacy_owner_key=teacher_id)
+        if actor is None or not reviewer_authorized_for_flow(dict(version), actor, connection=connection):
+            raise KeyError(version_id)
         config = version_config(connection, version_id)
         visible_nodes = [node for node in config["nodes"] if not private_submission(node)]
     # Register snapshot order first, then dependencies, for stable sibling ordering.
@@ -149,29 +145,18 @@ def get_node_submission_export(
         connection.execute("BEGIN")
         version = connection.execute(
             """
-            SELECT v.flow_id, v.config_snapshot, f.name
+            SELECT v.flow_id, v.config_snapshot, f.*
             FROM flow_versions v
             JOIN flows f ON f.id = v.flow_id
             WHERE v.id = ? AND v.status = 'published'
-              AND (
-                f.owner_id = ?
-                OR (? IS NOT NULL AND f.visibility = 'organization')
-              )
             """,
-            (version_id, str(teacher_id), reviewer.get("accountId") if reviewer else None),
+            (version_id,),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
-        if reviewer is not None and str(version["flow_id"]):
-            flow = connection.execute(
-                "SELECT owner_id, visibility, visibility_org_ids_json FROM flows WHERE id=?",
-                (version["flow_id"],),
-            ).fetchone()
-            if flow is None:
-                raise KeyError(version_id)
-            reviewer = {**reviewer, "accountId": reviewer.get("accountId", reviewer.get("id"))}
-            if not reviewer_authorized_for_flow(dict(flow), reviewer):
-                raise KeyError(version_id)
+        actor = current_flow_reviewer(connection, reviewer, legacy_owner_key=teacher_id)
+        if actor is None or not reviewer_authorized_for_flow(dict(version), actor, connection=connection):
+            raise KeyError(version_id)
 
         config = version_config(connection, version_id)
         try:

@@ -9,10 +9,21 @@ const input = {
   fields: [{ ref: 'f1', label: '所学专业', value: '软件工程' }],
   memories: [{ ref: 'm1', label: 'major_name', value: '软件工程' }],
 };
+function responseSequence(
+  decisions: unknown[], inspect?: (init: RequestInit | undefined) => void,
+): typeof fetch {
+  let call = 0;
+  return async (_input, init) => {
+    inspect?.(init);
+    const value = decisions[Math.min(call++, decisions.length - 1)];
+    return new Response(JSON.stringify({ choices: [{
+      finish_reason: 'stop', message: { content: JSON.stringify({ decisions: value }) },
+    }] }), { status: 200 });
+  };
+}
+
 function response(decisions: unknown) {
-  return async () => new Response(JSON.stringify({ choices: [{
-    finish_reason: 'stop', message: { content: JSON.stringify({ decisions }) },
-  }] }), { status: 200 });
+  return responseSequence([decisions]);
 }
 
 test('retains explicit unresolved decision for an unmatched variable', async () => {
@@ -27,6 +38,24 @@ test('does not silently accept missing decisions', async () => {
 test('retains reference validation for comparisons with different labels', async () => {
   const decisions = [{ variableRef: 'v1', fieldRef: 'f1', memoryRefs: ['m1'], status: 'consistent' }];
   assert.deepEqual(await reviewSubmission(input, config, response(decisions)), { decisions });
+});
+
+test('retries invalid references once with the exact allowed identifiers', async () => {
+  const invalid = [{ variableRef: 'v1', fieldRef: 'f1', memoryRefs: ['invented'], status: 'conflict' }];
+  const valid = [{ variableRef: 'v1', fieldRef: 'f1', memoryRefs: ['m1'], status: 'consistent' }];
+  const prompts: string[] = [];
+  const request = responseSequence([invalid, valid], (init) => {
+    const body = JSON.parse(String(init?.body));
+    prompts.push(body.messages[0].content);
+  });
+
+  assert.deepEqual(await reviewSubmission(input, config, request), { decisions: valid });
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /"variables":\["v1"\]/u);
+  assert.match(prompts[1], /previous response failed strict reference validation/u);
+  assert.match(prompts[1], /"variables":\["v1"\]/u);
+  assert.match(prompts[1], /"fields":\["f1"\]/u);
+  assert.match(prompts[1], /"memories":\["m1"\]/u);
 });
 
 test('rejects invented evidence references', async () => {

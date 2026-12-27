@@ -222,7 +222,7 @@ def download_review_original(node_instance_id: str, file_id: str, preview: bool 
     from starlette.background import BackgroundTask
 
     try:
-        review = get_manual_review(node_instance_id, flow_owner_id(teacher))
+        review = get_manual_review(node_instance_id, flow_owner_id(teacher), teacher)
     except KeyError as exc:
         raise HTTPException(404, '审核节点不存在或预览已失效') from exc
     except RosterAccessError as exc:

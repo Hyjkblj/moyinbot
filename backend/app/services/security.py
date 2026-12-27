@@ -223,7 +223,7 @@ def get_current_teacher(
 
 
 def flow_owner_id(actor: dict[str, object]) -> int | str:
-    """Return the owner key used by the existing workflow repositories."""
+    """Return a legacy storage lookup alias, never an authorization identity."""
     if actor.get("accountType") == "student":
         return str(actor["userId"])
     return int(actor["accountId"] if "accountId" in actor else actor["id"])
@@ -255,7 +255,22 @@ def get_current_flow_actor(
             token, _ = exchange_session({"student": oa_session, "teacher": teacher_session}, None)
             return _flow_actor(get_current_user_session(token))
     teacher = get_current_teacher(teacher_session)
-    return {**teacher, "accountType": "teacher", "flowOwnerId": int(teacher["id"])}
+    from app.core.extension_state import subject_key
+    from app.services.user_identity import ensure_account_mapping
+
+    # Old cookies remain supported, but authorization always receives the same
+    # canonical user pair. UI rollout flags must not weaken this identity check.
+    with closing(get_connection()) as connection:
+        account = browser_credential(connection, "teacher", teacher_session)
+        if account is None:
+            raise HTTPException(401, "请重新登录")
+        subject = subject_key("teacher", account["id"], connection)
+    mapping = ensure_account_mapping("teacher", int(account["id"]), subject)
+    return _flow_actor({
+        **teacher, **mapping, "accountType": "teacher", "accountId": int(account["id"]),
+        "credentialSessionRef": hashlib.sha256(teacher_session.encode()).hexdigest(),
+        "expiresAt": account["session_expires_at"],
+    })
 
 
 def get_current_runtime_student(

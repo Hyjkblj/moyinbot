@@ -268,7 +268,7 @@ def enter_flow(flow_id: str, student_id: int) -> dict[str, object]:
 
 def get_instance(instance_id: str, student_id: int | None = None, *, receiver: dict | None = None) -> dict[str, object]:
     with get_connection() as connection:
-        connection.execute("BEGIN")
+        connection.execute("BEGIN IMMEDIATE")
         params: list[object] = [instance_id]
         student_filter = ""
         if receiver is not None:

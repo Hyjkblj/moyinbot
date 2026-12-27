@@ -32,7 +32,10 @@ def _operation_snapshot(conn, account_id, node_id):
 
 @command
 def begin_operation(name, operation_id, arguments):
-    account_id = int(arguments["student_id"])
+    student_id = arguments.get("student_id")
+    if student_id is None:
+        return None
+    account_id = int(student_id)
     try:
         subject = subject_key("student", account_id)
     except ValueError:

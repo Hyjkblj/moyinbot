@@ -11,6 +11,52 @@ logger = logging.getLogger(__name__)
 _auto_approved_submission: ContextVar[str | None] = ContextVar("auto_approved_submission", default=None)
 
 
+def _resolve_student_id(arguments: dict[str, object]) -> int | None:
+    """Resolve the student subject behind legacy and unified task arguments."""
+    explicit = arguments.get("student_id")
+    if explicit is not None:
+        return int(explicit)
+
+    user_id = arguments.get("user_id")
+    user_generation = arguments.get("user_generation")
+    if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+        return None
+
+    from app.core.database import get_connection
+
+    node_instance_id = arguments.get("node_instance_id")
+    with get_connection() as connection:
+        if isinstance(node_instance_id, str) and node_instance_id:
+            row = connection.execute(
+                """
+                SELECT i.student_account_id
+                FROM node_instances n
+                JOIN flow_instances i ON i.id = n.flow_instance_id
+                JOIN flow_roster_entries r ON r.id = i.assignment_id
+                JOIN student_accounts a ON a.id = i.student_account_id
+                WHERE n.id = ?
+                  AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+                  AND r.status = 'active' AND r.binding_state = 'bound'
+                  AND r.receiver_user_id = i.receiver_user_id
+                  AND r.receiver_user_generation = i.receiver_user_generation
+                  AND a.status = 'active' AND a.account_kind = 'normal'
+                  AND a.user_id = ? AND a.user_generation = ?
+                """,
+                (node_instance_id, user_id, user_generation, user_id, user_generation),
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT id AS student_account_id
+                FROM student_accounts
+                WHERE user_id = ? AND user_generation = ?
+                  AND status = 'active' AND account_kind = 'normal'
+                """,
+                (user_id, user_generation),
+            ).fetchone()
+    return int(row["student_account_id"]) if row is not None else None
+
+
 def note_automatic_approval(submission_id: str) -> None:
     _auto_approved_submission.set(submission_id)
 
@@ -32,6 +78,11 @@ def capture_task_operation(function):
     def wrapped(*args, **kwargs):
         from app.repositories.sequence_sources import begin_operation, finish_operation
         arguments = dict(signature.bind(*args, **kwargs).arguments)
+        student_id = _resolve_student_id(arguments)
+        if student_id is None:
+            # Unified teacher receivers have no student Memory Session.
+            return function(*args, **kwargs)
+        arguments["student_id"] = student_id
         token = None
         operation_id = uuid.uuid4().hex
         try:

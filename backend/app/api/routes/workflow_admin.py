@@ -389,6 +389,7 @@ def export_node_submissions(
             version_id,
             node_key,
             flow_owner_id(teacher),
+            reviewer=teacher,
         )
         content, filename = build_node_submission_workbook(selection)
         encoded_filename = quote(filename, safe="")
@@ -416,7 +417,7 @@ def download_node_submission_package(
 ) -> FileResponse:
     try:
         teacher_id = flow_owner_id(teacher)
-        selection = get_node_submission_export(version_id, node_key, teacher_id)
+        selection = get_node_submission_export(version_id, node_key, teacher_id, reviewer=teacher)
         archive = build_node_submission_archive(selection)
         return FileResponse(
             archive.path,
@@ -441,7 +442,7 @@ def get_node_submission_package_options(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        selection = get_node_submission_export(version_id, node_key, flow_owner_id(teacher))
+        selection = get_node_submission_export(version_id, node_key, flow_owner_id(teacher), reviewer=teacher)
         kind = selection.node.get("kind")
         supports_files = kind == "file" or (
             kind == "confirmation" and confirmation_requires_scans(selection.node)
@@ -495,6 +496,7 @@ def download_filtered_node_submission_package(
             node_key,
             flow_owner_id(teacher),
             roster_entry_ids=roster_entry_ids,
+            reviewer=teacher,
         )
         if payload.includeWorkbook and not payload.includeFiles:
             content, filename = build_node_submission_workbook(selection)

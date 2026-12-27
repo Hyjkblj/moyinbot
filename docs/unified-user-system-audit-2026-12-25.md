@@ -1,0 +1,177 @@
+# 统一用户强约束下的全系统评估
+
+评估日期：2026-12-25。结论：**统一用户基础已经存在，但全系统尚未完成统一；部分接口成功是通过跳过、降级或旧主体适配实现，不能作为能力一致性验收。另有一处已用隔离模拟数据复现的 P0 身份授权问题，应首先修复。**
+
+## 1. 本次评估口径
+
+系统只有“用户”。发布、接收、审核是用户在具体资源上的职责；管理权限由 capability 授予。旧凭据来源只能是内部兼容细节，不能决定入口、模型能力、个人记忆、文件处理、后台作业或通知资格。全局主体统一使用服务端解析的 `userId + userGeneration`，资源权限仍须单独校验。
+
+允许因真实数据、用途授权、用户同意、任务配置、资源关系而产生行为差异。例如没有可用记忆可以留空，未获审核授权应拒绝；不允许因为旧账号类型而拒绝预填，或绕过本应执行的审核步骤。旧物理表可以分阶段保留，不能把创建虚假旧凭据作为新业务的前置条件。
+
+本轮是状态评估和规范调整，未修改产品代码、修复漏洞、重启服务或部署。源码基线为 `feat/visual-redesign`、HEAD `dfeb999`，评估同时读取了现有未提交改动。既有改动包括归档适配、审核运行器、相关测试及依赖文件；均予以保留，不能把 HEAD 单独当作本轮所评工作树。
+
+覆盖方式：
+
+- 对 API 路由做静态清单，并检查主要业务仓储、后台 worker、前端入口和 AstrBot 插件。清单有 34 个包含 HTTP 装饰器声明的模块、351 条声明；未计算重复挂载别名及动态注册，不能解释为完整有效 URL 数量。模块依赖出现次数也不代表每个端点的最终授权。
+- 对 P0 调用真实仓储授权函数进行隔离复核，数据为纯编造，数据库为内存 SQLite，未访问线上数据或网络。
+- 其他结论以源码路径和现有测试断言为依据；本轮没有逐功能执行浏览器、真实模型、完整 worker、服务器迁移或外部消息送达验收。
+
+证据：[路由静态清单](../../outputs/unified-user-audit-20261225/route-inventory.json)、[隔离授权复核结果](../../outputs/unified-user-audit-20261225/authorization-collision-probe.json)。输出文件位于仓库相邻的 `outputs` 目录，移交时需一并保留。
+
+## 2. 可复用基础与全业务覆盖结果
+
+已有 `UserContext`、稳定用户与代次、会话复核、组织成员、简单任务资源权限、个人云盘和部分统一事件。这些基础应继续使用，无需整体推倒。统一事件也已接入一部分抽取，不能笼统认定“所有统一用户都没有记忆”。缺口主要在旧业务到这些基础的完整接入。
+
+| 业务域 | 当前可复用部分 | 强约束下的缺口 / 结论 |
+| --- | --- | --- |
+| 登录、注册邀请、身份与账号安全 | 用户锚点、会话映射及代次校验 | 旧邀请、会话、手机号限制与外部角色参数仍影响行为；所有业务上下文尚未统一 |
+| 管理员、数据库管理与用户生命周期 | 管理能力检查、完整备份隐私限制、部分统一资源清理 | 外部管理 API、邀请及重置密码仍按旧类型和数字 ID 寻址；新旧主体命名空间的删除覆盖需要验证 |
+| 组织、成员与收件人 | 组织以用户及代次管理，支持成员快照 | 收件 UI、名单模型、导入提示仍区分旧身份；批量选人未完全用户化 |
+| 创建、发布、导入与模板 | 大量路由已使用统一 flow actor | owner ID 仍混用；模型连接受旧身份限制；预览仍构造旧身份上下文 |
+| 可见范围、分配、任务列表 | `private_tasks` 资源策略和显式分配可复用 | 列表可见不等于所有后续提交、审核、导出采用同一主体 |
+| 表单、条件、依赖、撤回及重发布 | 共用版本、实例和节点引擎，已有定向接入 | 仍需按同一用户职责切换验收；旧重发布语义与测试豁免不能作为统一完成依据 |
+| 文件、扫描和答题卡 | 基础上传、审核、答题卡创作已有接入 | 两套文件上下文和附着路径；编号含义错配；真实视觉模型与 worker 重试未完整验收 |
+| Excel 自动填写、提交门禁 | 已有排队、下载、回执及旧自动填写能力 | 新接收者主体与旧 worker 不兼容，自动门禁有条件跳过；手工提交通过不能关闭 |
+| 人工审核与导出 | 路由基本接入统一 actor | **P0：跨旧表数字 ID 碰撞导致底层授权误放行** |
+| 个人云盘 | `/me/drive` 所有权及下载权限隔离 | 可保留；需与任务文件统一引用、撤权及删除代次联合验收，不能据此认定任务文件已统一 |
+| 归档、时间线与抽取 | 有统一事件、任务完成事件及有限来源抽取 | 原始 session、复杂流程、审核归档、历史来源仍依赖旧主体，部分直接跳过 |
+| 记忆填写与一致性审核 | 旧证据校验、严格引用与审核机制可复用 | 入口直接拒绝一种旧凭据来源，自动入队和确认链路依赖旧外键 |
+| 动态内容与记忆图谱 | 部分统一读取和统一来源可用 | 内容降级；图谱后台发现、缓存、dirty/ack 与主体仍不对齐 |
+| 助手、活动记录及自动分析 | 旧助手、观察和评估能力可复用 | 客户端 audience 和旧 cookie 选身份；采集、私有记忆和分析资格仍受旧类型影响 |
+| 通知、机器人与外部集成 | outbox、绑定和回执已有基础 | 通知来源查询、提醒、机器人功能、插件归档仍有旧身份限制 |
+| 前端、文案、缓存与模型提示 | 统一工作台和部分共同入口 | 角色显示、模型菜单、登录落点、助手 audience、采集开关及部分缓存键仍有差异 |
+| 安装、迁移、恢复及部署 | 有历史迁移和更新流程 | 本轮未验证全量旧数据迁移、回退、删除恢复和服务器部署，不能关闭 |
+
+`/api/templates`、`/api/submissions` 等 501 占位接口属于尚未实现的能力；本次不把仅有占位或未见局部依赖声明解释为已证实的数据泄露。
+
+## 3. 按优先级处理的发现
+
+### P0-01：跨表数字账号 ID 被当作同一业务身份
+
+[manual_reviews.py](../backend/app/repositories/manual_reviews.py:20) 的 `reviewer_authorized_for_flow` 将 `userId`、`accountId`、`id` 一起转成字符串与 `flow.owner_id` 比较。旧凭据表各自的数字 ID 没有命名空间，相同数字不代表同一个用户。[export_jobs.py](../backend/app/repositories/export_jobs.py:32) 复用该判断。
+
+隔离复核：私有任务的 `owner_id = "27"`；另一模拟用户 `userId = "u_synthetic_receiver"`、代次为 `g_synthetic_receiver`、旧数字 `accountId = 27`，没有组织或任务授权。真实审核授权函数返回 `True`，导出授权函数返回版本记录，预期均应拒绝。该复核证明底层授权误判；未执行 HTTP 登录、导出 worker 或文件下载，不能扩大为已验证的端到端数据获取。
+
+修复要求：以规范用户及代次解析 owner/reviewer，旧 ID 只经带类型命名空间的可信适配器映射；保持显式组织审核和资源授权。先补不同用户数字 ID 碰撞、不同代次、撤权的拒绝场景，再核对所有 owner 比较及导出消费者。[security.py](../backend/app/services/security.py:225) 的 `flow_owner_id` 仍对不同旧来源返回不同种类 ID，是需一并收敛的根源。
+
+### P1-01：归档修复目前只完成告警止血，个人记忆链路仍存在分叉
+
+- [task_sequence_capture.py](../backend/app/services/task_sequence_capture.py:14) 解析旧主体，缺失时在第 82 行直接执行业务函数并跳过归档；[sequence_sources.py](../backend/app/repositories/sequence_sources.py:35) 同样返回空。此路径不再告警不代表产生了 session 和可抽取证据。
+- [memory_flow_sessions.py](../backend/app/repositories/memory_flow_sessions.py:115) 仍从旧表加载主体；[manual_reviews.py](../backend/app/repositories/manual_reviews.py:152) 对没有旧外键的提交跳过审核后捕获。
+- [unified_memory_sources.py](../backend/app/repositories/unified_memory_sources.py) 支持特定简单任务完成事件、非空文本及必要提交锚点；[memory_agent_jobs.py](../backend/app/repositories/memory_agent_jobs.py:201) 已接入这些来源。这是有效进展，但不能代表复杂任务、附件、人工审核及历史 session 全覆盖。
+- [memory_agent_queries.py](../backend/app/repositories/memory_agent_queries.py:102) 对规范用户和旧数字主体接受的来源引用族不同，不能直接把两种引用混入一个 scope。历史映射也主要回查旧账号表。
+
+修复要求：统一事件所有者、来源解析、session 引用及来源水位，按能力契约接入原始归档、抽取、预填和图谱。旧数据通过可审计映射接入，保留原文、来源资格、不可变历史和删除代次；不得伪造一个旧凭据以取得能力。
+
+### P1-02：记忆填写、一致性审核和动态内容仍按旧来源决定资格
+
+- [student_memory_fill.py](../backend/app/api/routes/student_memory_fill.py:71) 对一种旧账号类型返回 403，并以“预览”解释真实用户的个人填写请求；并非根据实际预览用途判断。
+- [student_memory_consistency.py](../backend/app/api/routes/student_memory_consistency.py:13) 仍使用旧身份依赖；[memory_consistency.py](../backend/app/repositories/memory_consistency.py:56) 和 [memory_consistency_sources.py](../backend/app/repositories/memory_consistency_sources.py:221) 通过旧表及外键收集、确认来源。
+- [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:143) 只有存在旧外键才自动排预填。统一执行器已有自己的审核逻辑，但完整一致性来源及确认链路尚未对齐，不能直接认定所有新路径完全绕过审核，也不能认定已接入。
+- [content_template_jobs.py](../backend/app/repositories/content_template_jobs.py:264) 校验分配后仍按旧主体决定是否读取个性化内容，否则返回 `personalization: unavailable`；[PersonalizedContent.tsx](../frontend/src/features/academic-flow/PersonalizedContent.tsx:51) 还直接说明缺少某种旧身份记忆。
+
+修复要求：根据用户、来源权限和实际记忆状态判定；普通接收者与真正预览用途分离。确认必须绑定提交、内容摘要、任务分配及用户代次，保留不可见节点的隐私规则和模型引用验证。
+
+### P1-03：Excel 自动填写的主体、worker 和提交门禁不一致
+
+[bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:277) 仅当旧主体外键存在时执行自动 Excel 的 `submit_gate`。另一类接收者可走手工上传路径，不能算自动填写一致。
+
+[excel_memory_jobs.py](../backend/app/repositories/excel_memory_jobs.py:308) 的新接收者目标构造 `user:{userId}:{userGeneration}`，将字符串主体填到 `accountId`；但第 212 行的 claim 和第 254 行的完成处理仍调用依赖旧名单、旧外键的 `_node_target`，发现逻辑也 JOIN 旧表。排队成功不能证明 worker 能领取、生成并提交正确工作簿。本项为源码发现，本轮未启动完整 worker 复演。
+
+修复要求：统一作业目标协议和 worker 解析、发现、领取、完成、重试、撤销；所有接收者经过同一门禁。验收须核对实际生成的单元格、来源引用、字节摘要、下载回执、正式提交和审核结果，不能只下载原文件并检查 queued。
+
+### P1-04：文件和身份属性仍有两套业务语义
+
+[receiver_files.py](../backend/app/repositories/receiver_files.py:1) 为无旧主体的接收者维护独立路径；第 51 行依赖另一旧凭据表，第 213 行把一种编号写入另一种编号字段。[flow_files.py](../backend/app/repositories/flow_files.py:27) 和 [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:229) 仍按旧外键选择权限、附着与扫描路径。
+
+[file_identity.py](../backend/app/domain/file_identity.py:11) 只支持旧编号与姓名语义，不能用字段值替换掩盖编号含义不同。应由任务声明所需的用户编号、姓名等属性，并保留旧发布快照的校验含义；新旧文件共用规范所有者、资产引用、门禁、审核事件和撤权机制。物理旧表可暂留为适配层。
+
+### P1-05：主体命名空间不统一，生命周期覆盖无法确认
+
+部分用户仍映射到旧 `subjectKey`，Excel 又引入 `user:{uid}:{generation}`。旧目录本身可以是内部别名，但所有消费者必须通过统一解析器识别。[extension_migration.py](../backend/app/core/extension_migration.py:177) 的删除汇总和清理、[user_deletion.py](../backend/app/repositories/user_deletion.py:25) 仍主要围绕旧主体，尚不足以证明覆盖新作业和回执。
+
+应先制定唯一主体契约与别名规则，再对队列、文件、图谱快照、确认记录、渠道绑定、outbox 统一删除及代次隔离。本项是覆盖风险，未用真实删除或恢复证明残留，更不能表述为已证实泄露。
+
+### P2-01：创建、模型连接、选人与预览存在旧身份前提
+
+- [model_connections.py](../backend/app/api/routes/model_connections.py:29) 限旧身份；[audit_model_connections.py](../backend/app/services/audit_model_connections.py:101) 以旧 owner 外键管理配置。手工创作共享不等于模型创作能力共享。
+- [flow_roster.py](../backend/app/api/routes/flow_roster.py:32) 和 [FlowRosterDialog.tsx](../frontend/src/features/academic-flow/FlowRosterDialog.tsx) 的名单字段、单独选人接口仍按旧来源拆分；组织底层用户锚点可沿用。历史名单导入可保留为格式适配，不能限定新选人的业务身份。
+- [flow_previews.py](../backend/app/repositories/flow_previews.py:105) 仍创建虚拟旧凭据、关联旧 owner；预览应是同一用户受限的执行用途。当前仅定位旧实现约束，未证明所有预览均失败。
+
+验收应覆盖任意用户创建、模型生成、导入、预览、发布、撤回和重发布，核对资源 owner、预览隔离和模型授权。
+
+### P2-02：图谱、助手、活动分析与前端没有采用同一能力开关
+
+- [student_memory_graph.py](../backend/app/api/routes/student_memory_graph.py:44) 已允许统一会话；[memory_graph_projection.py](../backend/app/repositories/memory_graph_projection.py:913) 已处理部分统一来源，所以不能说所有图谱读取都失败。但第 1479 行的 bootstrap、第 1576 行的发现及 [student_memory_graph_worker.py](../backend/app/services/student_memory_graph_worker.py:25) 仍依赖旧主体，刷新、缓存和来源覆盖没有对齐。
+- [ai.py](../backend/app/api/routes/ai.py:76) 由客户端 audience 选择旧 cookie 身份，部分对话与私有记忆能力仅适用于一种来源。[student_observations.py](../backend/app/api/routes/student_observations.py:46) 的时间线、活动和客户端采集依赖旧身份；[extension_worker.py](../backend/app/services/extension_worker.py:28) 的评估发现也未统一。采集同意及默认关闭规则必须保留。
+- [App.tsx](../frontend/src/App.tsx:354) 按旧类型检查限制、选择登录落点、禁用 sequence（第 1066 行）及选择助手 audience（第 1163 行）。[ProfilePage.tsx](../frontend/src/features/auth/ProfilePage.tsx:32) 显示旧角色并限制模型菜单；[UnifiedWorkspaceShell.tsx](../frontend/src/features/workspace/UnifiedWorkspaceShell.tsx) 的布局、缓存上下文也需统一核对。
+
+统一后应显示任务职责和实际权限，缓存以规范用户及代次隔离；空数据、未同意、无资源授权应分别表示，不能笼统降级为缺少某种身份。
+
+### P2-03：通知与插件导致真实业务覆盖继续分层
+
+[notification_events.py](../backend/app/services/notification_events.py:75) 的发布收件查询只关联旧名单，第 126 行审核通知也 INNER JOIN 旧主体；[bot_outbox.py](../backend/app/repositories/bot_outbox.py) 的部分提醒上下文仍固定旧 subject。
+
+[bot.py](../backend/app/api/routes/bot.py:298) 的 `_student_id` 直接拒绝另一类用户；[bot_group_flows.py](../backend/app/api/routes/bot_group_flows.py:45) 的发布授权仍依赖旧 owner。[sequence_archive.py](../integrations/astrbot_plugin_moyin/sequence_archive.py:185) 跳过另一来源，插件 `main.py` 的任务、订阅等入口也有相同限制。
+
+[wecom_pairing.py](../integrations/astrbot_plugin_moyin/wecom_pairing.py) 已有一次性配对和绑定快照复核，这些约束应保留；其 account_id 和提示仍围绕旧身份，外部 `user_id` 也不能直接视为应用规范 userId。渠道绑定应关联应用用户及代次，能力基于真实任务授权和用途同意。验收需要 outbox 生成、重试、幂等、回执、解绑和旧代次拒绝；本轮未向外部发送消息。
+
+### P2-04：账号安全和管理入口仍有外部身份分层
+
+[user_identity.py](../backend/app/services/user_identity.py:105) 的手机号限制、[sms_auth.py](../backend/app/api/routes/sms_auth.py:45) 的外部角色参数及旧会话选择、用户管理的 `{kind}/{account_id}` 都应通过统一账号安全接口和用户解析器收敛。管理 capability 可以保持特权，不能由某种旧业务身份自然获得；迁移时须保留现有管理员的合法授权和审计。
+
+[teacher_invitations.py](../backend/app/api/routes/teacher_invitations.py) 的邀请格式及其[仓储](../backend/app/repositories/teacher_invitations.py:206) 的接受流程仍固定创建一种旧账号；应改为用户邀请和独立的组织/资源授权，兼容尚未使用的旧邀请。[database_admin.py](../backend/app/api/routes/database_admin.py) 的管理依赖和密码重置也需统一适配；其禁止通过业务管理会话下载完整私密备份的限制应保留，统一用户不赋予读取他人私人数据的权限。历史数据表名可以留在受控运维视图，不能继续作为普通用户分类。
+
+## 4. 为什么此前通过仍不足以验收
+
+这是新强约束对验收口径的收紧，也暴露出既有测试把能力差异写进了预期：
+
+- [test_unified_review_steps.py](../backend/tests/test_unified_review_steps.py:512) 明确期待真实接收者预填 403，再验证手工表单成功；第 555 行认可动态内容降级。这些预期需要重写，不能作为统一能力完成的证明。
+- 同文件第 715 行的归档回归重点是不告警和成功状态，没有证明生成真实 session、可用证据和抽取作业。
+- 第 1041 行的 Excel 用例覆盖 queued、原文件下载与回执，没有完成“生成工作簿 → 正式提交 → 审核”的闭环。
+- [test_memory_real_model_scenarios.py](../backend/tests/test_memory_real_model_scenarios.py) 的合成场景验证语义填写和比对函数，可用于模型行为证据，不能替代用户路由、存储、worker、权限和撤权的全链路验收。
+
+此前的定向通过仍然有效，但只能证明实际覆盖的部分。需要区分普通无记忆、功能未接入、真实失败、用户未授权和暂时重试，不得把它们都当成可接受的空结果。
+
+## 5. 建议实施顺序与关闭条件
+
+| 顺序 | 调整范围 | 关闭条件 |
+| --- | --- | --- |
+| 1 / P0 | owner/审核/导出身份比较，排查同类混用 | 不同用户相同旧数字 ID 拒绝；同用户有效映射允许；跨代次、撤权拒绝；显式资源和组织授权正确 |
+| 2 / P1 | 统一主体契约、旧别名、代次和生命周期清单 | 所有任务、文件、作业和回执可解析唯一用户；删除/恢复/旧代次故障注入通过；旧记录可追溯 |
+| 3 / P1 | 共用执行器的归档、文件、Excel、预填、一致性确认、动态内容 | 同等授权与数据的用户得到相同实际事件、生成文件、门禁、审核和来源；失败重试不跳过必要步骤 |
+| 4 / P2 | 创建、模型配置、名单导入、组织选人、预览；图谱/助手/分析 worker | 任意有效用户按资源职责完成全链路；后台发现、刷新与缓存一致；采集用途与同意约束保留 |
+| 5 / P2 | 前端与提示、通知、机器人和外部集成 | 用户入口与文案一致；外部绑定、送达和回执可追踪，解绑/撤权生效；禁止旧身份能力开关 |
+| 6 / 验收门槛 | 历史迁移、真实浏览器、真实模型、并发和服务器部署 | 完成下表跨域矩阵，并记录每项证据、限制和回退结果；没有仅以定向通过替代整体结论 |
+
+其中第 2、3 步应按小闭环交付：先确立主体契约，再迁移具体链路，避免一次切换所有旧数据。前端去除身份分层可以随对应能力同步落地，不能只修改文案便关闭评估项。
+
+## 6. 新的验收矩阵
+
+旧凭据来源仅作为测试夹具维度，验证它不影响业务能力，不能恢复为产品身份。至少准备两个无关用户 A/B、同一用户的不同任务职责、可重合的旧数字 ID，以及重建后的新代次。
+
+| 场景 | 必须核对的结果 |
+| --- | --- |
+| A 发布、B 接收；B 发布、A 接收；同用户切换职责 | 授权来自分配和资源关系，功能入口、实际执行与产物一致 |
+| 旧 ID 相同、规范用户不同；同 userId 旧代次 | 审核、导出、文件、缓存、任务、确认及渠道均不越权 |
+| private / organization / authenticated 与显式分配 | 可见、执行、审核、下载分别校验；组织移除、撤权和重新分配即时遵守既定契约 |
+| 表单、复杂流程、文件、答题卡、扫描、Excel | 草稿、提交、撤回、退回、重试、截止和完成事件完整；门禁相同，生成文件可核对 |
+| 无记忆、多个候选、冲突、确认、历史来源失效 | 留空/匹配/退回/确认行为有明确理由；不读取他人私有原文；结果绑定当前提交 |
+| 归档 → 抽取 → 预填 → 一致性 → 图谱 | session、证据引用、作业、提交回执、水位与图谱修订串联；重新发布不抹去原始审计 |
+| 模型错误引用、超时、无效 JSON、视觉识别失败 | 严格拒绝非法证据，按预算重试；失败状态可追踪，不伪装无记忆或自动通过 |
+| 注册邀请、账号安全、管理 capability | 普通用户无业务身份分层；邀请仅授予指定关系/能力，密码与手机号策略按统一安全契约执行；私人备份限制保留 |
+| 组织 Excel 双用户导入、模板/模型创作和预览 | 真实加入规范用户；发布、接收、预览隔离及模型配置授权正确 |
+| 云盘选用、任务另存、文件命名和扫描归属 | 同一资产契约；用户属性含义正确，删除和撤权复核，不靠字段值冒充另一编号 |
+| 通知、机器人、外部渠道 | 入队、幂等、重试、ack、解绑与旧代次隔离；发送使用专门验收渠道及授权 |
+| 清理、删除、恢复、迁移中断及回滚 | 无孤立作业/回执/快照；新代次不继承旧权限；原证据可追溯，迁移有收据且可重放 |
+| SQLite 并发、worker 崩溃、浏览器和部署 | 并发下无错误授权、丢提交或重复有效处理；真实交互、安装、数据升级和回退有记录 |
+
+## 7. 继续保留的历史风险
+
+本轮未重新执行下列验收，不能更新为“已解决”：
+
+- SQLite 并发锁：已有 WAL/超时及局部事务处理不等于并发验收。单独重跑通过不能关闭。旧重发布 `approvedAt` 的失效前快照与测试期望应按当前契约核对，不能用宽泛 xfail 隐藏实际语义错误。
+- 模型引用：运行器已有严格引用白名单和剩余预算内的一次纠正重试，可保留；合成场景通过只证明有限输入，不能取消宿主复核或宣称所有真实输入稳定。
+- 组织成员 Excel 双用户端到端、真实视觉模型及 worker 重试、真实浏览器交互、服务器迁移和部署仍需按新矩阵验收。此前交接还记录一项一致性恢复配置错误用例失败，本轮未重跑，须在相关链路实施时复核。
+
+本报告不采用“统一完成百分比”。各项按实际权限、数据产物和后台闭环逐一关闭；在 P0 授权问题和 P1 关键链路解决前，整体状态应标记为“基础已接入，全系统统一尚未完成”。
