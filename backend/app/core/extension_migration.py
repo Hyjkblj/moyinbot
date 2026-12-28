@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from app.core.extension_state import command, current_state, subject_key, subject_identity, state_root, validate_subject
+from app.core.extension_state import command, current_state, subject_aliases, subject_key, subject_identity, state_root, validate_subject
 
 LEGACY_TABLES = (
     "student_reflections", "student_companion_turns", "student_interaction_profiles",
@@ -161,8 +161,9 @@ def enforce_restore_fences():
             if tombstone["status"] != "purged":
                 continue
             subject = key[10:]
+            aliases = subject_aliases(subject)
             for code_key, code in tx.scan("bindCodes/"):
-                if code.get("subjectKey") == subject or code.get("issuedBy") == subject:
+                if code.get("subjectKey") in aliases or code.get("issuedBy") in aliases:
                     tx.delete(code_key)
                     revoked_codes += 1
             role, number = subject_identity(subject)
@@ -179,8 +180,10 @@ def enforce_restore_fences():
 def deletion_summary(role, account_id):
     tx = current_state()
     subject = subject_key(role, account_id, allow_frozen=True, allow_inactive=True)
-    records = {key: value for key, value in tx.scan("") if key.startswith("subjects/" + subject + "/") or
-        (isinstance(value, dict) and value.get("subjectKey") == subject and not key.startswith("deletions/"))}
+    aliases = subject_aliases(subject)
+    records = {key: value for key, value in tx.scan("") if
+        any(key.startswith("subjects/" + alias + "/") for alias in aliases) or
+        (isinstance(value, dict) and value.get("subjectKey") in aliases and not key.startswith("deletions/"))}
     counts = {}
     for key in records:
         domain = key.split("/")[0]
@@ -194,21 +197,24 @@ def freeze_subject(role, account_id, deletion_spec=None):
     tx = current_state()
     subject = subject_key(role, account_id, allow_frozen=True, allow_inactive=True)
     intent = tx.get("deletions/" + subject, {"status": "deleting", "at": datetime.now(UTC).isoformat()})
+    intent["aliases"] = sorted(subject_aliases(subject))
     if role == "student":
         from app.repositories.student_memory_graph_cache import remove_snapshot
         remove_snapshot(subject)
     if deletion_spec is not None:
         intent["deleteSpec"] = deletion_spec
     tx.put("deletions/" + subject, intent)
+    aliases = subject_aliases(subject)
     for key, value in tx.scan("bindings/"):
-        if value["subjectKey"] == subject:
+        if value.get("subjectKey") in aliases:
             value["status"] = "revoked"
             value["generation"] = uuid.uuid4().hex
             tx.put(key, value)
     from app.repositories.bot_outbox import cancel_subject_events
-    cancel_subject_events(subject, "account_deleted")
+    for alias in aliases:
+        cancel_subject_events(alias, "account_deleted")
     for key, value in tx.scan("bindCodes/"):
-        if value.get("issuedBy") == subject:
+        if value.get("issuedBy") in aliases:
             tx.delete(key)
     return subject
 
@@ -220,25 +226,26 @@ def purge_subject(subject):
     tx = current_state()
     if tx.get("deletions/" + subject) is None:
         raise ValueError("主体未进入删除流程")
+    aliases = subject_aliases(subject)
     purge_user_records(tx, subject)
     # Collect before removing bindings: SSO only stores a binding reference,
     # and old receipts may contain binding fences without a subject field.
     binding_ids = {key[9:] for key, value in tx.scan("bindings/")
-                   if value.get("subjectKey") == subject}
+                   if value.get("subjectKey") in aliases}
     for key, value in tx.scan(""):
         if key.startswith("deletions/"):
             continue
         related = isinstance(value, dict) and (
-            value.get("subjectKey") == subject or value.get("issuedBy") == subject
-            or subject in value.get("subjects", [])
+            value.get("subjectKey") in aliases or value.get("issuedBy") in aliases
+            or any(item in aliases for item in value.get("subjects", []))
             or (isinstance(value.get("event"), dict)
-                and value["event"].get("subjectKey") == subject)
+                and value["event"].get("subjectKey") in aliases)
             or value.get("bindingId") in binding_ids
             or (isinstance(value.get("lease"), dict) and value["lease"].get("bindingId") in binding_ids)
             or any(isinstance(binding, dict) and binding.get("id") in binding_ids
                    for binding in value.get("bindings", []))
         )
-        if key.startswith("subjects/" + subject + "/") or related:
+        if any(key.startswith("subjects/" + alias + "/") for alias in aliases) or related:
             if key.startswith("deferredAudits/"):
                 audit_id = key.rsplit("/", 1)[-1]
                 cancellation_key = "cancelledAudits/" + audit_id
@@ -311,6 +318,11 @@ def maintenance():
             role, number = subject_identity(subject)
             same_generation = subject_key(role, number, allow_frozen=True, allow_inactive=True) == subject
         except ValueError:
+            # Historical user:{id}:{generation} values are compatibility
+            # aliases, not deletion subjects. The canonical tombstone owns
+            # their cleanup; never persist an invalid alias tombstone here.
+            if subject.startswith("user:"):
+                continue
             same_generation = False
         if not same_generation:
             if tx.get("deletions/" + subject) is None:

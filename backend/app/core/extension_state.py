@@ -329,6 +329,34 @@ def subject_identity(subject: str) -> tuple[str, int]:
     return role, int(number)
 
 
+def subject_aliases(subject: str, *, tombstone: Any = None) -> set[str]:
+    """Return the storage subject and historical user namespace aliases."""
+    aliases = {subject}
+    if tombstone is None:
+        tx = _active.get()
+        if tx is not None:
+            tombstone = tx.get("deletions/" + subject)
+    stored = tombstone.get("aliases") if isinstance(tombstone, dict) else None
+    if isinstance(stored, list):
+        aliases.update(item for item in stored if isinstance(item, str))
+    try:
+        role, account_id = subject_identity(subject)
+    except ValueError:
+        return aliases
+    from app.core.database import get_connection
+    try:
+        with get_connection() as connection:
+            row = connection.execute(
+                f"SELECT user_id,user_generation FROM {role}_accounts WHERE id=?",
+                (account_id,),
+            ).fetchone()
+    except sqlite3.DatabaseError:
+        row = None
+    if row and row["user_id"] and row["user_generation"]:
+        aliases.add(f"user:{row['user_id']}:{row['user_generation']}")
+    return aliases
+
+
 def validate_subject(subject: str) -> tuple[str, int]:
     role, account_id = subject_identity(subject)
     if subject_key(role, account_id) != subject:
@@ -684,20 +712,25 @@ class JournalStore:
             raise
 
     def _purge_projection(self, subject: str) -> None:
+        try:
+            aliases = subject_aliases(subject, tombstone=self.data.get("deletions/" + subject))
+        except (ValueError, sqlite3.DatabaseError):
+            aliases = {subject}
         binding_ids = {key[9:] for key, value in self.data.items()
-                       if key.startswith("bindings/") and isinstance(value, dict) and value.get("subjectKey") == subject}
+                       if key.startswith("bindings/") and isinstance(value, dict)
+                       and value.get("subjectKey") in aliases}
         for key, value in list(self.data.items()):
             if key.startswith("deletions/"):
                 continue
             related = isinstance(value, dict) and (
-                value.get("subjectKey") == subject or value.get("issuedBy") == subject
-                or subject in value.get("subjects", [])
+                value.get("subjectKey") in aliases or value.get("issuedBy") in aliases
+                or any(item in aliases for item in value.get("subjects", []))
                 or (isinstance(value.get("event"), dict)
-                    and value["event"].get("subjectKey") == subject)
+                    and value["event"].get("subjectKey") in aliases)
                 or value.get("bindingId") in binding_ids
                 or (isinstance(value.get("lease"), dict) and value["lease"].get("bindingId") in binding_ids)
             )
-            if key.startswith("subjects/" + subject + "/") or related:
+            if any(key.startswith("subjects/" + alias + "/") for alias in aliases) or related:
                 self.data.pop(key, None)
 
 

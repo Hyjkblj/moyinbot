@@ -86,11 +86,11 @@
 
 仍需用真实上传、替换、扫描、正式提交、文档身份审核、撤权和删除代次复演两套物理表的全链路，才能关闭本项。
 
-### P1-05：主体命名空间不统一，生命周期覆盖无法确认
+### P1-05：生命周期的真实删除/恢复验收仍待补齐
 
-部分用户仍映射到旧 `subjectKey`，Excel 又引入 `user:{uid}:{generation}`。旧目录本身可以是内部别名，但所有消费者必须通过统一解析器识别。[extension_migration.py](../backend/app/core/extension_migration.py:177) 的删除汇总和清理、[user_deletion.py](../backend/app/repositories/user_deletion.py:25) 仍主要围绕旧主体，尚不足以证明覆盖新作业和回执。
+本轮已把旧兼容 subject 与历史 `user:{uid}:{generation}` 纳入统一别名解析、extension purge/deletion summary，并将 canonical memory 队列、apply、outbox 纳入 SQL 删除图。旧物理表继续作为兼容适配器，不改变规范用户和代次的授权语义。
 
-应先制定唯一主体契约与别名规则，再对队列、文件、图谱快照、确认记录、渠道绑定、outbox 统一删除及代次隔离。本项是覆盖风险，未用真实删除或恢复证明残留，更不能表述为已证实泄露。
+仍需服务器级真实删除、恢复、OSS 清理和跨代次故障注入验证，才能关闭本项。
 
 ### P2-01：创建、模型连接、选人与预览存在旧身份前提
 
@@ -209,3 +209,9 @@
 本轮修复文件身份语义分叉：接收者文件上下文不再把教师 `employee_no` 伪装成 `student_no`，而是由服务端按规范用户 pair 从匹配的学生/教师账号和名单快照解析 `user_number/user_name`；旧字段只作为兼容别名。canonical 上传不再跳过发布的 `fileIdentityRule`，规则支持旧 `{{学号}}/{{姓名}}` 与统一 `{{用户编号}}/{{用户姓名}}` 两种声明。文档身份审核新增 `userNumber/userName` 及“工号/用户编号”等标签别名，审核快照对 canonical 用户使用同一身份回退规则。
 
 文件身份新增 8 项聚焦测试全部通过，隔离 SQLite 复核了无旧学生外键但有统一用户锚点的接收者可解析正确用户姓名和编号；修改模块 `py_compile`、`git diff --check` 通过。完整上传、文档审核、浏览器和服务器端到端证据仍待补齐，P1-04 不标记全量关闭。
+
+## 13. 2026-12-28 P1-05 主体别名与生命周期清理补齐
+
+本轮补齐主体命名空间和删除覆盖：统一主体解析器返回旧兼容 subject 与历史 `user:{userId}:{userGeneration}` 别名；extension deletion summary、purge projection 和恢复清理同时匹配两种 key，避免旧 Excel job/receipt 在 `user:` 命名空间残留。SQL 删除 scope 增加 canonical memory prefill、fill operation、apply job、memory outbox，并继续通过 node instance → flow instance → assignment 的 owner 图删除 receiver 文件和模板回执。
+
+私有任务、统一云盘、记忆操作相关 47 项测试通过；新增 SQL 删除后墓碑别名、投影清理和维护扫描回归 3 项通过，恢复围栏及 gateway 相关用例在隔离重跑中通过。修改模块 `py_compile`/`git diff --check` 通过。真实删除、恢复、OSS 清理和跨代次故障注入仍需服务器级验收，P1-05 不标记全量关闭。

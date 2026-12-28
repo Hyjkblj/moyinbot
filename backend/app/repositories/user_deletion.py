@@ -11,7 +11,8 @@ from app.services.security import utc_now_iso
 # Order is child-first, including the RESTRICT references between assets/versions.
 ORDER = ['audit_manual_feedback_context', 'audit_manual_feedback_drafts', 'audit_manual_feedback', 'audit_manual_feedback_files', 'audit_manual_reviews',
          'audit_jobs', 'audit_runs',
-         'task_file_snapshots', 'receiver_uploaded_files', 'receiver_template_download_events',
+         'memory_flow_event_outbox', 'memory_fill_apply_jobs', 'memory_fill_operations',
+         'memory_prefill_jobs', 'task_file_snapshots', 'receiver_uploaded_files', 'receiver_template_download_events',
          'student_uploaded_files', 'node_template_download_events', 'node_submissions', 'node_drafts',
          'node_deadline_overrides', 'flow_preview_sessions', 'node_instances', 'flow_instances',
          'flow_versions',
@@ -93,6 +94,8 @@ def scope(db, kind, account_id):
         children(table, 'flow_instance_id', 'flow_instances')
     for table in ['audit_manual_feedback_drafts', 'node_drafts', 'student_uploaded_files',
                   'receiver_uploaded_files', 'node_template_download_events',
+                  'memory_flow_event_outbox', 'memory_fill_apply_jobs', 'memory_fill_operations',
+                  'memory_prefill_jobs',
                   'receiver_template_download_events', 'audit_jobs']:
         children(table, 'node_instance_id', 'node_instances')
     for table in ['audit_runs', 'audit_manual_feedback_context']:
