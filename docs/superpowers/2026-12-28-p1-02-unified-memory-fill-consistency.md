@@ -1,0 +1,50 @@
+# P1-02: unified-user memory fill and consistency closure
+
+## Goal
+
+Remove account-source eligibility from personal-memory prefill and consistency review. Every valid receiver uses the server-resolved `(userId, userGeneration)` plus the current task assignment. Legacy numeric IDs remain internal, namespaced compatibility anchors only.
+
+## Required runtime paths
+
+1. Automatic form prefill on flow entry and node unlock: discover fields, capture an authorized personal memory snapshot, resolve deterministic/model matches under the existing evidence rules, recheck the current target, write a draft, and record the actual operation receipt/event.
+2. Explicit memory-fill preview/apply: bind the operation, source revisions, assignment revision, target attempt and draft revision to the canonical user; revalidate all of them before applying; preserve idempotency and workbook stage leases.
+3. Consistency review: discover prior approved sources for the same canonical user, include verified unified-task evidence where policy permits, run existing reference validation and conflict confirmation, and bind decisions to the current submission, content, assignment revision and user generation.
+4. Revocation, reassignment, account deletion and generation change: stop queued/running work from reading or writing; never carry a confirmation or result to a new generation.
+
+## Data model and migration
+
+- Add canonical user identity columns to memory prefill and memory-fill operation/apply receipts, with `user_id` and `user_generation` both present or both absent.
+- Keep the legacy student FK nullable for historical rows and legacy adapters; do not synthesize a student row for a receiver who has none.
+- Add uniqueness that includes canonical pair, target node, attempt and operation. SQLite nullable unique behavior must not permit duplicate canonical jobs; use a partial unique index for canonical pairs and preserve the existing legacy unique index.
+- Add canonical identity to memory flow outbox events, or migrate the event owner contract so a user-owned event does not require a legacy FK. Preserve receipts and retry state.
+- Migrate historical rows losslessly. Resolve old rows through an active, namespaced user mapping; unresolved or ambiguous rows remain explicitly deferred and cannot be claimed as canonical jobs.
+- Migration must be idempotent, preserve leases/status/receipts, and validate schema before worker startup.
+
+## Authorization and source rules
+
+- Resolve the current task from its node instance, active roster entry, exact flow/version, receiver pair and assignment revision.
+- Exclude preview instances, stale/deleted user generations, revoked or mismatched assignments, unavailable branches, closed windows, answer-sheet private keys and non-approved submissions.
+- Preserve separate privacy scopes: only the user's authorized personal memories and task evidence. Do not expose private chat to workflow review unless the existing consent and purpose contract explicitly authorizes it.
+- Keep `coverage=partial` distinct from no matches; model/parse/storage failures must remain retryable failures and cannot become an empty-memory pass.
+- A user's other role or numeric ID must not grant access or block an assigned receiver capability.
+
+## Implementation order
+
+1. Define canonical identity helpers and additive SQLite migration/constraints for queue, operation, apply and outbox records.
+2. Refactor the target snapshot and evidence collector to accept a canonical user pair and assignment fence; retain old function signatures as compatibility adapters.
+3. Route explicit preview/apply through canonical operations and receipts.
+4. Route automatic prefill enqueue, worker claim, result commit and completion UI status through the same canonical owner.
+5. Route consistency snapshot, worker claim/finish, confirmation and review transition capture through the same canonical owner.
+6. Update audit documentation and tests for two unrelated users, legacy-ID collision, no legacy student FK, revocation, generation change, stale content/attempt, duplicate operation and worker lease recovery.
+
+## Acceptance evidence
+
+- User A with a unified assignment and no `student_account_id` can receive a valid personal prefill and pass the same configured consistency steps as an equivalent legacy-backed user.
+- User B, stale generations, revoked/reassigned targets, previews, stale submissions and replayed operation IDs cannot read/apply/confirm A's result.
+- Durable rows and Memory Session events retain canonical identity, assignment revision, source evidence hashes, draft/submission revision and idempotent receipts.
+- Worker claim/finish rechecks authorization and target fingerprints. Failure is visible and retryable; no bypass or synthetic legacy identity is used.
+- Migration preserves existing receipts and safely defers unmappable legacy records.
+
+## Validation constraints
+
+Follow `AGENTS.md`: business-logic audit during implementation, no tests while modifying this feature, no Docker. At completion, run the repository-approved local startup path if its fixed dependencies are installed; report unverified runtime, model, browser and migration behavior separately.
