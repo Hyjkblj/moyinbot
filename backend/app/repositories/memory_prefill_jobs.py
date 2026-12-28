@@ -20,12 +20,31 @@ def _has_missing_text_field(node: dict, draft_payload: dict) -> bool:
     )
 
 
-def _enqueue_locked(connection, node_instance_id: str, student_account_id: int, attempt_no: int, now: str) -> None:
-    job = connection.execute(
-        """SELECT id,status FROM memory_prefill_jobs
-           WHERE node_instance_id=? AND student_account_id=? AND attempt_no=?""",
-        (node_instance_id, student_account_id, attempt_no),
-    ).fetchone()
+def _enqueue_locked(
+    connection, node_instance_id: str, student_account_id: int | None, attempt_no: int, now: str,
+    *, user_id: str | None = None, user_generation: str | None = None,
+    assignment_revision: int | None = None,
+) -> None:
+    if (user_id is None) != (user_generation is None):
+        raise ValueError("Canonical user identity must include both id and generation")
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(memory_prefill_jobs)")}
+    if student_account_id is not None and "user_id" not in columns:
+        job = connection.execute(
+            """SELECT id,status FROM memory_prefill_jobs
+               WHERE node_instance_id=? AND student_account_id=? AND attempt_no=?""",
+            (node_instance_id, student_account_id, attempt_no),
+        ).fetchone()
+    else:
+        owner_clause = "i.student_account_id=?" if student_account_id is not None else (
+            "i.student_account_id IS NULL AND i.receiver_user_id=? AND i.receiver_user_generation=?"
+        )
+        owner_params = (student_account_id,) if student_account_id is not None else (user_id, user_generation)
+        job = connection.execute(
+            f"""SELECT j.id,j.status FROM memory_prefill_jobs j
+               JOIN flow_instances i ON i.id=(SELECT flow_instance_id FROM node_instances WHERE id=j.node_instance_id)
+               WHERE j.node_instance_id=? AND {owner_clause} AND j.attempt_no=?""",
+            (node_instance_id, *owner_params, attempt_no),
+        ).fetchone()
     if job and job["status"] in {"queued", "running"}:
         return
     if job:
@@ -35,11 +54,21 @@ def _enqueue_locked(connection, node_instance_id: str, student_account_id: int, 
             (now, job["id"]),
         )
         return
+    if "user_id" not in columns:
+        connection.execute(
+            """INSERT INTO memory_prefill_jobs
+               (id,node_instance_id,student_account_id,attempt_no,status,created_at,updated_at)
+               VALUES (?,?,?,?, 'queued', ?, ?)""",
+            (str(uuid.uuid4()), node_instance_id, student_account_id, attempt_no, now, now),
+        )
+        return
     connection.execute(
         """INSERT INTO memory_prefill_jobs
-           (id,node_instance_id,student_account_id,attempt_no,status,created_at,updated_at)
-           VALUES (?,?,?,?, 'queued', ?, ?)""",
-        (str(uuid.uuid4()), node_instance_id, student_account_id, attempt_no, now, now),
+           (id,node_instance_id,student_account_id,user_id,user_generation,assignment_revision,
+            attempt_no,status,created_at,updated_at)
+           VALUES (?,?,?,?,?,?,?, 'queued', ?, ?)""",
+        (str(uuid.uuid4()), node_instance_id, student_account_id, user_id, user_generation,
+         assignment_revision, attempt_no, now, now),
     )
 
 
@@ -85,6 +114,44 @@ def enqueue_available(connection, instance_id: str, student_account_id: int, con
                 or not _has_missing_text_field(node, json_load(row["draft_payload"]))):
             continue
         _enqueue_locked(connection, row["id"], student_account_id, int(row["attempt_no"]), now)
+
+
+def enqueue_available_user(connection, instance_id: str, user_id: str, user_generation: str, config: dict) -> None:
+    """Queue form prefill for a bound canonical receiver without a legacy FK."""
+    if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+        raise ValueError("Canonical user identity is required")
+    if is_preview_instance(connection, instance_id):
+        return
+    assignment = connection.execute(
+        """SELECT r.assignment_revision
+             FROM flow_instances i JOIN flow_roster_entries r ON r.id=i.assignment_id
+            WHERE i.id=? AND i.student_account_id IS NULL
+              AND i.receiver_user_id=? AND i.receiver_user_generation=?
+              AND r.flow_id=(SELECT flow_id FROM flow_versions WHERE id=i.flow_version_id)
+              AND r.status='active' AND r.binding_state='bound'
+              AND r.receiver_user_id=? AND r.receiver_user_generation=?""",
+        (instance_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+    if assignment is None:
+        return
+    nodes = {node["id"]: node for node in config.get("nodes", [])}
+    rows = connection.execute(
+        """SELECT n.id,n.node_key,n.attempt_no,n.status,d.payload AS draft_payload
+             FROM node_instances n LEFT JOIN node_drafts d ON d.node_instance_id=n.id
+            WHERE n.flow_instance_id=? AND n.status IN ('available','draft','rejected')""",
+        (instance_id,),
+    ).fetchall()
+    now = utc_now_iso()
+    for row in rows:
+        node = nodes.get(row["node_key"])
+        if (not node or node.get("kind") != "form"
+                or not _has_missing_text_field(node, json_load(row["draft_payload"]))):
+            continue
+        _enqueue_locked(
+            connection, row["id"], None, int(row["attempt_no"]), now,
+            user_id=user_id, user_generation=user_generation,
+            assignment_revision=int(assignment["assignment_revision"]),
+        )
 
 
 def json_load(raw: str | None) -> dict:

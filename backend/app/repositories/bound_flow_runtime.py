@@ -144,12 +144,17 @@ def enter(user, flow_id):
         )
         initialize_node_instances(db, instance_id, target["version_id"], config, now)
         student = db.execute(
-            "SELECT student_account_id FROM flow_instances WHERE id=?", (instance_id,),
+            "SELECT student_account_id,receiver_user_id,receiver_user_generation FROM flow_instances WHERE id=?", (instance_id,),
         ).fetchone()
-        if student is not None and student["student_account_id"] is not None:
-            from app.repositories.memory_prefill_jobs import enqueue_available
+        if student is not None:
+            from app.repositories.memory_prefill_jobs import enqueue_available, enqueue_available_user
 
-            enqueue_available(db, instance_id, int(student["student_account_id"]), config)
+            if student["student_account_id"] is not None:
+                enqueue_available(db, instance_id, int(student["student_account_id"]), config)
+            elif student["receiver_user_id"] and student["receiver_user_generation"]:
+                enqueue_available_user(
+                    db, instance_id, student["receiver_user_id"], student["receiver_user_generation"], config,
+                )
         return instance_id
 
 

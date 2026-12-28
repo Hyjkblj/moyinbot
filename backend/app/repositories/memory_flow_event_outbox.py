@@ -97,6 +97,48 @@ def enqueue_event(connection, *, account_id: int, flow_instance_id: str, node_in
     return event_id
 
 
+def enqueue_event_for_user(connection, *, user_id: str, user_generation: str,
+                           flow_instance_id: str, node_instance_id: str,
+                           event_type: str, operation_id: str, occurred_at: str, payload: dict,
+                           assignment_revision: int | None = None) -> str | None:
+    """Insert a memory event for a canonical receiver without a legacy FK."""
+    if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+        raise ValueError("Invalid canonical user identity")
+    if event_type not in {"memory.prefill_applied", "memory.prefill_replaced", "memory.reference_accepted"}:
+        raise ValueError("Unsupported memory flow event type")
+    if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 256:
+        raise ValueError("Invalid memory flow event operation")
+    payload = _safe_payload(payload)
+    row = connection.execute(
+        """SELECT i.assignment_id,r.assignment_revision FROM flow_instances i
+             JOIN flow_roster_entries r ON r.id=i.assignment_id
+            WHERE i.id=? AND i.student_account_id IS NULL
+              AND i.receiver_user_id=? AND i.receiver_user_generation=?
+              AND r.receiver_user_id=? AND r.receiver_user_generation=?
+              AND r.status='active' AND r.binding_state='bound'
+              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+        (flow_instance_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+    node = connection.execute(
+        "SELECT id FROM node_instances WHERE id=? AND flow_instance_id=?", (node_instance_id, flow_instance_id),
+    ).fetchone()
+    if row is None or node is None or (assignment_revision is not None and row["assignment_revision"] != assignment_revision):
+        return None
+    created_at = utc_now_iso()
+    event_id = digest([user_id, user_generation, flow_instance_id, node_instance_id, event_type, operation_id, payload])
+    connection.execute(
+        """INSERT OR IGNORE INTO memory_flow_event_outbox
+           (id,event_id,student_account_id,user_id,user_generation,assignment_revision,
+            flow_instance_id,node_instance_id,event_type,occurred_at,payload_json,status,attempts,created_at)
+           VALUES (?,?,NULL,?,?,?,?,?,?,?,?,'pending',0,?)""",
+        (uuid.uuid4().hex, event_id, user_id, user_generation,
+         int(row["assignment_revision"]), flow_instance_id, node_instance_id, event_type,
+         occurred_at, json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False),
+         created_at),
+    )
+    return event_id
+
+
 def dispatch_pending(limit: int = 50) -> dict[str, int]:
     """Persist pending SQL rows in the JSON owner before acknowledging SQL delivery."""
     from app.core.database import get_connection as open_connection
@@ -115,16 +157,32 @@ def dispatch_pending(limit: int = 50) -> dict[str, int]:
     for row in pending:
         try:
             with open_connection() as connection:
-                identity = subject_key("student", row["student_account_id"], connection)
-                scope = memory_flow_sessions._session_scope(
-                    connection, int(row["student_account_id"]), row["flow_instance_id"])
+                if row["user_id"] and row["user_generation"]:
+                    identity = None
+                    scope = memory_flow_sessions._session_scope(
+                        connection, None, row["flow_instance_id"],
+                        user_id=row["user_id"], user_generation=row["user_generation"],
+                    )
+                else:
+                    identity = subject_key("student", row["student_account_id"], connection)
+                    scope = memory_flow_sessions._session_scope(
+                        connection, int(row["student_account_id"]), row["flow_instance_id"])
                 if scope is None or scope[2] != identity:
-                    raise ValueError("Memory flow event identity is stale")
+                    if not (row["user_id"] and row["user_generation"] and scope is not None
+                            and scope[0].get("userId") == row["user_id"]
+                            and scope[0].get("accountGeneration") == row["user_generation"]):
+                        raise ValueError("Memory flow event identity is stale")
                 session_ref, _path = memory_flow_sessions._session_path(scope[1], scope[0])
-            memory_flow_sessions.enqueue_memory_graph_event(
-                int(row["student_account_id"]), identity, session_ref, row["event_id"],
-                row["event_type"], row["occurred_at"], json.loads(row["payload_json"]),
-            )
+            if row["user_id"] and row["user_generation"]:
+                memory_flow_sessions.enqueue_memory_graph_event_for_user(
+                    row["user_id"], row["user_generation"], session_ref, row["event_id"],
+                    row["event_type"], row["occurred_at"], json.loads(row["payload_json"]),
+                )
+            else:
+                memory_flow_sessions.enqueue_memory_graph_event(
+                    int(row["student_account_id"]), identity, session_ref, row["event_id"],
+                    row["event_type"], row["occurred_at"], json.loads(row["payload_json"]),
+                )
             with open_connection() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 connection.execute(

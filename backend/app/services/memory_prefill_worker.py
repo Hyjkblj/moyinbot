@@ -24,7 +24,14 @@ async def run_one_memory_prefill_job(*, stop: asyncio.Event | None = None) -> bo
     try:
         from app.services.memory_consistency_runner import prefill_form
 
-        await prefill_form(job["node_instance_id"], int(job["student_account_id"]))
+        if job.get("user_id") and job.get("user_generation"):
+            from app.services.memory_consistency_runner import prefill_form_user
+
+            await prefill_form_user(
+                job["node_instance_id"], job["user_id"], job["user_generation"],
+            )
+        else:
+            await prefill_form(job["node_instance_id"], int(job["student_account_id"]))
         await asyncio.to_thread(memory_prefill_jobs.finish, job, "completed")
     except asyncio.CancelledError:
         await asyncio.to_thread(memory_prefill_jobs.finish, job, "queued")

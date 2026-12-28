@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.core.database import get_connection
 from app.domain.memory_fact_semantics import student_attribute_key
 from app.domain.memory_semantic_parts import requires_component_extraction
 from app.repositories import memory_agent_fill, memory_consistency
@@ -277,6 +278,42 @@ async def prefill_form(node_instance_id: str, account_id: int) -> str:
         await asyncio.to_thread(memory_agent_fill.apply_default_form_prefill, node_instance_id, account_id,
                                 snapshot["fingerprint"], matches)
     return instance_id
+
+
+async def prefill_form_user(node_instance_id: str, user_id: str, user_generation: str) -> str:
+    """Prepare a form for a canonical receiver without inventing a legacy account."""
+    mapped_snapshot = None
+    config = {"baseUrl": "", "apiKey": "", "model": "", "timeoutSeconds": 1}
+    if settings.assistant_chat_enabled:
+        try:
+            config = model_config()
+            config["timeoutSeconds"] = min(8, config["timeoutSeconds"])
+        except ValueError:
+            pass
+    snapshot = await asyncio.to_thread(
+        memory_agent_fill.read_default_form_prefill_user, node_instance_id, user_id, user_generation,
+    )
+    if snapshot is None:
+        with get_connection() as connection:
+            row = connection.execute(
+                "SELECT flow_instance_id FROM node_instances WHERE id=?", (node_instance_id,)
+            ).fetchone()
+        return str(row["flow_instance_id"]) if row else ""
+    try:
+        matches = await _prefill_matches(snapshot["task"], config)
+    except (OSError, ValueError, TimeoutError):
+        logger.warning("Canonical user form prefill matcher unavailable")
+        return ""
+    if matches:
+        await asyncio.to_thread(
+            memory_agent_fill.apply_default_form_prefill_user,
+            node_instance_id, user_id, user_generation, snapshot["fingerprint"], matches,
+        )
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT flow_instance_id FROM node_instances WHERE id=?", (node_instance_id,)
+        ).fetchone()
+    return str(row["flow_instance_id"]) if row else ""
 
 
 async def prefill_available_forms(

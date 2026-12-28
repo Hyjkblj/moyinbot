@@ -273,6 +273,8 @@ def _unified_candidates(connection, identity):
             continue
         item = {**item, "ref": key.rsplit("/", 1)[-1], "label": item.get("fieldLabel", item["label"]),
                 "context": row["flow_title"], "sourceDescription": "来源于本人已通过的流程记录",
+                "flowTitle": row["flow_title"], "nodeTitle": node.get("title") or row["node_key"],
+                "submittedAt": row["submitted_at"],
                 "sourceLocations": [(row["flow_id"], row["node_key"])],
                 "fingerprint": q.digest([record, verified]),
                 "memoryRef": key.rsplit("/", 1)[-1],

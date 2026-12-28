@@ -158,6 +158,63 @@ def _target_snapshot(connection, node_instance_id: str, account_id: int, field_i
     }
 
 
+def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, user_generation: str,
+                               *, default_prefill: bool = False):
+    """Resolve a writable form through the active canonical receiver assignment."""
+    row = connection.execute(
+        """SELECT f.id AS flow_id,f.owner_id,v.id AS version_id,
+                  i.id AS instance_id,i.status AS instance_status,
+                  n.id AS node_instance_id,n.node_key,n.status AS node_status,
+                  n.attempt_no,n.attempt_reset_no,r.assignment_revision
+             FROM node_instances n
+             JOIN flow_instances i ON i.id=n.flow_instance_id
+             JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
+             JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
+             JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+            WHERE n.id=? AND i.student_account_id IS NULL
+              AND i.receiver_user_id=? AND i.receiver_user_generation=?
+              AND r.receiver_user_id=? AND r.receiver_user_generation=?
+              AND r.status='active' AND r.binding_state='bound'
+              AND NOT EXISTS (SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+        (node_instance_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+    if row is None:
+        raise MemoryFillAccessError("当前节点不存在或无权访问")
+    identity = dict(row)
+    config = version_config(connection, row["version_id"])
+    node = node_by_key(config, row["node_key"])
+    deadline = effective_deadline(connection, row["instance_id"], row["version_id"], row["node_key"])
+    if (identity["instance_status"] != "in_progress"
+            or identity["node_status"] not in personal_filling.WRITABLE_STATES
+            or pending_node_status(node_is_ready(connection, row["instance_id"], config, row["node_key"]),
+                                   node.get("startAt"), deadline, kind=node["kind"]) != "available"):
+        raise MemoryFillConflict("当前节点不可填写")
+    if node["kind"] != "form":
+        raise MemoryFillConflict("当前节点不支持表单记忆填写")
+    draft = connection.execute(
+        "SELECT payload,memory_fill_json,revision FROM node_drafts WHERE node_instance_id=?",
+        (node_instance_id,),
+    ).fetchone()
+    payload = _json_object(draft["payload"]) if draft else {}
+    revision = int(draft["revision"] if draft else 0)
+    form_fields = normalize_form_fields(node.get("infoFields", []))
+    field_ids = [field["id"] for field in form_fields
+                 if field["type"] in {"text", "textarea"} and field["id"] not in payload]
+    fields = [{"fieldId": field["id"], "answerKey": field["answerKey"],
+               "fieldLabel": field["label"], "dataType": "text", "formField": field}
+              for field in form_fields if field["id"] in field_ids
+              and sum(other["answerKey"] == field["answerKey"] for other in form_fields) == 1]
+    identity.update(user_id=user_id, user_generation=user_generation)
+    target = {"kind": "form", "fields": fields, "workbook": None, "node": node,
+              "identity": identity, "flowVersionId": row["version_id"],
+              "attemptNo": int(row["attempt_no"]), "draftRevision": revision,
+              "payload": payload, "memoryFillJson": _json_object(draft["memory_fill_json"] if draft else None)}
+    target["targetHash"] = memory_queries.digest([
+        identity, node, deadline, revision, payload, None,
+    ])
+    return target
+
+
 def _empty(value) -> bool:
     return (value is None or isinstance(value, str) and not value.strip()
             or isinstance(value, dict) and not any(value.values()))
@@ -1015,6 +1072,51 @@ def _default_prefill_snapshot(connection, node_instance_id, account_id):
     return target, memory["items"], fingerprint
 
 
+def _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation):
+    target = _canonical_target_snapshot(connection, node_instance_id, user_id, user_generation,
+                                       default_prefill=True)
+    if not target["fields"]:
+        return None
+    from app.repositories import content_template_sources
+
+    identity = content_template_sources.access_user(
+        connection, target["identity"]["instance_id"], user_id, user_generation, "_flow",
+    )
+    candidates, complete = content_template_sources.read_candidates(connection, identity)
+    if not complete or not candidates:
+        return None
+    row = connection.execute("SELECT name FROM flows WHERE id=?", (target["identity"]["flow_id"],)).fetchone()
+    if row is None:
+        return None
+    target["flowTitle"] = row["name"]
+    memories = []
+    for index, item in enumerate(candidates, 1):
+        if not isinstance(item.get("value"), str) or not item["value"].strip():
+            continue
+        memories.append({
+            "ref": item.get("ref") or f"m{index}", "memoryRef": item.get("memoryRef"),
+            "label": item.get("fieldLabel") or item.get("label"), "value": item["value"],
+            "flowTitle": item.get("flowTitle") or item.get("context") or row["name"],
+            "nodeTitle": item.get("nodeTitle") or "流程记录",
+            "submittedAt": item.get("submittedAt") or "时间未记录",
+            "status": item.get("status", "active"), "revision": item.get("revision", 1),
+            "memoryType": item.get("memoryType"), "memoryKind": item.get("memoryKind"),
+            "sourceRefs": item.get("sourceRefs", []), "sourceVersions": item.get("sourceVersions", []),
+            "documentSource": item.get("documentSource"),
+        })
+    if not memories:
+        return None
+    task = {
+        "flowTitle": target["flowTitle"], "nodeTitle": target["node"].get("title") or "",
+        "fields": [{"ref": f"f{index}", "label": field["fieldLabel"]}
+                   for index, field in enumerate(target["fields"], 1)],
+        "memories": [{key: memory[key] for key in ("ref", "label", "value", "flowTitle", "nodeTitle")}
+                     for memory in memories],
+    }
+    fingerprint = memory_queries.digest([target["targetHash"], identity["sourceHash"], task, memories, complete])
+    return target, memories, fingerprint
+
+
 def _verified_semantic_prefill(match, memories, target_label: str):
     if not isinstance(match, dict) or set(match) != {"sources"}:
         return None
@@ -1100,6 +1202,92 @@ def apply_default_form_prefill(node_instance_id: str, account_id: int, fingerpri
                     + (" · " + item["documentSource"] if item.get("documentSource") else ""),
             }
         _save_prefilled_fields(connection, target, options)
+
+
+def _save_prefilled_fields_for_user(connection, target, options, user_id: str, user_generation: str):
+    if not options:
+        return
+    payload, metadata = target["payload"], target["memoryFillJson"]
+    now = utc_now_iso()
+    operation_id = uuid.uuid4().hex
+    for field in target["fields"]:
+        option = options.get(field["fieldId"])
+        if option is None:
+            continue
+        payload[field["answerKey"]] = option["value"]
+        metadata[field["fieldId"]] = {**_fill_lineage(field, option), "operationId": operation_id, "filledAt": now}
+    _write_filled_draft(connection, target["identity"]["node_instance_id"], payload, metadata,
+                        target["draftRevision"] + 1, now)
+    from app.repositories.memory_flow_event_outbox import enqueue_event_for_user
+    from app.repositories.memory_flow_sessions import graph_relation_refs_for_user
+
+    selected = [options[field["fieldId"]] for field in target["fields"] if field["fieldId"] in options]
+    memory_refs = sorted({item["memoryRef"] for item in selected if item.get("memoryRef")})
+    relation_refs = graph_relation_refs_for_user(user_id, user_generation, memory_refs)
+    enqueue_event_for_user(
+        connection, user_id=user_id, user_generation=user_generation,
+        flow_instance_id=target["identity"]["instance_id"],
+        node_instance_id=target["identity"]["node_instance_id"],
+        event_type="memory.prefill_applied", operation_id=operation_id, occurred_at=now,
+        assignment_revision=target["identity"].get("assignment_revision"),
+        payload={
+            "operationId": operation_id, "useKind": "prefill", "countsAsAcceptedUse": False,
+            "memoryRefs": memory_refs,
+            "memoryRevisions": {item["memoryRef"]: item["revision"] for item in selected if item.get("memoryRef")},
+            "sourceSessionRefs": sorted({ref for item in selected for ref in item.get("sourceRefs", [])}),
+            "relationRefs": relation_refs,
+            "fields": [_flow_event_field(item) for item in selected],
+            "target": {"kind": "draft", "flowInstanceId": target["identity"]["instance_id"],
+                       "nodeInstanceId": target["identity"]["node_instance_id"],
+                       "draftRevision": target["draftRevision"] + 1},
+        },
+    )
+    if target["identity"]["node_status"] != "rejected":
+        connection.execute("UPDATE node_instances SET status='draft' WHERE id=?",
+                           (target["identity"]["node_instance_id"],))
+
+
+@command(read_only=True)
+def read_default_form_prefill_user(node_instance_id: str, user_id: str, user_generation: str) -> dict | None:
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        snapshot = _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation)
+        if snapshot is None:
+            return None
+        target, memories, fingerprint = snapshot
+        return {"fingerprint": fingerprint, "task": {
+            "flowTitle": target["flowTitle"], "nodeTitle": target["node"].get("title") or "",
+            "fields": [{"ref": f"f{index}", "label": field["fieldLabel"]}
+                       for index, field in enumerate(target["fields"], 1)],
+            "memories": [{key: memory[key] for key in ("ref", "label", "value", "flowTitle", "nodeTitle")}
+                         for memory in memories],
+        }}
+
+
+@command
+def apply_default_form_prefill_user(node_instance_id: str, user_id: str, user_generation: str,
+                                    fingerprint: str, matches: dict) -> None:
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        snapshot = _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation)
+        if snapshot is None or fingerprint != snapshot[2]:
+            return
+        target, memories, _ = snapshot
+        options = {}
+        for index, field in enumerate(target["fields"], 1):
+            resolved = _verified_semantic_prefill(matches.get(f"f{index}"), memories, field["fieldLabel"])
+            if resolved is None:
+                continue
+            item, value = resolved
+            if not _fits_text_field(value, field["formField"]):
+                continue
+            options[field["fieldId"]] = {
+                **item, "fieldId": field["fieldId"], "value": value,
+                "valueHash": _draft_value_hash(value),
+                "sourceDescription": _form_source_description(item["flowTitle"], item["label"], item["submittedAt"])
+                    + (" · " + item["documentSource"] if item.get("documentSource") else ""),
+            }
+        _save_prefilled_fields_for_user(connection, target, options, user_id, user_generation)
 
 
 def _commit_application(

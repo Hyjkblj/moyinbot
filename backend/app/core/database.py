@@ -343,7 +343,10 @@ CREATE TABLE IF NOT EXISTS node_drafts (
 CREATE TABLE IF NOT EXISTS memory_prefill_jobs (
     id TEXT PRIMARY KEY,
     node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
-    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+    user_id TEXT,
+    user_generation TEXT,
+    assignment_revision INTEGER,
     attempt_no INTEGER NOT NULL CHECK(attempt_no >= 0),
     status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed')),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
@@ -351,16 +354,24 @@ CREATE TABLE IF NOT EXISTS memory_prefill_jobs (
     lease_until TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(node_instance_id, student_account_id, attempt_no)
+    UNIQUE(node_instance_id, student_account_id, attempt_no),
+    CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+    CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_prefill_queue
     ON memory_prefill_jobs(status, lease_until, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_prefill_user_attempt
+    ON memory_prefill_jobs(node_instance_id, user_id, user_generation, attempt_no)
+    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_fill_operations (
     id TEXT PRIMARY KEY,
     operation_id TEXT NOT NULL,
     node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
-    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+    user_id TEXT,
+    user_generation TEXT,
+    assignment_revision INTEGER,
     operation_kind TEXT NOT NULL CHECK(operation_kind IN ('form', 'workbook')),
     status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'ready', 'applied', 'failed', 'cancelled', 'expired')),
     request_json TEXT NOT NULL,
@@ -374,14 +385,22 @@ CREATE TABLE IF NOT EXISTS memory_fill_operations (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    UNIQUE(node_instance_id, student_account_id, operation_id)
+    UNIQUE(node_instance_id, student_account_id, operation_id),
+    CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+    CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_fill_queue ON memory_fill_operations(status, lease_until, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_user_operation
+    ON memory_fill_operations(node_instance_id, user_id, user_generation, operation_id)
+    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
     id TEXT PRIMARY KEY,
     node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
-    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+    user_id TEXT,
+    user_generation TEXT,
+    assignment_revision INTEGER,
     operation_id TEXT NOT NULL,
     request_json TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed')),
@@ -390,15 +409,23 @@ CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
     lease_until TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(node_instance_id, student_account_id, operation_id)
+    UNIQUE(node_instance_id, student_account_id, operation_id),
+    CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+    CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue
     ON memory_fill_apply_jobs(status, lease_until, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_apply_user_operation
+    ON memory_fill_apply_jobs(node_instance_id, user_id, user_generation, operation_id)
+    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_flow_event_outbox (
     id TEXT PRIMARY KEY,
     event_id TEXT NOT NULL UNIQUE,
-    student_account_id INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+    student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+    user_id TEXT,
+    user_generation TEXT,
+    assignment_revision INTEGER,
     flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
     node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
     event_type TEXT NOT NULL CHECK(event_type IN (
@@ -409,7 +436,9 @@ CREATE TABLE IF NOT EXISTS memory_flow_event_outbox (
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'delivered')),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
     created_at TEXT NOT NULL,
-    delivered_at TEXT
+    delivered_at TEXT,
+    CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+    CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_flow_event_outbox_delivery
     ON memory_flow_event_outbox(status, created_at, id);
@@ -831,6 +860,136 @@ def _apply_memory_fill_migration(connection: sqlite3.Connection) -> None:
                            (migration_id, datetime.now(UTC).isoformat()))
 
 
+def _apply_unified_memory_fill_identity_migration(connection: sqlite3.Connection) -> None:
+    """Make memory-fill queues addressable by a canonical user generation.
+
+    Existing deployments created these tables with a non-null legacy student FK.
+    Rebuild only those tables, copy every existing column, and leave old rows on
+    the compatibility path. No student account is synthesized for new rows.
+    """
+    migration_id = "20261228_unified_memory_fill_identity"
+    definitions = {
+        "memory_prefill_jobs": """
+            CREATE TABLE memory_prefill_jobs (
+                id TEXT PRIMARY KEY,
+                node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+                student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+                user_id TEXT, user_generation TEXT, assignment_revision INTEGER,
+                attempt_no INTEGER NOT NULL CHECK(attempt_no >= 0),
+                status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+                lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                UNIQUE(node_instance_id, student_account_id, attempt_no),
+                CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+                CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
+            )""",
+        "memory_fill_operations": """
+            CREATE TABLE memory_fill_operations (
+                id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
+                node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+                student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+                user_id TEXT, user_generation TEXT, assignment_revision INTEGER,
+                operation_kind TEXT NOT NULL CHECK(operation_kind IN ('form','workbook')),
+                status TEXT NOT NULL CHECK(status IN ('queued','running','ready','applied','failed','cancelled','expired')),
+                request_json TEXT NOT NULL, scope_json TEXT NOT NULL, preview_json TEXT, receipt_json TEXT,
+                lease_token TEXT, lease_until TEXT, error_code TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+                UNIQUE(node_instance_id, student_account_id, operation_id),
+                CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+                CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
+            )""",
+        "memory_fill_apply_jobs": """
+            CREATE TABLE memory_fill_apply_jobs (
+                id TEXT PRIMARY KEY,
+                node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+                student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+                user_id TEXT, user_generation TEXT, assignment_revision INTEGER,
+                operation_id TEXT NOT NULL, request_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0), lease_token TEXT, lease_until TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                UNIQUE(node_instance_id, student_account_id, operation_id),
+                CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+                CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
+            )""",
+        "memory_flow_event_outbox": """
+            CREATE TABLE memory_flow_event_outbox (
+                id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE,
+                student_account_id INTEGER REFERENCES student_accounts(id) ON DELETE CASCADE,
+                user_id TEXT, user_generation TEXT, assignment_revision INTEGER,
+                flow_instance_id TEXT NOT NULL REFERENCES flow_instances(id) ON DELETE CASCADE,
+                node_instance_id TEXT NOT NULL REFERENCES node_instances(id) ON DELETE CASCADE,
+                event_type TEXT NOT NULL CHECK(event_type IN ('memory.prefill_applied','memory.prefill_replaced','memory.reference_accepted')),
+                occurred_at TEXT NOT NULL, payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','delivered')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0), created_at TEXT NOT NULL, delivered_at TEXT,
+                CHECK ((user_id IS NULL) = (user_generation IS NULL)),
+                CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
+            )""",
+    }
+    for table, create_sql in definitions.items():
+        columns = {row["name"]: row for row in connection.execute(f'PRAGMA table_info("{table}")')}
+        if not columns:
+            continue
+        if "user_id" in columns and columns["student_account_id"]["notnull"] == 0:
+            continue
+        temp = table + "__legacy_identity"
+        connection.execute(f'DROP TABLE IF EXISTS "{temp}"')
+        indexes = [row["name"] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (table,)
+        )]
+        for index in indexes:
+            connection.execute(f'DROP INDEX IF EXISTS "{index}"')
+        connection.execute(f'ALTER TABLE "{table}" RENAME TO "{temp}"')
+        connection.execute(create_sql)
+        new_columns = {row["name"] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+        copied = [name for name in columns if name in new_columns]
+        names = ",".join(f'"{name}"' for name in copied)
+        connection.execute(f'INSERT INTO "{table}" ({names}) SELECT {names} FROM "{temp}"')
+        connection.execute(f'DROP TABLE "{temp}"')
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_prefill_user_attempt "
+        "ON memory_prefill_jobs(node_instance_id,user_id,user_generation,attempt_no) "
+        "WHERE user_id IS NOT NULL AND user_generation IS NOT NULL"
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_user_operation "
+        "ON memory_fill_operations(node_instance_id,user_id,user_generation,operation_id) "
+        "WHERE user_id IS NOT NULL AND user_generation IS NOT NULL"
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_apply_user_operation "
+        "ON memory_fill_apply_jobs(node_instance_id,user_id,user_generation,operation_id) "
+        "WHERE user_id IS NOT NULL AND user_generation IS NOT NULL"
+    )
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_prefill_queue ON memory_prefill_jobs(status,lease_until,created_at)")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_fill_queue ON memory_fill_operations(status,lease_until,created_at)")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue ON memory_fill_apply_jobs(status,lease_until,created_at)")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_flow_event_outbox_delivery ON memory_flow_event_outbox(status,created_at,id)")
+    connection.execute(
+        "UPDATE memory_prefill_jobs SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
+        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_prefill_jobs.node_instance_id)) "
+        "WHERE assignment_revision IS NULL"
+    )
+    connection.execute(
+        "UPDATE memory_fill_operations SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
+        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_operations.node_instance_id)) "
+        "WHERE assignment_revision IS NULL"
+    )
+    connection.execute(
+        "UPDATE memory_fill_apply_jobs SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
+        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_apply_jobs.node_instance_id)) "
+        "WHERE assignment_revision IS NULL"
+    )
+    connection.execute(
+        "UPDATE memory_flow_event_outbox SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
+        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=memory_flow_event_outbox.flow_instance_id) "
+        "WHERE assignment_revision IS NULL"
+    )
+    connection.execute("INSERT OR IGNORE INTO schema_migrations (id,applied_at) VALUES (?,?)",
+                       (migration_id, datetime.now(UTC).isoformat()))
+
+
 def _apply_flow_authoring_migration(connection: sqlite3.Connection) -> None:
     """Move document authoring metadata into the native flows table.
 
@@ -1001,6 +1160,7 @@ def initialize_database() -> None:
         _apply_manual_review_operation_migration(connection)
         _apply_answer_sheet_context_migration(connection)
         _apply_memory_fill_migration(connection)
+        _apply_unified_memory_fill_identity_migration(connection)
         _apply_flow_authoring_migration(connection)
         _apply_flow_authoring_metadata_compaction(connection)
         from app.core.psychology_removal_migration import remove_psychology_workflows

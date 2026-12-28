@@ -314,9 +314,11 @@ def get_instance(instance_id: str, student_id: int | None = None, *, receiver: d
                    d.revision AS draft_revision, s.payload_snapshot AS submission_payload,
                    s.id AS submission_id, s.memory_fill_json AS submission_memory_fill_json,
                    (SELECT p.status FROM memory_prefill_jobs p
-                    WHERE p.node_instance_id=n.id AND p.student_account_id=COALESCE(i.student_account_id,
-                      (SELECT a.id FROM student_accounts a WHERE a.user_id=i.receiver_user_id
-                        AND a.user_generation=i.receiver_user_generation))
+                    WHERE p.node_instance_id=n.id
+                      AND ((i.student_account_id IS NOT NULL AND p.student_account_id=i.student_account_id)
+                           OR (i.student_account_id IS NULL AND p.student_account_id IS NULL
+                               AND p.user_id=i.receiver_user_id
+                               AND p.user_generation=i.receiver_user_generation))
                       AND p.attempt_no=n.attempt_no) AS memory_prefill_status,
                    j.status AS audit_job_status, j.attempt_count AS audit_attempt_count,
                    j.result_json AS audit_result_json,

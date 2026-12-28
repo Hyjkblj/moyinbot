@@ -37,6 +37,13 @@ Remove account-source eligibility from personal-memory prefill and consistency r
 5. Route consistency snapshot, worker claim/finish, confirmation and review transition capture through the same canonical owner.
 6. Update audit documentation and tests for two unrelated users, legacy-ID collision, no legacy student FK, revocation, generation change, stale content/attempt, duplicate operation and worker lease recovery.
 
+## Implementation record: automatic form prefill slice
+
+- The four durable memory-fill tables now accept nullable legacy ownership plus an all-or-nothing `user_id`/`user_generation` pair and `assignment_revision`. Canonical partial unique indexes prevent duplicate jobs and operations. Existing non-null-FK tables are rebuilt idempotently and existing rows are copied without synthesizing user accounts.
+- Unified flow entry and branch unlock enqueue form prefill through the active bound receiver pair when `student_account_id` is null. The worker re-resolves the assignment, generation, published version, node availability and current draft before reading or writing.
+- Canonical prefill reads only the existing verified unified-task memory projection, applies the same bounded semantic matcher and text-field checks, writes the draft, and emits a user-owned memory outbox event. The event dispatcher and graph lifecycle owner now handle canonical rows without a legacy FK.
+- Legacy account-backed queue, source and worker behavior remains available as a compatibility adapter. Explicit preview/apply, workbook stages and consistency review are not yet migrated.
+
 ## Acceptance evidence
 
 - User A with a unified assignment and no `student_account_id` can receive a valid personal prefill and pass the same configured consistency steps as an equivalent legacy-backed user.

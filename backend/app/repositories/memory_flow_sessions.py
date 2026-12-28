@@ -653,6 +653,22 @@ def graph_relation_refs_for_memories(account_id: int, memory_refs: list[str]) ->
     return sorted(refs)
 
 
+def graph_relation_refs_for_user(user_id: str, user_generation: str, memory_refs: list[str]) -> list[str]:
+    from app.repositories.users import resolve_user_subject
+
+    identity = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    selected = set(memory_refs)
+    if len(selected) < 2:
+        return []
+    refs = []
+    for key, relation in current_state().scan(f"subjects/{identity}/memoryAgent/relations/"):
+        if (isinstance(relation, dict) and relation.get("leftMemoryRef") in selected
+                and relation.get("rightMemoryRef") in selected
+                and isinstance(relation.get("entityGraph"), dict)):
+            refs.append(key.rsplit("/", 1)[-1])
+    return sorted(refs)
+
+
 def _capture_memory_graph_event(item):
     subject_identity = item["subjectKey"]
     try:
@@ -706,6 +722,20 @@ def enqueue_memory_graph_event(account_id: int, expected_subject_identity: str, 
         raise ValueError("Student identity generation changed")
     if not isinstance(event_id, str) or len(event_id) != 64:
         raise ValueError("Invalid durable Memory event id")
+    return bool(queue_memory_graph_event(identity, [session_ref], event_type, event_id,
+                                         occurred_at, payload))
+
+
+@command
+def enqueue_memory_graph_event_for_user(user_id: str, user_generation: str, session_ref: str,
+                                        event_id: str, event_type: str, occurred_at: str,
+                                        payload: dict[str, Any]) -> bool:
+    """Transfer a canonical user's memory event without an account FK."""
+    from app.repositories.users import resolve_user_subject
+
+    if not isinstance(event_id, str) or len(event_id) != 64:
+        raise ValueError("Invalid durable Memory event id")
+    identity = resolve_user_subject(user_id, user_generation)["subjectKey"]
     return bool(queue_memory_graph_event(identity, [session_ref], event_type, event_id,
                                          occurred_at, payload))
 

@@ -95,12 +95,17 @@ def advance_downstream(
             )
             statuses[node_key] = next_status
     instance = connection.execute(
-        "SELECT student_account_id FROM flow_instances WHERE id=?", (instance_id,),
+        "SELECT student_account_id,receiver_user_id,receiver_user_generation FROM flow_instances WHERE id=?", (instance_id,),
     ).fetchone()
-    if instance is not None and instance["student_account_id"] is not None:
-        from app.repositories.memory_prefill_jobs import enqueue_available
+    if instance is not None:
+        from app.repositories.memory_prefill_jobs import enqueue_available, enqueue_available_user
 
-        enqueue_available(connection, instance_id, int(instance["student_account_id"]), config)
+        if instance["student_account_id"] is not None:
+            enqueue_available(connection, instance_id, int(instance["student_account_id"]), config)
+        elif instance["receiver_user_id"] and instance["receiver_user_generation"]:
+            enqueue_available_user(
+                connection, instance_id, instance["receiver_user_id"], instance["receiver_user_generation"], config,
+            )
 
 
 def complete_flow_if_ready(connection, instance_id: str, now: str) -> None:
