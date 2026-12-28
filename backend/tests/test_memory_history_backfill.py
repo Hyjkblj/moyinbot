@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core import extension_state, unified_memory_migration
+from app.core import extension_state, private_task_migration, unified_memory_migration
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
-from app.repositories import memory_history_backfill as backfill
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
+from app.repositories import memory_history_backfill as backfill, users
 from test_memory_agent_integration import IsolatedOwner
 
 DATE = "2026-01-01T00:00:00Z"
@@ -20,6 +20,8 @@ def backfill_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", settings.database_path)
     with closing(get_connection()) as db, db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+    private_task_migration.migrate_private_tasks()
     unified_memory_migration.migrate_unified_memory()
     with closing(get_connection()) as db, db:
         config = '{"nodes":[],"edges":[]}'
@@ -99,6 +101,51 @@ def test_periodic_discovery_keeps_preview_read_only(backfill_environment, monkey
     assert len(coverage["runs"]) == 1
     assert coverage["runs"][0]["status"] == "preview"
     assert coverage["runs"][0]["processed"] == 0
+
+
+def test_worker_discovery_includes_a_unified_receiver_without_a_legacy_student_fk(
+    backfill_environment,
+):
+    with closing(get_connection()) as db, db:
+        db.execute(
+            "INSERT INTO teacher_accounts(id,employee_no,name,password_hash,created_at,updated_at) "
+            "VALUES (2,'T-2','unified receiver','-',?,?)",
+            (DATE, DATE),
+        )
+        subject = extension_state.subject_key("teacher", 2, db)
+    identity = users.ensure_mapping("teacher", 2, subject)
+    with closing(get_connection()) as db, db:
+        db.execute(
+            "INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,"
+            "status,published_by,published_at) VALUES ('version-unified','flow',4,?,'hu','published','1',?)",
+            ('{"nodes":[],"edges":[]}', DATE),
+        )
+        cursor = db.execute(
+            "INSERT INTO flow_roster_entries(flow_id,student_no,name,status,created_at,updated_at,"
+            "updated_by,receiver_user_id,receiver_user_generation,binding_state,assignment_revision,received_at) "
+            "VALUES ('flow',NULL,'unified receiver','active',?,?,'1',?,?,'bound',1,?)",
+            (DATE, DATE, identity["userId"], identity["userGeneration"], DATE),
+        )
+        db.execute(
+            "INSERT INTO flow_instances(id,flow_version_id,student_account_id,status,started_at,"
+            "completed_at,last_active_at,assignment_id,receiver_user_id,receiver_user_generation) "
+            "VALUES ('unified-completed-flow','version-unified',NULL,'completed',?,?,?, ?,?,?)",
+            (DATE, "2026-11-30T00:00:00Z", DATE, cursor.lastrowid,
+             identity["userId"], identity["userGeneration"]),
+        )
+        assert db.execute(
+            "SELECT i.id FROM flow_instances i JOIN flow_roster_entries r ON r.id=i.assignment_id "
+            "JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id "
+            "WHERE i.student_account_id IS NULL AND i.receiver_user_id=? "
+            "AND i.receiver_user_generation=? AND i.status='completed' AND f.kind='normal' "
+            "AND r.status='active' AND r.binding_state='bound'",
+            (identity["userId"], identity["userGeneration"]),
+        ).fetchone()
+
+    assert backfill._discover_unified_backfill_subjects("2026-12-02T00:00:00Z", 10) == (1, 0)
+    result = backfill.discover_backfill_subjects(cutoff="2026-12-02T00:00:00Z")
+
+    assert result["started"] == 2
 
 
 def test_unified_preview_excludes_undelivered_events(backfill_environment):

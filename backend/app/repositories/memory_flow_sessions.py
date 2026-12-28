@@ -161,7 +161,22 @@ def _session_scope(connection, account_id: int | None, instance_id: str, *,
             "userId": str(account_id),
             "accountGeneration": hashlib.sha256(str(account["created_at"]).encode("utf-8")).hexdigest()[:24],
         }
-    if account_id is not None:
+    if user_id is not None and user_generation is not None:
+        instance_predicate = """(
+             i.student_account_id = ? OR (
+                 i.student_account_id IS NULL
+                 AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+                 AND EXISTS (
+                     SELECT 1 FROM flow_roster_entries r
+                     WHERE r.id=i.assignment_id AND r.flow_id=v.flow_id
+                       AND r.status='active' AND r.binding_state='bound'
+                       AND r.receiver_user_id=i.receiver_user_id
+                       AND r.receiver_user_generation=i.receiver_user_generation
+                 )
+             )
+        )"""
+        instance_params = (instance_id, account_id, user_id, user_generation)
+    elif account_id is not None:
         instance_predicate = "i.student_account_id = ?"
         instance_params = (instance_id, account_id)
     else:
