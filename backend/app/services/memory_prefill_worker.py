@@ -29,6 +29,7 @@ async def run_one_memory_prefill_job(*, stop: asyncio.Event | None = None) -> bo
 
             await prefill_form_user(
                 job["node_instance_id"], job["user_id"], job["user_generation"],
+                job.get("assignment_revision"),
             )
         else:
             await prefill_form(job["node_instance_id"], int(job["student_account_id"]))

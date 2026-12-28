@@ -44,6 +44,13 @@ Remove account-source eligibility from personal-memory prefill and consistency r
 - Canonical prefill reads only the existing verified unified-task memory projection, applies the same bounded semantic matcher and text-field checks, writes the draft, and emits a user-owned memory outbox event. The event dispatcher and graph lifecycle owner now handle canonical rows without a legacy FK.
 - Legacy account-backed queue, source and worker behavior remains available as a compatibility adapter. Explicit preview/apply, workbook stages and consistency review are not yet migrated.
 
+## Implementation record: explicit form fill and consistency slice
+
+- Explicit form memory-fill preview, read, cancel and apply now accept a canonical receiver session. The operation scope, target hash, source revisions, assignment revision, draft revision and idempotent receipt remain bound to the current user pair. A stale/revoked/reassigned target cannot apply the old plan. Workbook preview/apply remains explicitly unavailable for canonical users until its artifact owner is migrated.
+- Canonical submitted drafts carry the same lineage and accepted-use event as legacy drafts. Submission capture and the memory outbox can use the canonical receiver pair, including a receiver who has no legacy student FK.
+- Consistency jobs now resolve either a validated student FK or a validated canonical receiver assignment. Their memory snapshot admits the existing verified unified-task projection, reviews both legacy and receiver-owned files, and review transition capture preserves the canonical user pair. Confirmation receipts can be stored under the pair and are checked against assignment revision and current submission fingerprints.
+- The legacy numeric adapters are retained; they are not used to authorize canonical rows.
+
 ## Acceptance evidence
 
 - User A with a unified assignment and no `student_account_id` can receive a valid personal prefill and pass the same configured consistency steps as an equivalent legacy-backed user.

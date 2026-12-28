@@ -237,6 +237,37 @@ def read_global_variable_collection(
     """Read one snapshot for a server-authorized OA target and purpose."""
     if purpose not in {"audit", "form_prefill", "workbook_prefill", "content_display"}:
         raise ValueError("Unsupported global variable collection purpose")
+    if target["student_account_id"] is None:
+        user_id = target["receiver_user_id"]
+        generation = target["receiver_user_generation"]
+        if not isinstance(user_id, str) or not isinstance(generation, str):
+            raise queries.MemoryAccessError("forbidden")
+        from app.repositories.users import resolve_user_subject
+        from app.repositories.content_template_sources import _unified_candidates
+
+        try:
+            subject_record = resolve_user_subject(user_id, generation)
+        except (ValueError, KeyError) as exc:
+            raise queries.MemoryAccessError("forbidden") from exc
+        subject = subject_record["subjectKey"]
+        identity = {
+            "subject": subject,
+            "account": {"id": None, "user_id": user_id, "user_generation": generation},
+            "version": {"owner_id": target["owner_id"], "flow_id": target["flow_id"],
+                        "flow_name": target["flow_title"]},
+        }
+        items, complete = _unified_candidates(connection, identity)
+        if purpose in {"form_prefill", "workbook_prefill"}:
+            current_flow = target["flow_id"]
+            items = [item for item in items if current_flow not in {
+                location[0] for location in item.get("sourceLocations", []) if isinstance(location, (list, tuple))
+            }]
+        fingerprint = digest([subject, purpose, items, complete, target["assignment_revision"]])
+        return {
+            "collectionType": "student_global_variables", "schemaVersion": 1, "purpose": purpose,
+            "items": items, "coverage": "complete" if complete else "partial",
+            "snapshotFingerprint": fingerprint, "complete": complete, "fingerprint": fingerprint,
+        }
     try:
         current_subject = subject_key("student", target["student_account_id"], connection)
     except ValueError as exc:

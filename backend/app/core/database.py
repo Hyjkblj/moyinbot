@@ -360,9 +360,6 @@ CREATE TABLE IF NOT EXISTS memory_prefill_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_prefill_queue
     ON memory_prefill_jobs(status, lease_until, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_prefill_user_attempt
-    ON memory_prefill_jobs(node_instance_id, user_id, user_generation, attempt_no)
-    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_fill_operations (
     id TEXT PRIMARY KEY,
@@ -390,9 +387,6 @@ CREATE TABLE IF NOT EXISTS memory_fill_operations (
     CHECK (student_account_id IS NOT NULL OR user_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_fill_queue ON memory_fill_operations(status, lease_until, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_user_operation
-    ON memory_fill_operations(node_instance_id, user_id, user_generation, operation_id)
-    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
     id TEXT PRIMARY KEY,
@@ -415,9 +409,6 @@ CREATE TABLE IF NOT EXISTS memory_fill_apply_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue
     ON memory_fill_apply_jobs(status, lease_until, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_fill_apply_user_operation
-    ON memory_fill_apply_jobs(node_instance_id, user_id, user_generation, operation_id)
-    WHERE user_id IS NOT NULL AND user_generation IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memory_flow_event_outbox (
     id TEXT PRIMARY KEY,
@@ -634,6 +625,7 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_insert
 AFTER INSERT ON memory_flow_event_outbox
+WHEN NEW.student_account_id IS NOT NULL
 BEGIN
     INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
     VALUES(NEW.student_account_id);
@@ -664,7 +656,8 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_update
 AFTER UPDATE OF status,payload_json ON memory_flow_event_outbox
-WHEN OLD.status!=NEW.status OR OLD.payload_json!=NEW.payload_json
+WHEN (OLD.status!=NEW.status OR OLD.payload_json!=NEW.payload_json)
+  AND NEW.student_account_id IS NOT NULL
 BEGIN
     INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
     VALUES(NEW.student_account_id);
@@ -677,6 +670,7 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS memory_graph_outbox_delete
 AFTER DELETE ON memory_flow_event_outbox
+WHEN OLD.student_account_id IS NOT NULL
 BEGIN
     INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
     VALUES(OLD.student_account_id);
@@ -966,6 +960,49 @@ def _apply_unified_memory_fill_identity_migration(connection: sqlite3.Connection
     connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_fill_queue ON memory_fill_operations(status,lease_until,created_at)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_fill_apply_queue ON memory_fill_apply_jobs(status,lease_until,created_at)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_memory_flow_event_outbox_delivery ON memory_flow_event_outbox(status,created_at,id)")
+    connection.execute("DROP TRIGGER IF EXISTS memory_graph_outbox_insert")
+    connection.execute("DROP TRIGGER IF EXISTS memory_graph_outbox_update")
+    connection.execute("DROP TRIGGER IF EXISTS memory_graph_outbox_delete")
+    connection.execute(
+        """CREATE TRIGGER memory_graph_outbox_insert
+           AFTER INSERT ON memory_flow_event_outbox
+           WHEN NEW.student_account_id IS NOT NULL
+           BEGIN
+             INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+             VALUES(NEW.student_account_id);
+             UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1,
+                 privacy_fence_revision=privacy_fence_revision+CASE
+                   WHEN NEW.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+             WHERE student_account_id=NEW.student_account_id;
+           END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER memory_graph_outbox_update
+           AFTER UPDATE OF status,payload_json ON memory_flow_event_outbox
+           WHEN (OLD.status!=NEW.status OR OLD.payload_json!=NEW.payload_json)
+                AND NEW.student_account_id IS NOT NULL
+           BEGIN
+             INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+             VALUES(NEW.student_account_id);
+             UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1,
+                 privacy_fence_revision=privacy_fence_revision+CASE
+                   WHEN NEW.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+             WHERE student_account_id=NEW.student_account_id;
+           END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER memory_graph_outbox_delete
+           AFTER DELETE ON memory_flow_event_outbox
+           WHEN OLD.student_account_id IS NOT NULL
+           BEGIN
+             INSERT OR IGNORE INTO student_memory_graph_revisions(student_account_id)
+             VALUES(OLD.student_account_id);
+             UPDATE student_memory_graph_revisions SET graph_revision=graph_revision+1,
+                 privacy_fence_revision=privacy_fence_revision+CASE
+                   WHEN OLD.event_type='memory.source_invalidated' THEN 1 ELSE 0 END
+             WHERE student_account_id=OLD.student_account_id;
+           END"""
+    )
     connection.execute(
         "UPDATE memory_prefill_jobs SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
         "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_prefill_jobs.node_instance_id)) "

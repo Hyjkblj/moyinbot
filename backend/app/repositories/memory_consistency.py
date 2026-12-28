@@ -44,16 +44,19 @@ def _context(connection, job_id):
     return connection.execute(
         """SELECT j.*, s.payload_snapshot, s.memory_fill_json, s.attempt_no,
                   s.status AS submission_status, n.attempt_no AS current_attempt, n.attempt_reset_no,
-                  n.status AS node_status, i.id AS instance_id, i.student_account_id, i.flow_version_id,
+                  n.status AS node_status, i.id AS instance_id, i.student_account_id,
+                  i.receiver_user_id, i.receiver_user_generation, i.flow_version_id,
                   i.status AS instance_status, v.status AS version_status, f.owner_id, f.kind,
                   f.status AS flow_status, f.name AS flow_title,
+                  r.status AS assignment_status, r.binding_state, r.assignment_revision,
                   a.status AS account_status, a.account_kind,
                   a.student_no, a.name AS student_name
            FROM audit_jobs j JOIN node_submissions s ON s.id=j.submission_id
            JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
            JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id
-           JOIN student_accounts a ON a.id=i.student_account_id
+           JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+           LEFT JOIN student_accounts a ON a.id=i.student_account_id
            WHERE j.id=? AND j.script_id=?""", (job_id, SCRIPT_ID),
     ).fetchone()
 
@@ -63,22 +66,44 @@ def _is_current(connection, row):
             or row["instance_status"] not in {"in_progress", "completed"}
             or row["node_status"] not in {"reviewing", "approved", "audit_error", "rejected"}
             or row["submission_status"] not in {"reviewing", "approved", "audit_error", "rejected"}
-            or row["account_status"] != "active" or row["account_kind"] != "normal"
             or row["version_status"] != "published" or row["kind"] != "normal" or row["flow_status"] != "published"):
         return False
-    try:
-        assert_student_roster_access(connection, row["flow_id"], row["student_account_id"])
-    except RosterAccessError:
-        return False
+    if row["student_account_id"] is not None:
+        if row["account_status"] != "active" or row["account_kind"] != "normal":
+            return False
+        try:
+            assert_student_roster_access(connection, row["flow_id"], row["student_account_id"])
+        except RosterAccessError:
+            return False
+    else:
+        if (not row["receiver_user_id"] or not row["receiver_user_generation"]
+                or row["assignment_status"] != "active" or row["binding_state"] != "bound"):
+            return False
+        assigned = connection.execute(
+            """SELECT 1 FROM flow_instances i JOIN flow_roster_entries r ON r.id=i.assignment_id
+                WHERE i.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                  AND r.receiver_user_id=i.receiver_user_id
+                  AND r.receiver_user_generation=i.receiver_user_generation
+                  AND r.status='active' AND r.binding_state='bound'
+                  AND r.assignment_revision=?""",
+            (row["instance_id"], row["receiver_user_id"], row["receiver_user_generation"],
+             row["assignment_revision"]),
+        ).fetchone()
+        if assigned is None:
+            return False
+        try:
+            from app.repositories.users import resolve_user_subject
+            resolve_user_subject(row["receiver_user_id"], row["receiver_user_generation"])
+        except (KeyError, ValueError):
+            return False
     _, skipped, ready = resolve_routes(connection, row["instance_id"], version_config(connection, row["flow_version_id"]))
     return row["node_key"] not in skipped and row["node_key"] in ready
 
 
 def _files(connection, submission_id):
-    rows = connection.execute(
-        """SELECT id, original_name, storage_key, sha256, size_bytes FROM student_uploaded_files
-           WHERE submission_id=? ORDER BY id""", (submission_id,),
-    ).fetchall()
+    from app.repositories.submission_files import rows as submission_file_rows
+
+    rows = submission_file_rows(connection, submission_id, order="created_at, id")
     return [dict(row) for row in rows]
 
 
@@ -103,8 +128,14 @@ def snapshot(connection, job_id):
         from app.domain.file_identity import normalize_file_identity_rule
         policy = {**policy, "documentIdentityRule": normalize_file_identity_rule(node["fileIdentityRule"])}
     try:
-        subject = subject_key("student", row["student_account_id"], connection)
-    except ValueError:
+        if row["student_account_id"] is not None:
+            subject = subject_key("student", row["student_account_id"], connection)
+        else:
+            from app.repositories.users import resolve_user_subject
+            subject = resolve_user_subject(
+                row["receiver_user_id"], row["receiver_user_generation"],
+            )["subjectKey"]
+    except (ValueError, KeyError):
         return None
     files = _files(connection, row["submission_id"])
     template = None
@@ -118,7 +149,8 @@ def snapshot(connection, job_id):
             ).fetchone()
             if template_row:
                 template = dict(template_row)
-    inputs = [subject, row["submission_id"], policy, node, row["payload_snapshot"], files, template]
+    inputs = [subject, row["submission_id"], policy, node, row["payload_snapshot"], files, template,
+              row["assignment_revision"]]
     if policy.get("alignmentContextVersion") == 1:
         inputs.append([row["flow_id"], row["flow_title"], row["flow_version_id"]])
     fingerprint = digest(inputs)
@@ -419,7 +451,15 @@ def apply_outcome(connection, data, job_id, outcome, now):
         config = version_config(connection, row["flow_version_id"])
         advance_downstream(connection, row["instance_id"], row["flow_version_id"], config)
         complete_flow_if_ready(connection, row["instance_id"], now)
-    return row["student_account_id"], row["node_instance_id"], row["submission_id"], job_id, "system", status, now
+    if row["student_account_id"] is not None:
+        return row["student_account_id"], row["node_instance_id"], row["submission_id"], job_id, "system", status, now
+    return {
+        "accountId": row["student_account_id"],
+        "userId": row["receiver_user_id"] if row["student_account_id"] is None else None,
+        "userGeneration": row["receiver_user_generation"] if row["student_account_id"] is None else None,
+        "nodeInstanceId": row["node_instance_id"], "submissionId": row["submission_id"],
+        "reviewId": job_id, "actor": "system", "status": status, "occurredAt": now,
+    }
 
 
 def allow_finalization(connection, submission_id, *, amending=False):

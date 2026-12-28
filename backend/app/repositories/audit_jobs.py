@@ -19,6 +19,37 @@ from app.services.security import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
+
+def _review_capture(job, review_id, status, occurred_at):
+    if status not in {"approved", "rejected"}:
+        return None
+    if job["student_account_id"] is not None:
+        return (
+            int(job["student_account_id"]), str(job["node_instance_id"]), str(job["submission_id"]),
+            str(review_id), "system", status, occurred_at,
+        )
+    if job["receiver_user_id"] and job["receiver_user_generation"]:
+        return {
+            "accountId": None, "nodeInstanceId": str(job["node_instance_id"]),
+            "submissionId": str(job["submission_id"]), "reviewId": str(review_id),
+            "actor": "system", "status": status, "occurredAt": occurred_at,
+            "userId": str(job["receiver_user_id"]),
+            "userGeneration": str(job["receiver_user_generation"]),
+        }
+    return None
+
+
+def _persist_review_capture(capture):
+    from app.repositories.memory_flow_sessions import capture_review_transition
+
+    if isinstance(capture, dict):
+        return capture_review_transition(
+            capture["accountId"], capture["nodeInstanceId"], capture["submissionId"],
+            capture["reviewId"], capture["actor"], capture["status"], capture["occurredAt"],
+            user_id=capture["userId"], user_generation=capture["userGeneration"],
+        )
+    return capture_review_transition(*capture)
+
 RETRY_DELAYS_SECONDS = (1, 5, 15)
 
 
@@ -246,11 +277,8 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
             state = connection.execute(
                 "SELECT status FROM node_submissions WHERE id = ?", (job["submission_id"],)
             ).fetchone()
-            if state is not None and state["status"] in {"approved", "rejected"} and job["student_account_id"] is not None:
-                review_capture = (
-                    int(job["student_account_id"]), str(job["node_instance_id"]),
-                    str(job["submission_id"]), str(job_id), "system", str(state["status"]), now,
-                )
+            if state is not None and state["status"] in {"approved", "rejected"}:
+                review_capture = _review_capture(job, job_id, str(state["status"]), now)
         else:
             next_status = "approved" if passed else "rejected"
             connection.execute("UPDATE node_submissions SET status = ? WHERE id = ?", (next_status, job["submission_id"]))
@@ -271,15 +299,11 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
                 complete_flow_if_ready(connection, job["flow_instance_id"], now)
                 from app.repositories.unified_task_completion import record_task_completed
                 record_task_completed(connection, job["flow_instance_id"], now)
-            if updated == 1 and job["student_account_id"] is not None:
-                review_capture = (
-                    int(job["student_account_id"]), str(job["node_instance_id"]),
-                    str(job["submission_id"]), str(job_id), "system", next_status, now,
-                )
+            if updated == 1:
+                review_capture = _review_capture(job, job_id, next_status, now)
     if review_capture is not None:
         try:
-            from app.repositories.memory_flow_sessions import capture_review_transition
-            capture_review_transition(*review_capture)
+            _persist_review_capture(review_capture)
         except Exception:
             logger.exception("Audit result committed; Memory Session review capture deferred (%s)", job_id)
 
@@ -300,7 +324,7 @@ def manual_approve_audit_job(
             """
             SELECT n.id AS node_instance_id, n.node_key, n.status AS node_status,
                    n.attempt_no AS node_attempt, n.flow_instance_id,
-                   i.student_account_id,
+                   i.student_account_id, i.receiver_user_id, i.receiver_user_generation,
                    s.id AS submission_id, s.attempt_no AS submission_attempt,
                    s.status AS submission_status,
                    j.id AS job_id, j.status AS job_status,
@@ -407,12 +431,21 @@ def manual_approve_audit_job(
                 int(row["student_account_id"]), str(node_instance_id), str(submission_id),
                 "manual-audit-approval:" + str(submission_id) + ":" + now, "teacher", "approved", now,
             )
+        elif row["receiver_user_id"] and row["receiver_user_generation"]:
+            review_capture = {
+                "accountId": None, "nodeInstanceId": str(node_instance_id),
+                "submissionId": str(submission_id),
+                "reviewId": "manual-audit-approval:" + str(submission_id) + ":" + now,
+                "actor": "teacher", "status": "approved", "occurredAt": now,
+                "userId": str(row["receiver_user_id"]),
+                "userGeneration": str(row["receiver_user_generation"]),
+            }
         result = running_job_ids
-    try:
-        from app.repositories.memory_flow_sessions import capture_review_transition
-        capture_review_transition(*review_capture)
-    except Exception:
-        logger.exception("Manual approval committed; Memory Session review capture deferred (%s)", submission_id)
+    if review_capture is not None:
+        try:
+            _persist_review_capture(review_capture)
+        except Exception:
+            logger.exception("Manual approval committed; Memory Session review capture deferred (%s)", submission_id)
     return result
 
 
@@ -647,11 +680,17 @@ def cancel_v3_claim(job_id: str, attempt: int) -> None:
 
 def capture_v3_result(capture) -> None:
     try:
-        from app.repositories.memory_flow_sessions import capture_review_transition
-        capture_review_transition(*capture)
+        _persist_review_capture(capture)
     except Exception:
         import logging
-        logging.getLogger(__name__).exception("Consistency v3 committed; Session capture deferred (%s)", capture[2])
+        submission_id = (
+            capture.get("submissionId", "?")
+            if isinstance(capture, dict)
+            else capture[2] if isinstance(capture, (tuple, list)) and len(capture) > 2 else "?"
+        )
+        logging.getLogger(__name__).exception(
+            "Consistency v3 committed; Session capture deferred (%s)", submission_id,
+        )
 
 
 def _cancel_jobs(condition: str, values: tuple[object, ...], reason: str) -> list[str]:
@@ -790,7 +829,11 @@ def retry_audit_job(
             LEFT JOIN audit_runs r ON r.submission_id = s.id
             WHERE n.id = ? AND (
                 i.student_account_id = ?
-                OR (i.student_account_id IS NULL AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
+                OR ((i.student_account_id IS NULL OR EXISTS (
+                         SELECT 1 FROM student_accounts aa WHERE aa.id=i.student_account_id
+                           AND aa.user_id=i.receiver_user_id AND aa.user_generation=i.receiver_user_generation
+                           AND aa.status='active' AND aa.account_kind='normal'))
+                    AND i.receiver_user_id = ? AND i.receiver_user_generation = ?
                     AND EXISTS (SELECT 1 FROM flow_roster_entries rr
                         WHERE rr.id = i.assignment_id AND rr.status = 'active'
                           AND rr.receiver_user_id = i.receiver_user_id
@@ -846,7 +889,7 @@ def _current_job_context(connection, job_id: str):
                j.script_generation, j.script_content_hash, j.policy_generation, j.policy_hash,
                s.attempt_no AS submission_attempt, n.attempt_no AS node_attempt,
                 n.status AS node_status, n.flow_instance_id, i.flow_version_id,
-                i.student_account_id,
+                i.student_account_id, i.receiver_user_id, i.receiver_user_generation,
                v.status AS version_status
         FROM audit_jobs j
         JOIN node_submissions s ON s.id = j.submission_id

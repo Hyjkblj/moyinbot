@@ -47,8 +47,9 @@ def _memory_scope_key(subject: str, task_id: str) -> str:
     return f"subjects/{subject}/memoryAgent/fillContexts/{task_id}"
 
 
-def _private_source_scope(subject: str, account_id: int, fields: list[dict],
-                          mapped_sources: dict) -> tuple[dict, list[str]]:
+def _private_source_scope(subject: str, account_id: int | None, fields: list[dict],
+                          mapped_sources: dict, *, user_id: str | None = None,
+                          user_generation: str | None = None) -> tuple[dict, list[str]]:
     tx = current_state()
     raw_records = []
     session_refs: set[str] = set()
@@ -82,12 +83,15 @@ def _private_source_scope(subject: str, account_id: int, fields: list[dict],
     binding = next(((key.rsplit("/", 1)[-1], value) for key, value in tx.scan("bindings/")
                     if isinstance(value, dict) and value.get("subjectKey") == subject
                     and value.get("status") == "active" and value.get("platform") == "wecom_ai_bot"), None)
+    if (user_id is None) != (user_generation is None):
+        raise ValueError("Canonical user identity must include both id and generation")
     scope = {
         "taskId": uuid.uuid4().hex,
         "operationId": uuid.uuid4().hex,
         "taskKind": "extract",
         "purpose": "memory_extraction",
-        "subject": {"userId": str(account_id), "accountGeneration": subject.rsplit(":", 1)[-1]},
+        "subject": {"userId": str(user_id if user_id is not None else account_id),
+                    "accountGeneration": user_generation or subject.rsplit(":", 1)[-1]},
         "authorizedSessionRefs": sorted(session_refs),
         "sourceWatermarks": watermarks,
         "expectedRevisions": expected_revisions,
@@ -159,7 +163,8 @@ def _target_snapshot(connection, node_instance_id: str, account_id: int, field_i
 
 
 def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, user_generation: str,
-                               *, default_prefill: bool = False):
+                               field_ids: list[str] | None = None, *, default_prefill: bool = False,
+                               expected_assignment_revision: int | None = None):
     """Resolve a writable form through the active canonical receiver assignment."""
     row = connection.execute(
         """SELECT f.id AS flow_id,f.owner_id,v.id AS version_id,
@@ -171,7 +176,10 @@ def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, 
              JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
              JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
              JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
-            WHERE n.id=? AND i.student_account_id IS NULL
+            WHERE n.id=? AND (i.student_account_id IS NULL OR EXISTS (
+                  SELECT 1 FROM student_accounts a WHERE a.id=i.student_account_id
+                    AND a.user_id=i.receiver_user_id AND a.user_generation=i.receiver_user_generation
+                    AND a.status='active' AND a.account_kind='normal'))
               AND i.receiver_user_id=? AND i.receiver_user_generation=?
               AND r.receiver_user_id=? AND r.receiver_user_generation=?
               AND r.status='active' AND r.binding_state='bound'
@@ -180,6 +188,9 @@ def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, 
     ).fetchone()
     if row is None:
         raise MemoryFillAccessError("当前节点不存在或无权访问")
+    if (expected_assignment_revision is not None
+            and int(row["assignment_revision"]) != int(expected_assignment_revision)):
+        raise MemoryFillConflict("任务分配已变化，请重新获取填写参考")
     identity = dict(row)
     config = version_config(connection, row["version_id"])
     node = node_by_key(config, row["node_key"])
@@ -198,11 +209,22 @@ def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, 
     payload = _json_object(draft["payload"]) if draft else {}
     revision = int(draft["revision"] if draft else 0)
     form_fields = normalize_form_fields(node.get("infoFields", []))
-    field_ids = [field["id"] for field in form_fields
-                 if field["type"] in {"text", "textarea"} and field["id"] not in payload]
+    mappings = form_fill_mappings(node)
+    if field_ids is None:
+        field_ids = [field["id"] for field in form_fields
+                     if field["type"] in {"text", "textarea"} and field["id"] not in payload]
+    elif (not field_ids or len(field_ids) > MAX_FILL_FIELDS
+          or len(set(field_ids)) != len(field_ids)
+          or not set(field_ids) <= {field["id"] for field in form_fields}
+          or any(field["type"] not in {"text", "textarea"}
+                 for field in form_fields if field["id"] in field_ids)):
+        raise ValueError("所选字段不是当前表单的有效文本字段")
+    protected_answers = set(payload)
     fields = [{"fieldId": field["id"], "answerKey": field["answerKey"],
-               "fieldLabel": field["label"], "dataType": "text", "formField": field}
-              for field in form_fields if field["id"] in field_ids
+               "fieldLabel": field["label"], "dataType": "text", "formField": field,
+               **mappings.get(field["id"], {})}
+              for field in form_fields if field["id"] in field_ids and field["answerKey"] not in protected_answers
+              and (default_prefill or field["id"] in mappings)
               and sum(other["answerKey"] == field["answerKey"] for other in form_fields) == 1]
     identity.update(user_id=user_id, user_generation=user_generation)
     target = {"kind": "form", "fields": fields, "workbook": None, "node": node,
@@ -290,6 +312,62 @@ def create_memory_fill_context(node_instance_id: str, account_id: int,
     return core_scope
 
 
+@command
+def create_memory_fill_context_user(node_instance_id: str, user_id: str, user_generation: str,
+                                    operation_id: str, field_ids: list[str], *, target_kind: str = "form") -> dict:
+    """Create an explicit form-fill scope for a canonical receiver."""
+    if target_kind != "form" or not isinstance(user_id, str) or not user_id \
+            or not isinstance(user_generation, str) or not user_generation:
+        raise MemoryFillAccessError("当前用户不支持该填写目标")
+    if (not isinstance(operation_id, str) or not _REF.fullmatch(operation_id)
+            or not isinstance(field_ids, list) or not 1 <= len(field_ids) <= MAX_FILL_FIELDS
+            or len(set(field_ids)) != len(field_ids) or any(not isinstance(field, str) for field in field_ids)):
+        raise ValueError("填写范围无效")
+    from app.repositories.users import resolve_user_subject
+
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    tx = current_state()
+    operation_key = f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}"
+    existing = tx.get(operation_key)
+    if existing is not None:
+        context = tx.get(_memory_scope_key(subject, existing["taskId"]))
+        if (context is None or existing.get("nodeInstanceId") != node_instance_id
+                or context.get("targetKind") != target_kind or context.get("fieldIds") != sorted(field_ids)):
+            raise MemoryFillConflict("填写操作编号已用于其他请求")
+        return context["coreScope"]
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        target = _canonical_target_snapshot(connection, node_instance_id, user_id, user_generation, field_ids)
+    source_scope, eligible = _private_source_scope(
+        subject, None, target["fields"], {}, user_id=user_id, user_generation=user_generation,
+    )
+    now = _now()
+    task_id = uuid.uuid4().hex
+    core_scope = {
+        "targetRef": uuid.uuid4().hex, "taskId": task_id, "operationId": operation_id,
+        "taskKind": "fill", "purpose": "student_fill", "nodeInstanceId": node_instance_id,
+        "flowVersionId": target["flowVersionId"], "attemptNo": int(target["attemptNo"]),
+        "draftRevision": int(target["draftRevision"]),
+        "assignmentRevision": target["identity"].get("assignment_revision"),
+        "callBudget": {"maxCalls": 32, "maxReferences": 64, "maxResultBytes": 196608},
+    }
+    field_refs = {uuid.uuid4().hex: field for field in target["fields"]}
+    context = {
+        "taskId": task_id, "operationId": operation_id, "subjectKey": subject,
+        "accountId": None, "userId": user_id, "userGeneration": user_generation,
+        "coreScope": core_scope, "sourceScope": source_scope, "memoryRefs": eligible,
+        "fieldRefs": field_refs, "fieldIds": sorted(field_ids), "targetKind": target_kind,
+        "targetHash": target["targetHash"], "status": "queued", "createdAt": now,
+        "expiresAt": (datetime.now(UTC) + FILL_CONTEXT_TTL).isoformat(), "fillPlan": None,
+    }
+    tx.put(_memory_scope_key(subject, task_id), context)
+    tx.put("memoryAgent/fillTasks/" + task_id, {"subjectKey": subject, "taskId": task_id,
+                                               "expiresAt": context["expiresAt"]})
+    tx.put(operation_key, {"taskId": task_id, "nodeInstanceId": node_instance_id,
+                           "createdAt": now, "status": "queued"})
+    return core_scope
+
+
 def _context(scope: dict) -> dict:
     if (not isinstance(scope, dict) or scope.get("taskKind") != "fill"
             or scope.get("purpose") != "student_fill" or not _REF.fullmatch(str(scope.get("taskId", "")))):
@@ -310,10 +388,17 @@ def _verify_current_target(context: dict, connection=None):
         with closing(get_connection()) as reader, reader:
             reader.execute("BEGIN")
             return _verify_current_target(context, reader)
-    if subject_key("student", context["accountId"], connection) != context["subjectKey"]:
-        raise MemoryFillAccessError("学生账号代次已变化")
-    current = _target_snapshot(connection, context["coreScope"]["nodeInstanceId"],
-                               context["accountId"], context["fieldIds"], context["targetKind"])
+    if context.get("userId") and context.get("userGeneration"):
+        current = _canonical_target_snapshot(
+            connection, context["coreScope"]["nodeInstanceId"],
+            context["userId"], context["userGeneration"], context["fieldIds"],
+            expected_assignment_revision=context["coreScope"].get("assignmentRevision"),
+        )
+    else:
+        if subject_key("student", context["accountId"], connection) != context["subjectKey"]:
+            raise MemoryFillAccessError("学生账号代次已变化")
+        current = _target_snapshot(connection, context["coreScope"]["nodeInstanceId"],
+                                   context["accountId"], context["fieldIds"], context["targetKind"])
     if current["targetHash"] != context["targetHash"]:
         raise MemoryFillConflict("表单草稿或填写目标已变化")
     return current
@@ -535,6 +620,51 @@ def _source_allowed(context: dict, record: dict, policy: str, connection,
             return False
         snapshot = memory_queries.load_session(context["sourceScope"], mapped_source["sessionRef"])
         return any(_has_mapped_answer(event, mapped_source) for event in snapshot["events"])
+    if context.get("userId") and context.get("userGeneration"):
+        for item in evidence.values():
+            event = item["event"]
+            session_type = memory_queries.load_session(
+                context["sourceScope"], item["sessionRef"],
+            )["meta"].get("sessionType")
+            if policy == "student_chat":
+                if (session_type not in {"astrbot_chat", "stubuddy_chat"}
+                        or (event.get("actor"), event.get("eventType")) not in {
+                            ("student", "chat.user_message"), ("student", "chat.message_edited"),
+                        }):
+                    return False
+                continue
+            if (session_type not in {"moyin_flow_task", "moyin_unified_task"}
+                    or event.get("eventType") not in {
+                        "flow.node_submitted", "flow.node_approved", "flow.document_fragment",
+                    }):
+                return False
+            source = event.get("sourceRef") or {}
+            submission_id = source.get("submissionId")
+            node_id = source.get("nodeInstanceId")
+            instance_id = source.get("flowInstanceId")
+            if not all(isinstance(value, str) and value for value in (submission_id, node_id, instance_id)):
+                return False
+            approved = connection.execute(
+                """SELECT 1 FROM node_submissions s
+                     JOIN node_instances n ON n.id=s.node_instance_id
+                     JOIN flow_instances i ON i.id=n.flow_instance_id
+                     JOIN flow_versions v ON v.id=i.flow_version_id
+                     JOIN flows f ON f.id=v.flow_id
+                     JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+                    WHERE s.id=? AND n.id=? AND i.id=?
+                      AND s.status='approved' AND n.status='approved'
+                      AND s.attempt_no=n.attempt_no AND s.attempt_no>n.attempt_reset_no
+                      AND i.status IN ('in_progress','completed')
+                      AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                      AND r.receiver_user_id=i.receiver_user_id
+                      AND r.receiver_user_generation=i.receiver_user_generation
+                      AND r.status='active' AND r.binding_state='bound'
+                      AND v.status IN ('published','disabled') AND f.status='published' AND f.kind='normal'""",
+                (submission_id, node_id, instance_id, context["userId"], context["userGeneration"]),
+            ).fetchone()
+            if approved is None:
+                return False
+        return bool(evidence)
     for item in evidence.values():
         event = item["event"]
         session_type = memory_queries.load_session(context["sourceScope"], item["sessionRef"])["meta"]["sessionType"]
@@ -615,6 +745,10 @@ def finish_memory_fill_preview(task_id: str, operation_id: str, status: str,
         raise MemoryFillConflict("填写作业已变化")
     if context["status"] in {"cancelled", "applied"} or context["expiresAt"] <= _now():
         raise MemoryFillConflict("填写作业已结束")
+    if context.get("userId") and context.get("userGeneration"):
+        with closing(get_connection()) as connection, connection:
+            connection.execute("BEGIN")
+            _verify_current_target(context, connection)
     if status == "ready":
         plan = context.get("fillPlan")
         if not isinstance(plan, dict) or plan.get("fillPlanRef") != fill_plan_ref:
@@ -663,6 +797,24 @@ def get_memory_fill_preview(node_instance_id: str, account_id: int, operation_id
     return _memory_fill_preview(context)
 
 
+@command(read_only=True)
+def get_memory_fill_preview_user(node_instance_id: str, user_id: str, user_generation: str,
+                                 operation_id: str) -> dict:
+    from app.repositories.users import resolve_user_subject
+
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    operation = current_state().get(f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}")
+    if not isinstance(operation, dict) or operation.get("nodeInstanceId") != node_instance_id:
+        raise MemoryFillAccessError("填写作业不可访问")
+    context = current_state().get(_memory_scope_key(subject, operation["taskId"]))
+    if (not isinstance(context, dict) or context.get("userId") != user_id
+            or context.get("userGeneration") != user_generation):
+        raise MemoryFillAccessError("填写作业不可访问")
+    if context["expiresAt"] <= _now():
+        raise MemoryFillConflict("填写作业已过期")
+    return _memory_fill_preview(context)
+
+
 @command
 def prune_memory_fill_contexts() -> None:
     tx = current_state()
@@ -689,7 +841,7 @@ def workbook_inspection_target(scope: dict) -> dict:
 def _revalidate_items(context: dict, item_refs: list[str], target: dict, connection) -> dict:
     plan = context["fillPlan"]
     selected = {}
-    mapped_sources = _mapped_sources(connection, context["accountId"], target)
+    mapped_sources = {} if context.get("userId") else _mapped_sources(connection, context["accountId"], target)
     for ref in item_refs:
         item = plan["items"].get(ref)
         if item is None:
@@ -734,7 +886,7 @@ def execute_fill_action(action: str, input_value: dict, scope: dict, inspected_h
         mapped_refs = {ref: [] for ref, field in issued.items() if "sourceForm" in field}
         with closing(get_connection()) as reader, reader:
             reader.execute("BEGIN")
-            mapped_sources = _mapped_sources(reader, context["accountId"], current)
+            mapped_sources = {} if context.get("userId") else _mapped_sources(reader, context["accountId"], current)
             for memory_ref, record in _current_memories(context, context["memoryRefs"]).items():
                 matched_fields = []
                 for field_ref, field in context["fieldRefs"].items():
@@ -770,7 +922,7 @@ def execute_fill_action(action: str, input_value: dict, scope: dict, inspected_h
         resolution_map = context.get("resolutions", {})
         with closing(get_connection()) as reader, reader:
             reader.execute("BEGIN")
-            mapped_sources = _mapped_sources(reader, context["accountId"], current)
+            mapped_sources = {} if context.get("userId") else _mapped_sources(reader, context["accountId"], current)
             issued_memories = context.get("issuedMemoryRefs", [])
             records = _current_memories(context, issued_memories)
             for variable in variables:
@@ -842,6 +994,28 @@ def execute_fill_action(action: str, input_value: dict, scope: dict, inspected_h
 @command
 def cancel_memory_fill_context(node_instance_id: str, account_id: int, operation_id: str) -> bool:
     subject = subject_key("student", account_id)
+    tx = current_state()
+    operation = tx.get(f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}")
+    if not isinstance(operation, dict) or operation.get("nodeInstanceId") != node_instance_id:
+        return False
+    key = _memory_scope_key(subject, operation["taskId"])
+    context = tx.get(key)
+    if isinstance(context, dict) and context.get("status") != "applied":
+        context["status"] = "cancelled"
+        context["resolutions"] = {}
+        context["fillPlan"] = None
+        tx.put(key, context)
+        operation["status"] = "cancelled"
+        tx.put(f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}", operation)
+    return True
+
+
+@command
+def cancel_memory_fill_context_user(node_instance_id: str, user_id: str, user_generation: str,
+                                    operation_id: str) -> bool:
+    from app.repositories.users import resolve_user_subject
+
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
     tx = current_state()
     operation = tx.get(f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}")
     if not isinstance(operation, dict) or operation.get("nodeInstanceId") != node_instance_id:
@@ -1072,9 +1246,11 @@ def _default_prefill_snapshot(connection, node_instance_id, account_id):
     return target, memory["items"], fingerprint
 
 
-def _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation):
+def _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation,
+                                        expected_assignment_revision=None):
     target = _canonical_target_snapshot(connection, node_instance_id, user_id, user_generation,
-                                       default_prefill=True)
+                                       default_prefill=True,
+                                       expected_assignment_revision=expected_assignment_revision)
     if not target["fields"]:
         return None
     from app.repositories import content_template_sources
@@ -1224,7 +1400,7 @@ def _save_prefilled_fields_for_user(connection, target, options, user_id: str, u
     selected = [options[field["fieldId"]] for field in target["fields"] if field["fieldId"] in options]
     memory_refs = sorted({item["memoryRef"] for item in selected if item.get("memoryRef")})
     relation_refs = graph_relation_refs_for_user(user_id, user_generation, memory_refs)
-    enqueue_event_for_user(
+    event_id = enqueue_event_for_user(
         connection, user_id=user_id, user_generation=user_generation,
         flow_instance_id=target["identity"]["instance_id"],
         node_instance_id=target["identity"]["node_instance_id"],
@@ -1242,16 +1418,21 @@ def _save_prefilled_fields_for_user(connection, target, options, user_id: str, u
                        "draftRevision": target["draftRevision"] + 1},
         },
     )
+    if event_id is None:
+        raise MemoryFillConflict("任务分配已变化，请重新获取填写参考")
     if target["identity"]["node_status"] != "rejected":
         connection.execute("UPDATE node_instances SET status='draft' WHERE id=?",
                            (target["identity"]["node_instance_id"],))
 
 
 @command(read_only=True)
-def read_default_form_prefill_user(node_instance_id: str, user_id: str, user_generation: str) -> dict | None:
+def read_default_form_prefill_user(node_instance_id: str, user_id: str, user_generation: str,
+                                   assignment_revision: int | None = None) -> dict | None:
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
-        snapshot = _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation)
+        snapshot = _canonical_default_prefill_snapshot(
+            connection, node_instance_id, user_id, user_generation, assignment_revision,
+        )
         if snapshot is None:
             return None
         target, memories, fingerprint = snapshot
@@ -1266,10 +1447,13 @@ def read_default_form_prefill_user(node_instance_id: str, user_id: str, user_gen
 
 @command
 def apply_default_form_prefill_user(node_instance_id: str, user_id: str, user_generation: str,
-                                    fingerprint: str, matches: dict) -> None:
+                                    fingerprint: str, matches: dict,
+                                    assignment_revision: int | None = None) -> None:
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        snapshot = _canonical_default_prefill_snapshot(connection, node_instance_id, user_id, user_generation)
+        snapshot = _canonical_default_prefill_snapshot(
+            connection, node_instance_id, user_id, user_generation, assignment_revision,
+        )
         if snapshot is None or fingerprint != snapshot[2]:
             return
         target, memories, _ = snapshot
@@ -1374,6 +1558,103 @@ def _commit_application(
 def apply_memory_fill_patch(node_instance_id: str, account_id: int, operation_id: str,
                             fill_plan_ref: str, item_refs: list[str]) -> dict:
     return _commit_application(node_instance_id, account_id, operation_id, fill_plan_ref, item_refs, "form")
+
+
+@command
+def apply_memory_fill_patch_user(node_instance_id: str, user_id: str, user_generation: str,
+                                 operation_id: str, fill_plan_ref: str, item_refs: list[str]) -> dict:
+    from app.repositories.users import resolve_user_subject
+    from app.repositories.memory_flow_event_outbox import enqueue_event_for_user
+    from app.repositories.memory_flow_sessions import graph_relation_refs_for_user
+
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    if (not _REF.fullmatch(fill_plan_ref) or not 1 <= len(item_refs) <= MAX_FILL_FIELDS
+            or len(set(item_refs)) != len(item_refs)
+            or any(not isinstance(item, str) or not _REF.fullmatch(item) for item in item_refs)):
+        raise ValueError("请选择有效的填写项目")
+    request_hash = memory_queries.digest([subject, node_instance_id, operation_id, "form",
+                                         fill_plan_ref, sorted(item_refs)])
+    now = utc_now_iso()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            """SELECT * FROM memory_fill_operations
+               WHERE node_instance_id=? AND student_account_id IS NULL
+                 AND user_id=? AND user_generation=? AND operation_id=? AND operation_kind='form'""",
+            (node_instance_id, user_id, user_generation, operation_id),
+        ).fetchone()
+        if row is None:
+            raise MemoryFillAccessError("填写作业不存在")
+        if row["status"] == "applied":
+            receipt = json.loads(row["receipt_json"] or "{}")
+            if receipt.get("requestHash") != request_hash:
+                raise MemoryFillConflict("填写操作编号已用于其他选择")
+            receipt.pop("requestHash", None)
+            return receipt
+        if row["status"] != "ready" or row["expires_at"] <= now:
+            raise MemoryFillConflict("填写预览已结束，请重新生成")
+        preview = _json_object(row["preview_json"])
+        if preview.get("fillPlanRef") != fill_plan_ref:
+            raise MemoryFillConflict("填写预览已变化，请重新生成")
+        operation = current_state().get(f"subjects/{subject}/memoryAgent/fillOperations/{operation_id}")
+        context = current_state().get(_memory_scope_key(subject, row["id"]))
+        if (not isinstance(context, dict) or operation is None
+                or context.get("status") != "ready"
+                or context.get("fillPlan", {}).get("fillPlanRef") != fill_plan_ref):
+            raise MemoryFillConflict("填写预览已变化，请重新生成")
+        target = _verify_current_target(context, connection)
+        selected = list(_revalidate_items(context, item_refs, target, connection).values())
+        payload, metadata = target["payload"], target["memoryFillJson"]
+        revision = target["draftRevision"] + 1
+        lineage = []
+        for item in selected:
+            payload[item["answerKey"]] = item["value"]
+            field = context["fieldRefs"][item["targetItemRef"]]
+            lineage.append({
+                "fieldId": field["fieldId"], "answerKey": field.get("answerKey"),
+                "fieldLabel": field["fieldLabel"], "memoryRef": item["memoryRef"],
+                "memoryRevision": item["memoryRevision"], "memoryStatus": item["memoryStatus"],
+                "validFrom": item.get("validFrom"), "validUntil": item.get("validUntil"),
+                "sourceRefs": item.get("sourceRefs", []), "sourceVersions": item.get("sourceVersions", []),
+                "sourceDescription": item["sourceDescription"], "valueHash": item["valueHash"],
+                "operationId": operation_id, "filledAt": now,
+            })
+        payload = normalize_form_answers(target["node"], payload, strict=False)
+        memory_refs = sorted({item["memoryRef"] for item in selected})
+        relation_refs = graph_relation_refs_for_user(user_id, user_generation, memory_refs)
+        for item in lineage:
+            item["relationRefs"] = relation_refs
+            metadata[item["fieldId"]] = item
+        _write_filled_draft(connection, node_instance_id, payload, metadata, revision, now)
+        event_id = enqueue_event_for_user(
+            connection, user_id=user_id, user_generation=user_generation,
+            flow_instance_id=target["identity"]["instance_id"], node_instance_id=node_instance_id,
+            event_type="memory.prefill_applied", operation_id=operation_id, occurred_at=now,
+            assignment_revision=target["identity"].get("assignment_revision"),
+            payload={
+                "operationId": operation_id, "useKind": "prefill", "countsAsAcceptedUse": False,
+                "memoryRefs": memory_refs,
+                "memoryRevisions": {item["memoryRef"]: item["memoryRevision"] for item in selected},
+                "sourceSessionRefs": sorted({ref for item in selected for ref in item.get("sourceRefs", [])}),
+                "relationRefs": relation_refs, "fields": [_flow_event_field(item) for item in selected],
+                "target": {"kind": "draft", "flowInstanceId": target["identity"]["instance_id"],
+                           "nodeInstanceId": node_instance_id, "draftRevision": revision},
+            },
+        )
+        if event_id is None:
+            raise MemoryFillConflict("任务分配已变化，请重新获取填写参考")
+        receipt = {"operationId": operation_id, "status": "applied", "draftRevision": revision,
+                   "fieldIds": sorted(item["fieldId"] for item in selected), "requestHash": request_hash}
+        connection.execute(
+            """UPDATE memory_fill_operations SET status='applied',preview_json=NULL,receipt_json=?,
+               updated_at=?,lease_token=NULL,lease_until=NULL WHERE id=? AND user_id=? AND user_generation=?""",
+            (memory_queries.canonical(receipt).decode(), now, row["id"], user_id, user_generation),
+        )
+        connection.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_instance_id,))
+    context.update(status="applied", resolutions={}, fillPlan=None)
+    current_state().put(_memory_scope_key(subject, row["id"]), context)
+    receipt.pop("requestHash", None)
+    return receipt
 
 
 @command

@@ -280,7 +280,8 @@ async def prefill_form(node_instance_id: str, account_id: int) -> str:
     return instance_id
 
 
-async def prefill_form_user(node_instance_id: str, user_id: str, user_generation: str) -> str:
+async def prefill_form_user(node_instance_id: str, user_id: str, user_generation: str,
+                            assignment_revision: int | None = None) -> str:
     """Prepare a form for a canonical receiver without inventing a legacy account."""
     mapped_snapshot = None
     config = {"baseUrl": "", "apiKey": "", "model": "", "timeoutSeconds": 1}
@@ -292,6 +293,7 @@ async def prefill_form_user(node_instance_id: str, user_id: str, user_generation
             pass
     snapshot = await asyncio.to_thread(
         memory_agent_fill.read_default_form_prefill_user, node_instance_id, user_id, user_generation,
+        assignment_revision,
     )
     if snapshot is None:
         with get_connection() as connection:
@@ -308,6 +310,7 @@ async def prefill_form_user(node_instance_id: str, user_id: str, user_generation
         await asyncio.to_thread(
             memory_agent_fill.apply_default_form_prefill_user,
             node_instance_id, user_id, user_generation, snapshot["fingerprint"], matches,
+            assignment_revision,
         )
     with get_connection() as connection:
         row = connection.execute(
@@ -351,7 +354,14 @@ def _finish(job_id, attempt, fingerprint, memory_fingerprint, result):
     if capture:
         from app.repositories.memory_flow_sessions import capture_review_transition
         try:
-            capture_review_transition(*capture)
+            if isinstance(capture, dict):
+                capture_review_transition(
+                    capture.get("accountId"), capture["nodeInstanceId"], capture["submissionId"],
+                    capture["reviewId"], capture["actor"], capture["status"], capture.get("occurredAt"),
+                    user_id=capture.get("userId"), user_generation=capture.get("userGeneration"),
+                )
+            else:
+                capture_review_transition(*capture)
         except Exception:  # noqa: BLE001 - the OA result is already committed.
             logger.warning("Memory consistency committed; Session capture deferred for %s", job_id)
 

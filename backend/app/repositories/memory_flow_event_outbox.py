@@ -71,7 +71,10 @@ def enqueue_event(connection, *, account_id: int, flow_instance_id: str, node_in
         raise ValueError("Invalid memory flow event operation")
     payload = _safe_payload(payload)
     student = connection.execute(
-        """SELECT i.id FROM flow_instances i
+        """SELECT i.id,
+                  (SELECT r.assignment_revision FROM flow_roster_entries r
+                    WHERE r.id=i.assignment_id AND r.status='active' AND r.binding_state='bound') AS assignment_revision
+             FROM flow_instances i
            WHERE i.id=? AND i.student_account_id=?
              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
         (flow_instance_id, int(account_id)),
@@ -87,10 +90,10 @@ def enqueue_event(connection, *, account_id: int, flow_instance_id: str, node_in
                        event_type, operation_id, payload])
     connection.execute(
         """INSERT OR IGNORE INTO memory_flow_event_outbox
-           (id,event_id,student_account_id,flow_instance_id,node_instance_id,event_type,
+           (id,event_id,student_account_id,assignment_revision,flow_instance_id,node_instance_id,event_type,
             occurred_at,payload_json,status,attempts,created_at)
-           VALUES (?,?,?,?,?,?,?,?,'pending',0,?)""",
-        (uuid.uuid4().hex, event_id, int(account_id), flow_instance_id, node_instance_id,
+           VALUES (?,?,?, ?,?,?,?,?,?,'pending',0,?)""",
+        (uuid.uuid4().hex, event_id, int(account_id), student["assignment_revision"], flow_instance_id, node_instance_id,
          event_type, occurred_at, json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                                separators=(",", ":"), allow_nan=False), created_at),
     )
@@ -110,9 +113,12 @@ def enqueue_event_for_user(connection, *, user_id: str, user_generation: str,
         raise ValueError("Invalid memory flow event operation")
     payload = _safe_payload(payload)
     row = connection.execute(
-        """SELECT i.assignment_id,r.assignment_revision FROM flow_instances i
+        """SELECT i.student_account_id,r.assignment_revision FROM flow_instances i
              JOIN flow_roster_entries r ON r.id=i.assignment_id
-            WHERE i.id=? AND i.student_account_id IS NULL
+            WHERE i.id=? AND (i.student_account_id IS NULL OR EXISTS (
+                    SELECT 1 FROM student_accounts a WHERE a.id=i.student_account_id
+                      AND a.user_id=i.receiver_user_id AND a.user_generation=i.receiver_user_generation
+                      AND a.status='active' AND a.account_kind='normal'))
               AND i.receiver_user_id=? AND i.receiver_user_generation=?
               AND r.receiver_user_id=? AND r.receiver_user_generation=?
               AND r.status='active' AND r.binding_state='bound'
@@ -130,8 +136,8 @@ def enqueue_event_for_user(connection, *, user_id: str, user_generation: str,
         """INSERT OR IGNORE INTO memory_flow_event_outbox
            (id,event_id,student_account_id,user_id,user_generation,assignment_revision,
             flow_instance_id,node_instance_id,event_type,occurred_at,payload_json,status,attempts,created_at)
-           VALUES (?,?,NULL,?,?,?,?,?,?,?,?,'pending',0,?)""",
-        (uuid.uuid4().hex, event_id, user_id, user_generation,
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,?)""",
+        (uuid.uuid4().hex, event_id, row["student_account_id"], user_id, user_generation,
          int(row["assignment_revision"]), flow_instance_id, node_instance_id, event_type,
          occurred_at, json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False),
          created_at),
@@ -163,10 +169,36 @@ def dispatch_pending(limit: int = 50) -> dict[str, int]:
                         connection, None, row["flow_instance_id"],
                         user_id=row["user_id"], user_generation=row["user_generation"],
                     )
+                    current_assignment = connection.execute(
+                        """SELECT r.assignment_revision FROM flow_instances i
+                             JOIN flow_roster_entries r ON r.id=i.assignment_id
+                            WHERE i.id=? AND (i.student_account_id IS NULL OR EXISTS (
+                                SELECT 1 FROM student_accounts a WHERE a.id=i.student_account_id
+                                  AND a.user_id=i.receiver_user_id AND a.user_generation=i.receiver_user_generation
+                                  AND a.status='active' AND a.account_kind='normal'))
+                              AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                              AND r.status='active' AND r.binding_state='bound'
+                              AND r.receiver_user_id=i.receiver_user_id
+                              AND r.receiver_user_generation=i.receiver_user_generation""",
+                        (row["flow_instance_id"], row["user_id"], row["user_generation"]),
+                    ).fetchone()
+                    if (current_assignment is None
+                            or current_assignment["assignment_revision"] != row["assignment_revision"]):
+                        raise ValueError("Memory flow event assignment is stale")
                 else:
                     identity = subject_key("student", row["student_account_id"], connection)
                     scope = memory_flow_sessions._session_scope(
                         connection, int(row["student_account_id"]), row["flow_instance_id"])
+                    current_assignment = connection.execute(
+                        """SELECT r.assignment_revision FROM flow_instances i
+                             JOIN flow_roster_entries r ON r.id=i.assignment_id
+                            WHERE i.id=? AND i.student_account_id=?
+                              AND r.status='active' AND r.binding_state='bound'""",
+                        (row["flow_instance_id"], row["student_account_id"]),
+                    ).fetchone()
+                    if (current_assignment is None or row["assignment_revision"] is not None
+                            and current_assignment["assignment_revision"] != row["assignment_revision"]):
+                        raise ValueError("Memory flow event assignment is stale")
                 if scope is None or scope[2] != identity:
                     if not (row["user_id"] and row["user_generation"] and scope is not None
                             and scope[0].get("userId") == row["user_id"]

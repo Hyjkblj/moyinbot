@@ -168,13 +168,22 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         ).fetchone()
         if row is None:
             raise KeyError(node_id)
+        draft_lineage_row = db.execute(
+            "SELECT memory_fill_json FROM node_drafts WHERE node_instance_id=?", (node_id,),
+        ).fetchone()
+        draft_lineage = json.loads(draft_lineage_row["memory_fill_json"] or "{}") if draft_lineage_row else {}
         config = apply_legacy_review_steps_to_config(version_config(db, row["version_id"]))
         require_supported(config)
         instance_id = row["instance_id"]
         sync_branch_states(db, instance_id, config)
         state = db.execute("SELECT * FROM node_instances WHERE id=?", (node_id,)).fetchone()
         node = next(node for node in config["nodes"] if node["id"] == state["node_key"])
-        review_steps = node.get("fileReviewSteps") if isinstance(node.get("fileReviewSteps"), list) else None
+        from app.domain.memory_consistency import compile_consistency
+        consistency = compile_consistency(node) if operation is not None else None
+        consistency_applicable = bool(consistency and node["kind"] == "form")
+        configured_review_steps = node.get("fileReviewSteps") if isinstance(node.get("fileReviewSteps"), list) else None
+        preserve_reviews = bool(consistency and consistency.get("schemaVersion") == 3)
+        review_steps = configured_review_steps if not consistency or preserve_reviews else None
         structured_review = bool(review_steps and structured_steps(node))
         uploaded_scans: list[dict] = []
         deadline = effective_deadline(db, instance_id, row["version_id"], state["node_key"])
@@ -308,6 +317,10 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     ).fetchone()
                 if owned_file is None:
                     raise TaskError(409, "FILE_NOT_AVAILABLE", "文件不存在、已提交或已失效")
+                if consistency:
+                    from app.domain.memory_consistency import should_run_consistency
+
+                    consistency_applicable = should_run_consistency(node, [dict(owned_file)])["applicable"]
                 from app.domain.workflow_runtime import validate_file_metadata
 
                 try:
@@ -385,7 +398,9 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
         else:
             attempt = state["attempt_no"] + 1
             submission_id = str(uuid4())
-            if review_steps:
+            if consistency_applicable:
+                submission_status = "reviewing"
+            elif review_steps:
                 submission_status = "reviewing"
             elif node["kind"] == "file" and "fileReviewSteps" in node:
                 submission_status = "approved"
@@ -413,6 +428,45 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     "UPDATE node_submissions SET answer_sheet_context_json=? WHERE id=?",
                     (json.dumps(context, ensure_ascii=False, sort_keys=True), submission_id),
                 )
+            if draft_lineage and row["student_account_id"] is None:
+                from app.repositories.flow_instances import _matching_memory_fill
+                from app.repositories.memory_flow_event_outbox import enqueue_event_for_user
+                from app.repositories.memory_flow_sessions import graph_relation_refs_for_user
+
+                accepted = _matching_memory_fill(json.dumps(draft_lineage, ensure_ascii=False), payload)
+                if accepted:
+                    memory_refs = sorted({item["memoryRef"] for item in accepted.values()})
+                    relation_refs = graph_relation_refs_for_user(
+                        str(user["userId"]), str(user["userGeneration"]), memory_refs,
+                    )
+                    enqueue_event_for_user(
+                        db, user_id=str(user["userId"]), user_generation=str(user["userGeneration"]),
+                        flow_instance_id=instance_id, node_instance_id=node_id,
+                        event_type="memory.reference_accepted", operation_id=operation,
+                        occurred_at=now, assignment_revision=int(row["assignment_revision"]),
+                        payload={
+                            "operationId": operation, "useKind": "accepted", "countsAsAcceptedUse": True,
+                            "memoryRefs": memory_refs,
+                            "memoryRevisions": {item["memoryRef"]: item.get("memoryRevision", 1)
+                                                for item in accepted.values()},
+                            "sourceSessionRefs": sorted({ref for item in accepted.values()
+                                                          for ref in item.get("sourceRefs", [])
+                                                          if isinstance(ref, str)}),
+                            "relationRefs": relation_refs,
+                            "fields": [
+                                {"fieldId": field_id, "valueHash": item["valueHash"],
+                                 "memoryRef": item["memoryRef"],
+                                 "memoryRevision": item.get("memoryRevision", 1),
+                                 **({"sourceSessionRef": item["sourceRefs"][0]}
+                                    if isinstance(item.get("sourceRefs"), list)
+                                    and len(item["sourceRefs"]) == 1 else {})}
+                                for field_id, item in accepted.items()
+                            ],
+                            "target": {"kind": "submission", "flowInstanceId": instance_id,
+                                       "nodeInstanceId": node_id, "submissionId": submission_id,
+                                       "attemptNo": attempt},
+                        },
+                    )
             if review_steps:
                 db.execute(
                     "INSERT INTO audit_runs (submission_id, steps_json, status) VALUES (?, ?, 'active')",
@@ -460,6 +514,11 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                         script_settings=dict(binding["settings"]),
                         now=now,
                     )
+            if consistency_applicable:
+                from app.repositories.memory_consistency import enqueue
+                enqueue(db, submission_id=submission_id, node_instance_id=node_id,
+                        flow_id=str(row["flow_id"]), node_key=str(node["id"]), now=now,
+                        policy=consistency)
             db.execute("DELETE FROM node_drafts WHERE node_instance_id=?", (node_id,))
             db.execute(
                 "UPDATE node_instances SET status=?,attempt_no=?,submitted_at=?,approved_at=? WHERE id=?",

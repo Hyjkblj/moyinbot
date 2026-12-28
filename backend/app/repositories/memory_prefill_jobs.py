@@ -171,27 +171,56 @@ def claim_next() -> dict | None:
     lease_token = secrets.token_urlsafe(24)
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            """SELECT id FROM memory_prefill_jobs
-               WHERE status='queued' OR (status='running' AND lease_until<=?)
-               ORDER BY created_at,id LIMIT 1""",
-            (now_text,),
-        ).fetchone()
-        if row is None:
-            return None
-        changed = connection.execute(
-            """UPDATE memory_prefill_jobs SET status='running',attempts=attempts+1,
-               lease_token=?,lease_until=?,updated_at=? WHERE id=?
-               AND (status='queued' OR (status='running' AND lease_until<=?))""",
-            (lease_token, lease_until, now_text, row["id"], now_text),
-        ).rowcount
-        if changed != 1:
-            return None
-        job = dict(connection.execute(
-            "SELECT * FROM memory_prefill_jobs WHERE id=?", (row["id"],),
-        ).fetchone())
-        job["leaseToken"] = lease_token
-        return job
+        while True:
+            row = connection.execute(
+                """SELECT * FROM memory_prefill_jobs
+                   WHERE status='queued' OR (status='running' AND lease_until<=?)
+                   ORDER BY created_at,id LIMIT 1""",
+                (now_text,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["user_id"] is not None:
+                node = connection.execute(
+                    "SELECT flow_instance_id FROM node_instances WHERE id=?",
+                    (row["node_instance_id"],),
+                ).fetchone()
+                valid = None if node is None else connection.execute(
+                    """SELECT 1 FROM node_instances n
+                         JOIN flow_instances i ON i.id=n.flow_instance_id
+                         JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
+                         JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
+                         JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+                        WHERE n.id=? AND n.attempt_no=? AND n.status IN ('available','draft','rejected')
+                          AND i.id=? AND i.student_account_id IS NULL AND i.status='in_progress'
+                          AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                          AND r.receiver_user_id=i.receiver_user_id
+                          AND r.receiver_user_generation=i.receiver_user_generation
+                          AND r.status='active' AND r.binding_state='bound'
+                          AND r.assignment_revision=?""",
+                    (row["node_instance_id"], row["attempt_no"], node["flow_instance_id"],
+                     row["user_id"], row["user_generation"], row["assignment_revision"]),
+                ).fetchone()
+                if valid is None:
+                    connection.execute(
+                        """UPDATE memory_prefill_jobs SET status='failed',lease_token=NULL,
+                           lease_until=NULL,updated_at=? WHERE id=?""",
+                        (now_text, row["id"]),
+                    )
+                    continue
+            changed = connection.execute(
+                """UPDATE memory_prefill_jobs SET status='running',attempts=attempts+1,
+                   lease_token=?,lease_until=?,updated_at=? WHERE id=?
+                   AND (status='queued' OR (status='running' AND lease_until<=?))""",
+                (lease_token, lease_until, now_text, row["id"], now_text),
+            ).rowcount
+            if changed != 1:
+                return None
+            job = dict(connection.execute(
+                "SELECT * FROM memory_prefill_jobs WHERE id=?", (row["id"],),
+            ).fetchone())
+            job["leaseToken"] = lease_token
+            return job
 
 
 def finish(job: dict, status: str) -> bool:

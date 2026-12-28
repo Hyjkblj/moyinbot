@@ -71,7 +71,7 @@ router = APIRouter(route_class=NoStoreRoute)
 def get_memory_fill_student(
     student: Annotated[dict[str, object], Depends(get_workflow_receiver)],
 ) -> dict[str, object]:
-    if student.get("accountType") == "teacher":
+    if student.get("accountType") == "teacher" and not is_unified_receiver(student):
         raise HTTPException(status_code=403, detail="教师预览不提供个人填写参考")
     return student
 
@@ -135,6 +135,22 @@ def _operation(node_instance_id: str, account_id: int, operation_id: str):
         ).fetchone()
 
 
+def _operation_user(node_instance_id: str, user_id: str, user_generation: str, operation_id: str):
+    with get_connection() as connection:
+        return connection.execute(
+            """SELECT o.*, j.status AS application_status,
+                      CASE WHEN o.status IN ('queued','running','ready') AND o.expires_at <= ?
+                           THEN 'expired' ELSE o.status END AS current_status
+               FROM memory_fill_operations o
+               LEFT JOIN memory_fill_apply_jobs j ON j.node_instance_id=o.node_instance_id
+                   AND j.student_account_id IS NULL AND j.user_id=o.user_id
+                   AND j.user_generation=o.user_generation AND j.operation_id=o.operation_id
+               WHERE o.node_instance_id=? AND o.student_account_id IS NULL
+                 AND o.user_id=? AND o.user_generation=? AND o.operation_id=?""",
+            (utc_now_iso(), node_instance_id, user_id, user_generation, operation_id),
+        ).fetchone()
+
+
 def _json_object(value: object) -> dict[str, Any]:
     if not isinstance(value, str):
         return {}
@@ -160,6 +176,23 @@ def _insert_operation(node_instance_id: str, account_id: int, request: PreviewRe
                 json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
                 now.isoformat(), now.isoformat(), (now + timedelta(minutes=15)).isoformat(),
             ),
+        )
+
+
+def _insert_operation_user(node_instance_id: str, user_id: str, user_generation: str,
+                           request: PreviewRequest, scope: dict[str, Any]) -> None:
+    now = datetime.now(UTC)
+    with get_connection() as connection:
+        connection.execute(
+            """INSERT INTO memory_fill_operations
+               (id,operation_id,node_instance_id,student_account_id,user_id,user_generation,
+                assignment_revision,operation_kind,status,request_json,scope_json,created_at,updated_at,expires_at)
+               VALUES (?,?,?,NULL,?,?,?,?,'queued',?,?,?,?,?)""",
+            (scope["taskId"], request.operationId, node_instance_id, user_id, user_generation,
+             scope.get("assignmentRevision"), request.targetKind,
+             json.dumps(request.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
+             json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
+             now.isoformat(), now.isoformat(), (now + timedelta(minutes=15)).isoformat()),
         )
 
 
@@ -243,8 +276,13 @@ def _raise_repository_error(exc: Exception) -> HTTPException:
 
 @router.post("/node-instances/{node_instance_id}/memory-fill/prefill")
 async def prefill_form(node_instance_id: str, student: CurrentStudent) -> dict[str, object]:
-    account_id = _account_id(student, node_instance_id)
     try:
+        if is_unified_receiver(student):
+            instance_id = await memory_consistency_runner.prefill_form_user(
+                node_instance_id, str(student["userId"]), str(student["userGeneration"]),
+            )
+            return await asyncio.to_thread(get_instance, instance_id, receiver=student)
+        account_id = _account_id(student, node_instance_id)
         instance_id = await memory_consistency_runner.prefill_form(node_instance_id, account_id)
         return await asyncio.to_thread(get_instance, instance_id, account_id)
     except Exception as exc:
@@ -253,17 +291,29 @@ async def prefill_form(node_instance_id: str, student: CurrentStudent) -> dict[s
 
 @router.post("/node-instances/{node_instance_id}/memory-fill/previews", status_code=status.HTTP_202_ACCEPTED)
 def create_preview(node_instance_id: str, body: PreviewRequest, student: CurrentStudent) -> dict[str, Any]:
-    account_id = _account_id(student, node_instance_id)
-    existing = _operation(node_instance_id, account_id, body.operationId)
+    canonical = is_unified_receiver(student)
+    user_id = str(student["userId"]) if canonical else None
+    user_generation = str(student["userGeneration"]) if canonical else None
+    account_id = None if canonical else _account_id(student, node_instance_id)
+    existing = (_operation_user(node_instance_id, user_id, user_generation, body.operationId)
+                if canonical else _operation(node_instance_id, account_id, body.operationId))
     if existing is not None:
         return _existing_preview(existing, body)
     try:
-        scope = memory_agent_fill.create_memory_fill_context(
-            node_instance_id, account_id, body.operationId, sorted(body.fieldIds), target_kind=body.targetKind,
-        )
-        _insert_operation(node_instance_id, account_id, body, scope)
+        if canonical:
+            scope = memory_agent_fill.create_memory_fill_context_user(
+                node_instance_id, user_id, user_generation, body.operationId, sorted(body.fieldIds),
+                target_kind=body.targetKind,
+            )
+            _insert_operation_user(node_instance_id, user_id, user_generation, body, scope)
+        else:
+            scope = memory_agent_fill.create_memory_fill_context(
+                node_instance_id, account_id, body.operationId, sorted(body.fieldIds), target_kind=body.targetKind,
+            )
+            _insert_operation(node_instance_id, account_id, body, scope)
     except sqlite3.IntegrityError:
-        existing = _operation(node_instance_id, account_id, body.operationId)
+        existing = (_operation_user(node_instance_id, user_id, user_generation, body.operationId)
+                    if canonical else _operation(node_instance_id, account_id, body.operationId))
         if existing is None:
             raise HTTPException(409, "填写操作已存在")
         return _existing_preview(existing, body)
@@ -274,24 +324,31 @@ def create_preview(node_instance_id: str, body: PreviewRequest, student: Current
 
 @router.get("/node-instances/{node_instance_id}/memory-fill/previews/{operation_id}")
 def get_preview(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    account_id = _account_id(student, node_instance_id)
-    row = _operation(node_instance_id, account_id, operation_id)
+    canonical = is_unified_receiver(student)
+    user_id = str(student["userId"]) if canonical else None
+    user_generation = str(student["userGeneration"]) if canonical else None
+    account_id = None if canonical else _account_id(student, node_instance_id)
+    row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+           if canonical else _operation(node_instance_id, account_id, operation_id))
     if row is None:
         raise HTTPException(404, "填写预览不存在")
     operation_status = _preview_status(row)
     if operation_status != "ready":
         return {"operationId": operation_id, "status": operation_status, "items": []}
     try:
-        preview = memory_agent_fill.get_memory_fill_preview(node_instance_id, account_id, operation_id)
+        preview = (memory_agent_fill.get_memory_fill_preview_user(node_instance_id, user_id, user_generation, operation_id)
+                   if canonical else memory_agent_fill.get_memory_fill_preview(node_instance_id, account_id, operation_id))
     except Exception as exc:
-        row = _operation(node_instance_id, account_id, operation_id)
+        row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+               if canonical else _operation(node_instance_id, account_id, operation_id))
         if row is None:
             raise HTTPException(404, "填写预览不存在") from exc
         operation_status = _preview_status(row)
         if operation_status != "ready":
             return {"operationId": operation_id, "status": operation_status, "items": []}
         raise _raise_repository_error(exc) from exc
-    row = _operation(node_instance_id, account_id, operation_id)
+    row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+           if canonical else _operation(node_instance_id, account_id, operation_id))
     if row is None:
         raise HTTPException(404, "填写预览不存在")
     operation_status = _preview_status(row)
@@ -304,25 +361,43 @@ def get_preview(node_instance_id: str, operation_id: str, student: CurrentStuden
 
 @router.delete("/node-instances/{node_instance_id}/memory-fill/previews/{operation_id}")
 def cancel_preview(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    account_id = _account_id(student, node_instance_id)
-    row = _operation(node_instance_id, account_id, operation_id)
+    canonical = is_unified_receiver(student)
+    user_id = str(student["userId"]) if canonical else None
+    user_generation = str(student["userGeneration"]) if canonical else None
+    account_id = None if canonical else _account_id(student, node_instance_id)
+    row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+           if canonical else _operation(node_instance_id, account_id, operation_id))
     if row is None:
         raise HTTPException(404, "填写预览不存在")
     now = utc_now_iso()
     with get_connection() as connection:
-        connection.execute(
-            """UPDATE memory_fill_operations SET status='cancelled',preview_json=NULL,
-               lease_token=NULL,lease_until=NULL,updated_at=?
-               WHERE node_instance_id=? AND student_account_id=? AND operation_id=?
-                 AND status IN ('queued','running','ready') AND expires_at > ?""",
-            (now, node_instance_id, account_id, operation_id, now),
-        )
-    row = _operation(node_instance_id, account_id, operation_id)
+        if canonical:
+            connection.execute(
+                """UPDATE memory_fill_operations SET status='cancelled',preview_json=NULL,
+                   lease_token=NULL,lease_until=NULL,updated_at=?
+                   WHERE node_instance_id=? AND student_account_id IS NULL AND user_id=?
+                     AND user_generation=? AND operation_id=?
+                     AND status IN ('queued','running','ready') AND expires_at > ?""",
+                (now, node_instance_id, user_id, user_generation, operation_id, now),
+            )
+        else:
+            connection.execute(
+                """UPDATE memory_fill_operations SET status='cancelled',preview_json=NULL,
+                   lease_token=NULL,lease_until=NULL,updated_at=?
+                   WHERE node_instance_id=? AND student_account_id=? AND operation_id=?
+                     AND status IN ('queued','running','ready') AND expires_at > ?""",
+                (now, node_instance_id, account_id, operation_id, now),
+            )
+    row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+           if canonical else _operation(node_instance_id, account_id, operation_id))
     if row is None:
         raise HTTPException(404, "填写预览不存在")
     if row["current_status"] == "cancelled":
         try:
-            memory_agent_fill.cancel_memory_fill_context(node_instance_id, account_id, operation_id)
+            if canonical:
+                memory_agent_fill.cancel_memory_fill_context_user(node_instance_id, user_id, user_generation, operation_id)
+            else:
+                memory_agent_fill.cancel_memory_fill_context(node_instance_id, account_id, operation_id)
         except Exception as exc:
             raise _raise_repository_error(exc) from exc
     return {"operationId": operation_id, "status": row["current_status"]}
@@ -331,8 +406,12 @@ def cancel_preview(node_instance_id: str, operation_id: str, student: CurrentStu
 @router.post("/node-instances/{node_instance_id}/memory-fill/applications")
 def apply_preview(node_instance_id: str, body: ApplicationRequest, student: CurrentStudent,
                   response: Response) -> dict[str, Any]:
-    account_id = _account_id(student, node_instance_id)
-    row = _operation(node_instance_id, account_id, body.operationId)
+    canonical = is_unified_receiver(student)
+    user_id = str(student["userId"]) if canonical else None
+    user_generation = str(student["userGeneration"]) if canonical else None
+    account_id = None if canonical else _account_id(student, node_instance_id)
+    row = (_operation_user(node_instance_id, user_id, user_generation, body.operationId)
+           if canonical else _operation(node_instance_id, account_id, body.operationId))
     if row is None:
         raise HTTPException(404, "填写操作不存在")
     operation_status = _preview_status(row)
@@ -346,6 +425,8 @@ def apply_preview(node_instance_id: str, body: ApplicationRequest, student: Curr
                 and preview.get("draftRevision") != body.expectedDraftRevision):
             raise HTTPException(409, "草稿已变化，请重新生成填写预览")
     if row["operation_kind"] == "workbook":
+        if canonical:
+            raise HTTPException(422, "统一用户暂不支持 Excel 记忆填写")
         result = _queue_workbook_application(
             node_instance_id, account_id, body.operationId, body.fillPlanRef, body.itemRefs,
         )
@@ -353,6 +434,11 @@ def apply_preview(node_instance_id: str, body: ApplicationRequest, student: Curr
             response.status_code = status.HTTP_202_ACCEPTED
         return result
     try:
+        if canonical:
+            return memory_agent_fill.apply_memory_fill_patch_user(
+                node_instance_id, user_id, user_generation, body.operationId,
+                body.fillPlanRef, body.itemRefs,
+            )
         return memory_agent_fill.apply_memory_fill_patch(
             node_instance_id, account_id, body.operationId, body.fillPlanRef, body.itemRefs,
         )
@@ -362,7 +448,12 @@ def apply_preview(node_instance_id: str, body: ApplicationRequest, student: Curr
 
 @router.get("/node-instances/{node_instance_id}/memory-fill/applications/{operation_id}")
 def get_application(node_instance_id: str, operation_id: str, student: CurrentStudent) -> dict[str, Any]:
-    row = _operation(node_instance_id, _account_id(student, node_instance_id), operation_id)
+    canonical = is_unified_receiver(student)
+    user_id = str(student["userId"]) if canonical else None
+    user_generation = str(student["userGeneration"]) if canonical else None
+    account_id = None if canonical else _account_id(student, node_instance_id)
+    row = (_operation_user(node_instance_id, user_id, user_generation, operation_id)
+           if canonical else _operation(node_instance_id, account_id, operation_id))
     if row is None:
         raise HTTPException(404, "填写操作不存在")
     operation_status = _preview_status(row)
