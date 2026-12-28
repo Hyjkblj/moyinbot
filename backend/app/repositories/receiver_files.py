@@ -45,6 +45,8 @@ class ReceiverUploadContext:
     display_name: str
     student_no: str
     student_name: str
+    user_number: str
+    user_name: str
     is_teacher_receiver: bool = True
 
 
@@ -52,17 +54,25 @@ def _assignment_row(connection: Any, node_instance_id: str, user_id: str, user_g
     return connection.execute(
         """SELECT n.id, n.status, n.flow_instance_id, n.node_key,
                   i.flow_version_id, i.student_account_id,
-                  v.flow_id, v.config_snapshot, t.name AS teacher_name, t.employee_no
+                  v.flow_id, v.config_snapshot,
+                  COALESCE(s.name, t.name, r.name) AS user_name,
+                  COALESCE(s.student_no, t.employee_no, '') AS user_number,
+                  t.name AS teacher_name, t.employee_no,
+                  s.name AS student_name, s.student_no
            FROM node_instances n
            JOIN flow_instances i ON i.id=n.flow_instance_id
            JOIN flow_versions v ON v.id=i.flow_version_id
            JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=v.flow_id
-           JOIN teacher_accounts t ON t.user_id=i.receiver_user_id
+           LEFT JOIN teacher_accounts t ON t.user_id=i.receiver_user_id
                 AND t.user_generation=i.receiver_user_generation AND t.status='active'
+           LEFT JOIN student_accounts s ON s.user_id=i.receiver_user_id
+                AND s.user_generation=i.receiver_user_generation
+                AND s.status='active' AND s.account_kind='normal'
            WHERE n.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
              AND r.status='active' AND r.binding_state='bound'
              AND r.receiver_user_id=? AND r.receiver_user_generation=?
              AND i.student_account_id IS NULL
+             AND (t.id IS NOT NULL OR s.id IS NOT NULL)
              AND v.status IN ('published', 'preview')""",
         (node_instance_id, user_id, user_generation, user_id, user_generation),
     ).fetchone()
@@ -210,8 +220,9 @@ def get_upload_context_for_receiver(
             template_asset_id=template["id"] if template else None,
             template_original_name=template["original_name"] if template else None,
             upload_mode="single" if node.get("kind") == "file" else "scan_set",
-            display_name=str(row["teacher_name"]), student_no=str(row["employee_no"]),
-            student_name=str(row["teacher_name"]),
+            display_name=str(row["user_name"]),
+            student_no=str(row["user_number"]), student_name=str(row["user_name"]),
+            user_number=str(row["user_number"]), user_name=str(row["user_name"]),
         )
 
 

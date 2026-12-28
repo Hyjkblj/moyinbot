@@ -50,13 +50,16 @@ def _context(connection, job_id):
                   f.status AS flow_status, f.name AS flow_title,
                   r.status AS assignment_status, r.binding_state, r.assignment_revision,
                   a.status AS account_status, a.account_kind,
-                  a.student_no, a.name AS student_name
+                  COALESCE(a.student_no, t.employee_no, r.student_no, '') AS student_no,
+                  COALESCE(a.name, t.name, r.name) AS student_name
            FROM audit_jobs j JOIN node_submissions s ON s.id=j.submission_id
            JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
            JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id
            JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
            LEFT JOIN student_accounts a ON a.id=i.student_account_id
+           LEFT JOIN teacher_accounts t ON t.user_id=i.receiver_user_id
+                AND t.user_generation=i.receiver_user_generation AND t.status='active'
            WHERE j.id=? AND j.script_id=?""", (job_id, SCRIPT_ID),
     ).fetchone()
 

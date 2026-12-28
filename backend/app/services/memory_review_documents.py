@@ -21,13 +21,24 @@ def check_document_identity(
     not memory candidates, so this result is consumed by the audit gate only.
     """
     requested = fields or ["studentNo", "name"]
-    labels = {"name": "姓名", "studentNo": "学号"}
-    expected = {"name": str(student_name).strip(), "studentNo": str(student_no).strip()}
+    labels = {
+        "name": "姓名", "studentNo": "学号",
+        "userName": "用户姓名", "userNumber": "用户编号",
+    }
+    aliases = {
+        "name": {"姓名", "name"}, "studentNo": {"学号", "studentno"},
+        "userName": {"用户姓名", "username", "姓名"},
+        "userNumber": {"用户编号", "usernumber", "工号", "编号"},
+    }
+    expected = {
+        "name": str(student_name).strip(), "studentNo": str(student_no).strip(),
+        "userName": str(student_name).strip(), "userNumber": str(student_no).strip(),
+    }
     checks: list[dict[str, object]] = []
     found: set[str] = set()
     for item in observations:
         label = str(item.get("label") or "").strip().casefold()
-        field = next((key for key in requested if label in {labels[key].casefold(), key.casefold()}), None)
+        field = next((key for key in requested if label in {item.casefold() for item in aliases[key]}), None)
         if field is None or field in found:
             continue
         found.add(field)

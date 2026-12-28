@@ -20,7 +20,7 @@ from app.domain.workflow_runtime import (
     validate_file_metadata,
     validate_template_filename,
 )
-from app.domain.file_identity import normalize_file_identity_rule, validate_student_filename
+from app.domain.file_identity import normalize_file_identity_rule, validate_user_filename
 from app.repositories.flow_files import (
     FileContextError,
     add_pending_scan,
@@ -590,7 +590,7 @@ def upload_node_file(
         raise HTTPException(status_code=422, detail="请选择文件后再上传")
     authoritative_filename = filename
     filename_warnings: list[str] = []
-    identity_rule = None if receiver_mode else context.config_node.get("fileIdentityRule")
+    identity_rule = context.config_node.get("fileIdentityRule")
     if identity_rule is not None:
         try:
             rule = normalize_file_identity_rule(identity_rule)
@@ -598,9 +598,14 @@ def upload_node_file(
                 PurePosixPath(context.template_original_name).suffix
                 if context.template_original_name else PurePosixPath(filename).suffix
             )
-            filename_warnings = validate_student_filename(
-                filename, rule, context.student_no, context.student_name, required_suffix,
-            )
+            if receiver_mode:
+                filename_warnings = validate_user_filename(
+                    filename, rule, context.user_number, context.user_name, required_suffix,
+                )
+            else:
+                filename_warnings = validate_user_filename(
+                    filename, rule, context.student_no, context.student_name, required_suffix,
+                )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     elif context.template_original_name:

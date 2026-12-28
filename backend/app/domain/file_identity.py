@@ -7,7 +7,8 @@ import unicodedata
 from pathlib import PurePosixPath
 from typing import Any
 
-_TOKENS = {"{{学号}}": "student_no", "{{姓名}}": "student_name"}
+_TOKENS = {"{{学号}}": "student_no", "{{姓名}}": "student_name",
+           "{{用户编号}}": "user_number", "{{用户姓名}}": "user_name"}
 _TOKEN_PATTERN = re.compile(r"\{\{[^{}\r\n]{1,80}\}\}")
 _INVALID_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -22,9 +23,13 @@ def normalize_file_identity_rule(value: Any) -> dict[str, object]:
         raise ValueError("文件名模板最多 120 个字符")
     pattern = unicodedata.normalize("NFC", pattern.strip())
     if pattern:
-        tokens = _TOKEN_PATTERN.findall(pattern)
-        if not all(token in tokens for token in _TOKENS):
-            raise ValueError("文件名模板必须同时包含 {{学号}} 和 {{姓名}}")
+        tokens = set(_TOKEN_PATTERN.findall(pattern))
+        legacy_tokens = {"{{学号}}", "{{姓名}}"}
+        user_tokens = {"{{用户编号}}", "{{用户姓名}}"}
+        if not (legacy_tokens <= tokens or user_tokens <= tokens):
+            raise ValueError(
+                "文件名模板必须同时包含 {{学号}}/{{姓名}} 或 {{用户编号}}/{{用户姓名}}"
+            )
         remainder = _TOKEN_PATTERN.sub("", pattern)
         if "{{" in remainder or "}}" in remainder or _INVALID_FILENAME.search(remainder):
             raise ValueError("文件名模板包含不支持的占位符或文件名字符")
@@ -38,11 +43,16 @@ def normalize_file_identity_rule(value: Any) -> dict[str, object]:
         raise ValueError("正文身份核验设置无效")
     if not pattern and not verify_document_identity:
         raise ValueError("请填写文件名模板或开启正文身份核验")
-    fields = value.get("documentIdentityFields", ["studentNo", "name"])
+    default_fields = (
+        ["userNumber", "userName"]
+        if pattern and {"{{用户编号}}", "{{用户姓名}}"} <= set(_TOKEN_PATTERN.findall(pattern))
+        else ["studentNo", "name"]
+    )
+    fields = value.get("documentIdentityFields", default_fields)
     if (not isinstance(fields, list) or not fields
-            or any(item not in {"studentNo", "name"} for item in fields)
+            or any(item not in {"studentNo", "name", "userNumber", "userName"} for item in fields)
             or len(set(fields)) != len(fields)):
-        raise ValueError("正文身份核验至少选择学号或姓名中的一项")
+        raise ValueError("正文身份核验至少选择编号或姓名中的一项")
     if not verify_document_identity and "documentIdentityFields" in value:
         raise ValueError("关闭正文身份核验时不能保留校验字段")
     return {
@@ -54,9 +64,12 @@ def normalize_file_identity_rule(value: Any) -> dict[str, object]:
 
 
 def expected_filename(rule: dict[str, object], student_no: str, student_name: str, suffix: str) -> str:
-    values = {"{{学号}}": student_no, "{{姓名}}": student_name}
+    values = {
+        "{{学号}}": student_no, "{{姓名}}": student_name,
+        "{{用户编号}}": student_no, "{{用户姓名}}": student_name,
+    }
     rendered = str(rule["filenamePattern"])
-    for token, key in _TOKENS.items():
+    for token in _TOKENS:
         value = unicodedata.normalize("NFC", str(values[token]).strip())
         if not value or _INVALID_FILENAME.search(value):
             raise ValueError("当前账号身份信息无法用于文件名校验，请联系教师")
@@ -93,3 +106,16 @@ def validate_template_suffix(uploaded_filename: str, template_filename: str) -> 
     expected = PurePosixPath(str(template_filename).replace("\\", "/")).suffix.lower()
     if expected and uploaded != expected:
         raise ValueError(f"上传文件格式必须与模板一致（{expected}）。")
+
+
+def validate_user_filename(
+    uploaded_filename: str,
+    rule: dict[str, object],
+    user_number: str,
+    user_name: str,
+    required_suffix: str,
+) -> list[str]:
+    """Validate a canonical user's published filename identity rule."""
+    return validate_student_filename(
+        uploaded_filename, rule, user_number, user_name, required_suffix,
+    )

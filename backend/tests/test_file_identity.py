@@ -4,6 +4,7 @@ from app.domain.file_identity import (
     expected_filename,
     normalize_file_identity_rule,
     validate_student_filename,
+    validate_user_filename,
 )
 from app.services.memory_review_documents import check_document_identity
 
@@ -87,3 +88,33 @@ def test_document_only_identity_rule_does_not_invent_a_filename_requirement():
         "verifyDocumentIdentity": True,
     })
     assert validate_student_filename("任意材料.docx", rule, "20260071", "上传学生", ".docx") == []
+
+
+def test_filename_rule_supports_canonical_user_identity_tokens():
+    rule = normalize_file_identity_rule({
+        "filenamePattern": "{{用户编号}}_{{用户姓名}}_材料",
+        "mode": "strict",
+    })
+
+    assert validate_user_filename(
+        "14002_接收教师_材料.pdf", rule, "14002", "接收教师", ".pdf",
+    ) == []
+    with pytest.raises(ValueError, match="14002_接收教师_材料.pdf"):
+        validate_user_filename("其他.pdf", rule, "14002", "接收教师", ".pdf")
+
+
+def test_canonical_user_identity_fields_are_used_for_document_review():
+    rule = normalize_file_identity_rule({
+        "filenamePattern": "{{用户编号}}_{{用户姓名}}_材料",
+        "mode": "strict",
+        "verifyDocumentIdentity": True,
+    })
+    assert rule["documentIdentityFields"] == ["userNumber", "userName"]
+    result = check_document_identity(
+        [
+            {"label": "工号", "value": "14002", "locator": {"format": "docx", "page": 1}},
+            {"label": "用户姓名", "value": "接收教师", "locator": {"format": "docx", "page": 1}},
+        ],
+        "接收教师", "14002", rule["documentIdentityFields"],
+    )
+    assert result["status"] == "matched"

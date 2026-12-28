@@ -80,11 +80,11 @@
 
 仍需用真实模型、浏览器下载与确认、worker 重试、正式提交和审核结果核对实际单元格、来源引用、字节摘要和回执，才能关闭本项。
 
-### P1-04：文件和身份属性仍有两套业务语义
+### P1-04：文件物理适配层仍待全量运行时验收
 
-[receiver_files.py](../backend/app/repositories/receiver_files.py:1) 为无旧主体的接收者维护独立路径；第 51 行依赖另一旧凭据表，第 213 行把一种编号写入另一种编号字段。[flow_files.py](../backend/app/repositories/flow_files.py:27) 和 [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:229) 仍按旧外键选择权限、附着与扫描路径。
+本轮已将 receiver 文件上下文和文件身份规则接入规范用户 pair：学生/教师旧账号只作为带命名空间的属性来源，`user_number/user_name` 是统一上传契约；旧文件表和 receiver 文件表仍作为存储适配层。canonical 上传执行与兼容路径相同的发布文件身份规则，提交、附件读取和撤权继续按 canonical pair 校验。
 
-[file_identity.py](../backend/app/domain/file_identity.py:11) 只支持旧编号与姓名语义，不能用字段值替换掩盖编号含义不同。应由任务声明所需的用户编号、姓名等属性，并保留旧发布快照的校验含义；新旧文件共用规范所有者、资产引用、门禁、审核事件和撤权机制。物理旧表可暂留为适配层。
+仍需用真实上传、替换、扫描、正式提交、文档身份审核、撤权和删除代次复演两套物理表的全链路，才能关闭本项。
 
 ### P1-05：主体命名空间不统一，生命周期覆盖无法确认
 
@@ -203,3 +203,9 @@
 继续处理 Excel 自动填写的最高剩余运行时缺口：`excel_memory_jobs` 的 canonical receiver job 不再把 `user:{id}:{generation}` 填入 `accountId` 后走旧 `_node_target`。发现会扫描无 `student_account_id` 的 active bound receiver 实例；队列记录规范用户对、节点实例和 assignment revision；claim/finish 重新解析当前 assignment、generation、发布版本、节点状态和 memory collection。worker 的自动生成副本保留 canonical artifact owner，提交时 `bound_flow_runtime` 对 canonical receiver 同样执行模板下载、worker 状态和已确认副本门禁；Excel copy confirm 改走 receiver receipt。
 
 本轮 `test_excel_memory_jobs.py` 与记忆填写/Excel 聚焦组共 31 项通过，修改模块 `py_compile` 和 `git diff --check` 通过。仍未把真实模型、浏览器下载/确认、自动 worker 重试、正式提交和审核串成端到端验收；P1-03 的 canonical 代码路径已补齐，但在完成这些运行时证据前不标记全量关闭。
+
+## 12. 2026-12-28 P1-04 文件身份与接收者属性收敛
+
+本轮修复文件身份语义分叉：接收者文件上下文不再把教师 `employee_no` 伪装成 `student_no`，而是由服务端按规范用户 pair 从匹配的学生/教师账号和名单快照解析 `user_number/user_name`；旧字段只作为兼容别名。canonical 上传不再跳过发布的 `fileIdentityRule`，规则支持旧 `{{学号}}/{{姓名}}` 与统一 `{{用户编号}}/{{用户姓名}}` 两种声明。文档身份审核新增 `userNumber/userName` 及“工号/用户编号”等标签别名，审核快照对 canonical 用户使用同一身份回退规则。
+
+文件身份新增 8 项聚焦测试全部通过，隔离 SQLite 复核了无旧学生外键但有统一用户锚点的接收者可解析正确用户姓名和编号；修改模块 `py_compile`、`git diff --check` 通过。完整上传、文档审核、浏览器和服务器端到端证据仍待补齐，P1-04 不标记全量关闭。
