@@ -2,7 +2,7 @@
 
 评估日期：2026-12-25。结论：**统一用户基础已经存在，但全系统尚未完成统一；部分接口成功是通过跳过、降级或旧主体适配实现，不能作为能力一致性验收。另有一处已用隔离模拟数据复现的 P0 身份授权问题，应首先修复。**
 
-修复进度（2026-12-27）：P0 的审核与导出授权修复已有前序本地工作；本轮继续 P1-01，已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取和审核结果事件，并按 `userId + userGeneration` 与有效任务分配复核。教师接收者合成端到端证据链、跨用户拒绝、撤权拒绝和代次变更拒绝测试已通过。P1-01 仍未整体关闭：历史 OA 来源读取、全部用户操作的事件完整性及全链抽取/预填/图谱验收尚未完成。P1-02 记忆填写与一致性队列仍依赖历史数值外键，下一优先事项；Excel worker、文件归属、SQLite 并发、发布快照及真实浏览器/服务器验收也仍开放。定向修复回归和限制见本文件末尾的执行记录。
+修复进度（2026-12-28）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 本轮完成一个运行切片：没有匹配旧学生外键的统一接收者，现在可按 `userId + userGeneration` 读取自身已验证统一任务记忆驱动的动态内容；队列认领和完成时重新核验有效分配、代次、流程版本与节点可见性。旧账号自动填写和一致性审核/确认链路仍依赖数值外键，P1-02 未关闭。Excel worker、文件归属、SQLite 并发、发布快照及真实浏览器/服务器验收仍开放。本轮未运行产品测试、模型、浏览器或服务器验收。
 
 ## 1. 本次评估口径
 
@@ -70,7 +70,7 @@
 - [student_memory_fill.py](../backend/app/api/routes/student_memory_fill.py:71) 对一种旧账号类型返回 403，并以“预览”解释真实用户的个人填写请求；并非根据实际预览用途判断。
 - [student_memory_consistency.py](../backend/app/api/routes/student_memory_consistency.py:13) 仍使用旧身份依赖；[memory_consistency.py](../backend/app/repositories/memory_consistency.py:56) 和 [memory_consistency_sources.py](../backend/app/repositories/memory_consistency_sources.py:221) 通过旧表及外键收集、确认来源。
 - [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:143) 只有存在旧外键才自动排预填。统一执行器已有自己的审核逻辑，但完整一致性来源及确认链路尚未对齐，不能直接认定所有新路径完全绕过审核，也不能认定已接入。
-- [content_template_jobs.py](../backend/app/repositories/content_template_jobs.py:264) 校验分配后仍按旧主体决定是否读取个性化内容，否则返回 `personalization: unavailable`；[PersonalizedContent.tsx](../frontend/src/features/academic-flow/PersonalizedContent.tsx:51) 还直接说明缺少某种旧身份记忆。
+- `content_template_jobs.py` 的无旧学生外键分支已按规范用户代次加载本人统一任务候选并通过有界worker渲染；记忆填写和一致性来源仍有旧外键资格/确认路径，需独立继续迁移。
 
 修复要求：根据用户、来源权限和实际记忆状态判定；普通接收者与真正预览用途分离。确认必须绑定提交、内容摘要、任务分配及用户代次，保留不可见节点的隐私规则和模型引用验证。
 
@@ -185,3 +185,9 @@
 新增回归使用隔离 SQLite 和编造 PDF，走实际 Session 捕获、附件读取、审核事件与一致性附件资格函数；验证有效读取、附件哈希、跨用户隔离、撤权阻断及账号代次变化阻断。定向验证通过：`test_memory_flow_sessions.py`、`test_memory_document_evidence.py`、`test_memory_attachment_extraction.py`、`test_unified_memory.py`、`test_unified_memory_extraction.py`、`test_private_tasks.py` 共 56 项通过；审核捕获新增后，归档/证据两模块 12 项通过。Ruff 对本轮文件通过，排除的 `SIM102`、`FURB162`、`TRY004` 是此前已存在的提示。
 
 另一次包含一致性审计的更广测试为 89 项通过、3 项失败；失败均在工作簿用例调用 `get_manual_review` 时，因为该测试夹具创建的发布者账号没有建立统一用户锚点/发布者授权映射，按当前授权契约被拒绝。本轮未改该测试或审核授权逻辑；因此一致性审计整组不能记为通过。P1-02 队列/worker 主体迁移尚未实施，也未运行真实模型、浏览器或服务器验收。`bash deploy/run_dev.sh` 检测到 9000 已由 `moyin-astrbot-prd` Conda 环境的 Uvicorn 进程占用，安全退出且未停止它；现有健康接口及学生/教师入口均返回 200，因此本轮代码尚未加载到该运行进程。
+
+## 9. 2026-12-28 P1-02 动态内容统一用户接入
+
+针对已绑定统一用户但没有匹配 `student_accounts` 外键的接收者，原动态内容读取会直接返回模板默认内容，不检查该用户自己的统一任务记忆。本轮增加规范用户身份的来源访问：每次请求、worker claim 和完成都复核活动名单绑定、接收者代次、已发布流程版本及目标节点可见性；候选只从本人 `task.completed` 统一任务记忆读取，并沿用来源提交/节点批准/任务完成/证据摘要核验。无有效候选继续显示模板默认值，教师预览拒绝保持不变。存在匹配旧学生锚点的统一接收者继续走原 SQL 路径。
+
+本轮没有为记忆填写操作、记忆填写 apply 队列或一致性确认表迁移主体，因此 P1-02 仍开放。只做了调用链、身份边界和队列状态业务逻辑审计及 `git diff --check`；按项目规范未运行测试、模型、浏览器或部署验收。详情见 `docs/superpowers/2026-12-28-p1-02-unified-dynamic-content.md`。

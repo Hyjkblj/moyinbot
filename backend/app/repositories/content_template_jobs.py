@@ -16,8 +16,9 @@ def _now():
     return datetime.now(UTC).isoformat()
 
 
-def _key(subject, version, target):
-    return f"subjects/{subject}/contentRendering/jobs/" + q.digest([version, target])
+def _key(subject, version, target, instance_id=None):
+    parts = [version, target] if instance_id is None else [version, target, instance_id]
+    return f"subjects/{subject}/contentRendering/jobs/" + q.digest(parts)
 
 
 def _catalog_key(version, target):
@@ -29,19 +30,32 @@ def _epoch(subject):
 
 
 def _ensure(identity, compiled, fallback):
-    key = _key(identity["subject"], identity["version"]["id"], identity["target"])
+    key = _key(identity["subject"], identity["version"]["id"], identity["target"],
+               identity.get("instanceId"))
     tx = current_state()
     old = tx.get(key)
-    if old and old["sourceHash"] == identity["sourceHash"] and old["memoryRevision"] == _epoch(identity["subject"]):
+    if (old and old.get("status") != "cancelled" and old["sourceHash"] == identity["sourceHash"]
+            and old["memoryRevision"] == _epoch(identity["subject"])):
         return old
     now = _now()
     job = {"key": key, "subjectKey": identity["subject"], "accountId": identity["account"]["id"],
+           "userId": identity["account"].get("user_id"),
+           "userGeneration": identity["account"].get("user_generation"),
+           "instanceId": identity.get("instanceId"),
            "versionId": identity["version"]["id"], "target": identity["target"], "sourceHash": identity["sourceHash"],
            "memoryRevision": _epoch(identity["subject"]), "status": "queued", "attempts": 0,
            "createdAt": now, "updatedAt": now, "nextAttemptAt": now, "fallback": fallback,
            "variables": compiled["variables"], "renderRevision": (old or {}).get("renderRevision", 0)}
     tx.put(key, job)
     return job
+
+
+def _job_identity(connection, job):
+    if (isinstance(job.get("instanceId"), str) and isinstance(job.get("userId"), str)
+            and isinstance(job.get("userGeneration"), str)):
+        return sources.access_user(connection, job["instanceId"], job["userId"],
+                                   job["userGeneration"], job["target"], visible=True)
+    return sources.access(connection, job["accountId"], job["versionId"], job["target"])
 
 
 def discover_catalogs(limit=20):
@@ -133,7 +147,7 @@ def claim_job():
             continue
         with closing(get_connection()) as connection:
             try:
-                identity = sources.access(connection, job["accountId"], job["versionId"], job["target"])
+                identity = _job_identity(connection, job)
             except (PermissionError, KeyError, ValueError):
                 tx.put(key, {**job, "status": "cancelled"})
                 continue
@@ -180,7 +194,11 @@ def finish_job(key, token, rendered, values, dependencies):
     if not job or job["status"] != "running" or job.get("leaseToken") != token or job["leaseUntil"] <= _now():
         return False
     with closing(get_connection()) as connection:
-        identity = sources.access(connection, job["accountId"], job["versionId"], job["target"])
+        try:
+            identity = _job_identity(connection, job)
+        except (PermissionError, KeyError, ValueError):
+            tx.put(key, {**job, "status": "cancelled", "lastError": "authorization_changed"})
+            return False
         if not _valid_capture(connection, identity, job):
             queued = {**job, "status": "queued", "attempts": 0, "nextAttemptAt": _now(), "updatedAt": _now()}
             queued.pop("capture", None)
@@ -192,7 +210,7 @@ def finish_job(key, token, rendered, values, dependencies):
     descriptions = []
     for name in sorted(visible_names):
         if name in job["capture"]["identityValues"]:
-            descriptions.append({"variable": name, "description": "当前学生账号"})
+            descriptions.append({"variable": name, "description": "当前用户账号"})
         else:
             for ref in dependencies.get(name, []):
                 if ref in by_ref:
@@ -262,7 +280,7 @@ def read_catalog(version_id, target):
 
 
 def read_receiver_content(instance_id, user_id, user_generation, target, retry=False):
-    """Read unified content; teacher receivers get the template fallback only."""
+    """Read private dynamic content for the authorized canonical user generation."""
     with closing(get_connection()) as connection:
         instance = connection.execute(
             """SELECT i.flow_version_id, i.student_account_id, v.flow_id, f.description
@@ -298,29 +316,27 @@ def read_receiver_content(instance_id, user_id, user_generation, target, retry=F
             if (student is not None and student["user_id"] == user_id
                     and student["user_generation"] == user_generation):
                 return read_content(instance_id, int(instance["student_account_id"]), target, retry=retry)
-        from app.repositories.flow_runtime_state import version_config
-
-        config = version_config(connection, str(instance["flow_version_id"]))
-        templates = template_sources(config, instance["description"] or "")
-        if target not in templates:
-            raise KeyError("未启用动态内容")
-        if target != "_flow":
-            node = connection.execute(
-                "SELECT status FROM node_instances WHERE flow_instance_id=? AND node_key=?",
-                (instance_id, target),
-            ).fetchone()
-            if node is None or node["status"] in {"locked", "scheduled", "skipped"}:
-                raise PermissionError("当前节点尚不可查看")
-        source = templates[target]
+        identity = sources.access_user(connection, instance_id, user_id, user_generation,
+                                       target, visible=True)
         catalog = read_catalog(str(instance["flow_version_id"]), target)
-        fallback = catalog.get("fallback") if catalog and catalog.get("sourceHash") == source["sourceHash"] else None
-        if not fallback:
+        if not catalog or catalog["sourceHash"] != identity["sourceHash"]:
             from app.services.content_template_engine import compile_source
 
-            fallback = compile_source(source["source"])["fallback"]
-        return {
-            "status": "fallback",
-            "renderRevision": 0,
-            "content": {"format": fallback["format"], "nodes": fallback["nodes"], "sources": []},
-            "personalization": "unavailable",
-        }
+            compiled = compile_source(identity["source"])
+            catalog = {"sourceHash": identity["sourceHash"], "fallback": compiled["fallback"],
+                       "variables": compiled["template"]["variables"]}
+        job = _ensure(identity, catalog, catalog["fallback"])
+        valid = (job["status"] in {"ready", "partial"} and job.get("expiresAt", "") > _now()
+                 and _valid_capture(connection, identity, job))
+        if valid:
+            return {"status": job["status"], "renderRevision": job["renderRevision"],
+                    "content": job["result"]}
+        if job["status"] in {"ready", "partial"} or (retry and job["status"] == "failed"):
+            job = {**job, "status": "queued", "attempts": 0, "nextAttemptAt": _now(),
+                   "updatedAt": _now()}
+            job.pop("capture", None)
+            job.pop("inputFingerprint", None)
+            current_state().put(job["key"], job)
+        fallback = catalog["fallback"]
+        return {"status": job["status"], "renderRevision": job["renderRevision"],
+                "content": {"format": fallback["format"], "nodes": fallback["nodes"], "sources": []}}

@@ -552,7 +552,7 @@ def test_unified_student_can_read_dynamic_content(env) -> None:
     assert data.get("personalization") != "unavailable"
 
 
-def test_unified_teacher_receiver_gets_dynamic_content_fallback(env) -> None:
+def test_unified_receiver_without_legacy_student_fk_queues_own_dynamic_content(env) -> None:
     teacher, _, _ = env
     published = publish_flow(teacher, dynamic_content_flow_config(), name="教师动态正文流程")
     receiver = add_receiver_teacher(teacher, published["flowId"])
@@ -561,8 +561,8 @@ def test_unified_teacher_receiver_gets_dynamic_content_fallback(env) -> None:
         response = receiver.get(f"/api/student/flow-instances/{instance_id}/content?target=notice")
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data["status"] == "fallback"
-        assert data["personalization"] == "unavailable"
+        assert data["status"] in {"queued", "ready", "partial"}
+        assert data.get("personalization") != "unavailable"
         rendered = "".join(node["text"] for node in data["content"]["nodes"])
         assert "同学" in rendered
 

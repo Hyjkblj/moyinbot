@@ -48,7 +48,7 @@ export function PersonalizedContent({ instanceId, target = "_flow" }: { instance
   const source = current.data.content.nodes.map((node) => node.kind === "text" ? literal(node.text) : node.text).join("");
   return <>
     {current.data.status === "fallback"
-      ? <p role="status">当前账号没有学生记忆，以下为模板默认内容。</p>
+      ? <p role="status">个性化内容暂不可用，以下为模板默认内容。</p>
       : null}
     <AnnouncementMarkdown instanceId={instanceId} nodeId={target}>{source}</AnnouncementMarkdown>
   </>;

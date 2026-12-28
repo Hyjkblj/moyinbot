@@ -20,6 +20,13 @@ Allow a currently authorized unified receiver to receive personalized dynamic wo
 4. Preserve default-template fallback when no valid candidate exists or the bounded worker cannot render.
 5. Update the audit status to record this completed slice and the remaining P1-02 fill/consistency gaps.
 
+## Implementation record
+
+- Added a source accessor bound to the current receiver pair, assignment, published flow, and visible target node.
+- Dynamic rendering jobs created for a unified receiver without a matching student FK now carry the canonical user-generation pair and are re-resolved at worker claim and completion. Their candidate set comes only from the existing verified unified-task memory projection.
+- Receivers with a valid matching legacy student anchor continue through the original account-backed path. Teacher preview remains blocked at the route boundary; empty or ineligible memory still uses the published template fallback.
+- Product tests and runtime/model checks were not run per `AGENTS.md`; only code-path and authorization review plus diff validation were performed.
+
 ## Validation
 
 The repository's `AGENTS.md` directs code work to use business-logic audit only during implementation and not run tests. Validate changed call paths, identity fences, queue transitions, and `git diff --check`; do not run models, browser checks, or deployment.

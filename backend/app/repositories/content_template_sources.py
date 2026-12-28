@@ -36,6 +36,61 @@ def access(connection, account_id, version_id, target, *, visible=False, instanc
             "source": sources[target]["source"], "sourceHash": sources[target]["sourceHash"], "target": target}
 
 
+def access_user(connection, instance_id, user_id, user_generation, target, *, visible=False):
+    """Resolve dynamic content for a bound canonical user without a legacy student FK."""
+    row = connection.execute(
+        """SELECT i.id AS instance_id, i.flow_version_id, i.student_account_id,
+                  v.flow_id, f.owner_id, v.status AS version_status,
+                  f.description, f.name AS flow_name,
+                  r.name AS receiver_name,
+                  t.name AS teacher_name, t.employee_no,
+                  a.name AS student_name, a.student_no
+             FROM flow_instances i
+             JOIN flow_versions v ON v.id=i.flow_version_id
+             JOIN flows f ON f.id=v.flow_id
+             JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+             LEFT JOIN teacher_accounts t ON t.user_id=i.receiver_user_id
+                  AND t.user_generation=i.receiver_user_generation AND t.status='active'
+             LEFT JOIN student_accounts a ON a.id=i.student_account_id
+                  AND a.user_id=i.receiver_user_id AND a.user_generation=i.receiver_user_generation
+                  AND a.status='active' AND a.account_kind='normal'
+            WHERE i.id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+              AND r.receiver_user_id=? AND r.receiver_user_generation=?
+              AND r.status='active' AND r.binding_state='bound'
+              AND v.status IN ('published','disabled') AND f.status='published' AND f.kind='normal'
+              AND (t.id IS NOT NULL OR a.id IS NOT NULL)""",
+        (instance_id, user_id, user_generation, user_id, user_generation),
+    ).fetchone()
+    if row is None:
+        raise PermissionError("动态内容不存在或无权访问")
+    if visible and target != "_flow":
+        node = connection.execute(
+            "SELECT status FROM node_instances WHERE flow_instance_id=? AND node_key=?",
+            (instance_id, target),
+        ).fetchone()
+        if node is None or node["status"] in {"locked", "scheduled", "skipped"}:
+            raise PermissionError("当前节点尚不可查看")
+    config = version_config(connection, row["flow_version_id"])
+    definitions = template_sources(config, row["description"] or "")
+    if target not in definitions:
+        raise KeyError("未启用动态内容")
+    from app.repositories.users import resolve_user_subject
+
+    account = {
+        "id": row["student_account_id"] if row["student_name"] is not None else None,
+        "name": row["student_name"] or row["teacher_name"] or row["receiver_name"],
+        "student_no": row["student_no"], "employee_no": row["employee_no"],
+        "user_id": user_id, "user_generation": user_generation,
+        "account_type": "student" if row["student_name"] is not None else "user",
+    }
+    version = {"id": row["flow_version_id"], "flow_id": row["flow_id"],
+               "owner_id": row["owner_id"], "flow_name": row["flow_name"]}
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    return {"account": account, "version": version, "subject": subject,
+            "source": definitions[target]["source"], "sourceHash": definitions[target]["sourceHash"],
+            "target": target, "instanceId": row["instance_id"]}
+
+
 def identity_values(identity, definitions):
     values = {}
     for definition in definitions:
@@ -43,9 +98,10 @@ def identity_values(identity, definitions):
         if definition.get("qualifiers"):
             continue
         if name in {"学生姓名", "本人姓名", "姓名"}:
-            values[name] = {"status": "resolved", "type": "text", "value": identity["account"]["name"], "sourceDescription": "当前学生账号"}
-        if name in {"学生学号", "学号", "学籍号"}:
-            values[name] = {"status": "resolved", "type": "text", "value": identity["account"]["student_no"], "sourceDescription": "当前学生账号"}
+            values[name] = {"status": "resolved", "type": "text", "value": identity["account"]["name"], "sourceDescription": "当前用户账号"}
+        number = identity["account"].get("student_no")
+        if name in {"学生学号", "学号", "学籍号"} and isinstance(number, str) and number:
+            values[name] = {"status": "resolved", "type": "text", "value": number, "sourceDescription": "当前学生账号"}
     return values
 
 
@@ -106,6 +162,8 @@ def candidate(connection, identity, ref):
 
 def read_candidates(connection, identity):
     from app.repositories.memory_consistency_sources import read_global_variable_collection
+    if identity["account"].get("id") is None:
+        return _unified_candidates(connection, identity)
     target = {"student_account_id": identity["account"]["id"],
               "owner_id": identity["version"]["owner_id"],
               "flow_id": identity["version"]["flow_id"],
