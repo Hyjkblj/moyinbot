@@ -75,3 +75,10 @@ Follow `AGENTS.md`: business-logic audit during implementation, no tests while m
 - Project environment was installed with Python 3.11.15, uv 0.11.25 and Node.js 24.18.0; backend dependencies and both npm lockfiles installed successfully.
 - Focused memory-fill and workbook tests passed: 25 tests in `test_memory_fill_application_queue.py`, `test_memory_fill_workbook.py` and `test_memory_agent_fill.py`.
 - `test_unified_review_steps.py` now reaches application setup, but 19 cases remain blocked by the test environment's missing HTTPS memory-review model configuration; 9 non-model cases passed. Real canonical workbook end-to-end behavior is therefore not yet claimed as accepted.
+
+## Implementation record: canonical automatic Excel worker and submit gate slice
+
+- `excel_memory_jobs` now discovers active bound receiver instances without joining `student_accounts`. Canonical jobs persist `userId`, `userGeneration`, node instance and assignment revision; claim and finish re-resolve the current receiver assignment and generation before reading memory or accepting an artifact.
+- Canonical worker memory collection uses the receiver-owned global variable projection. Automatic workbook staging preserves the canonical owner pair, version and assignment fence in its artifact identity, so a generated copy cannot be adopted by another user or generation.
+- Unified file submission now runs the same original-download, worker-status and confirmed-copy gate for canonical receivers. Canonical copy confirmation calls the receiver receipt path. Legacy student jobs and routes remain compatibility adapters.
+- Existing extension-state Excel job tests plus the memory-fill/workbook tests passed. A full real worker retry, browser download/confirmation, submit and review flow remains open because the broad unified suite still lacks its HTTPS review-model fixture.

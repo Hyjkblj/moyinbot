@@ -295,12 +295,18 @@ def write_node(user, node_id, payload, expected_revision, *, operation=None):
                     if isinstance(previous_file, dict) and previous_file.get("fileId") == str(file_id):
                         return instance_id
                     raise TaskError(409, "IDEMPOTENCY_CONFLICT", "该提交编号已用于其他内容")
-                if automatic_excel(config, node) and row["student_account_id"] is not None:
-                    from app.repositories.excel_memory_jobs import submit_gate
+                if automatic_excel(config, node):
+                    from app.repositories.excel_memory_jobs import submit_gate, submit_gate_receiver
 
-                    gate = submit_gate(
-                        db, node_id, int(row["student_account_id"]), row["version_id"], node
-                    )
+                    if row["student_account_id"] is not None:
+                        gate = submit_gate(
+                            db, node_id, int(row["student_account_id"]), row["version_id"], node
+                        )
+                    else:
+                        gate = submit_gate_receiver(
+                            db, node_id, str(user["userId"]), str(user["userGeneration"]),
+                            row["version_id"], node,
+                        )
                     if gate:
                         raise TaskError(409, "EXCEL_SUBMISSION_GATE", gate)
                 if row["student_account_id"] is None:

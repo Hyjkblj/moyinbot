@@ -74,13 +74,11 @@
 
 修复要求：根据用户、来源权限和实际记忆状态判定；普通接收者与真正预览用途分离。确认必须绑定提交、内容摘要、任务分配及用户代次，保留不可见节点的隐私规则和模型引用验证。
 
-### P1-03：Excel 自动填写的主体、worker 和提交门禁不一致
+### P1-03：Excel 自动填写的全量运行时证据仍待补齐
 
-[bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:277) 仅当旧主体外键存在时执行自动 Excel 的 `submit_gate`。另一类接收者可走手工上传路径，不能算自动填写一致。
+本轮已将 canonical receiver 的发现、队列、claim/finish、memory collection、artifact owner 和提交门禁接入规范用户对；`bound_flow_runtime.py` 不再只对旧主体执行自动 Excel gate，`excel_memory_jobs.py` 也不再把 canonical 主体写入旧 `accountId` 后调用旧 `_node_target`。旧账号兼容路径保留。
 
-[excel_memory_jobs.py](../backend/app/repositories/excel_memory_jobs.py:308) 的新接收者目标构造 `user:{userId}:{userGeneration}`，将字符串主体填到 `accountId`；但第 212 行的 claim 和第 254 行的完成处理仍调用依赖旧名单、旧外键的 `_node_target`，发现逻辑也 JOIN 旧表。排队成功不能证明 worker 能领取、生成并提交正确工作簿。本项为源码发现，本轮未启动完整 worker 复演。
-
-修复要求：统一作业目标协议和 worker 解析、发现、领取、完成、重试、撤销；所有接收者经过同一门禁。验收须核对实际生成的单元格、来源引用、字节摘要、下载回执、正式提交和审核结果，不能只下载原文件并检查 queued。
+仍需用真实模型、浏览器下载与确认、worker 重试、正式提交和审核结果核对实际单元格、来源引用、字节摘要和回执，才能关闭本项。
 
 ### P1-04：文件和身份属性仍有两套业务语义
 
@@ -199,3 +197,9 @@
 本轮继续在 `feat/visual-redesign` 补齐 Excel 记忆填写的最高剩余运行时缺口。`memory_fill_artifacts.workbook_target` 现在可按规范接收者的 `userId + userGeneration` 验证模板下载回执和待提交接收附件；显式 workbook preview/apply、暂存租约、生成文件注册、失败清理和 apply worker 均保留 canonical 用户及 assignment revision。生成的工作簿写入 `receiver_uploaded_files`，草稿 lineage、canonical memory outbox 事件和幂等回执同时落库；旧账号路径仍作为兼容适配器保留。启动时发现统一任务迁移在旧 schema 尚未安装 `flow_roster_entries.assignment_revision` 时提前回填，已改为检测列后再执行，避免阻塞后续私有任务迁移。
 
 本轮项目 Python 环境已经安装，25 项记忆填写/Excel 聚焦测试通过，`git diff --check` 和修改模块 `py_compile` 通过。统一审核广测已能启动，但 19 项仍因测试环境未配置 HTTPS 记忆审核模型而无法发布流程，9 项通过；真实模型、浏览器、submit gate、worker 重试、迁移全量数据和服务器部署仍未验收。因此 P1-02 的 Excel canonical 实现已接入，P1-02 整体及 P1-03 仍不能标记为全量关闭。
+
+## 11. 2026-12-28 P1-03 canonical Excel worker and门禁收敛
+
+继续处理 Excel 自动填写的最高剩余运行时缺口：`excel_memory_jobs` 的 canonical receiver job 不再把 `user:{id}:{generation}` 填入 `accountId` 后走旧 `_node_target`。发现会扫描无 `student_account_id` 的 active bound receiver 实例；队列记录规范用户对、节点实例和 assignment revision；claim/finish 重新解析当前 assignment、generation、发布版本、节点状态和 memory collection。worker 的自动生成副本保留 canonical artifact owner，提交时 `bound_flow_runtime` 对 canonical receiver 同样执行模板下载、worker 状态和已确认副本门禁；Excel copy confirm 改走 receiver receipt。
+
+本轮 `test_excel_memory_jobs.py` 与记忆填写/Excel 聚焦组共 31 项通过，修改模块 `py_compile` 和 `git diff --check` 通过。仍未把真实模型、浏览器下载/确认、自动 worker 重试、正式提交和审核串成端到端验收；P1-03 的 canonical 代码路径已补齐，但在完成这些运行时证据前不标记全量关闭。

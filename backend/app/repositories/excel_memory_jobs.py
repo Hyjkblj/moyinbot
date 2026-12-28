@@ -21,6 +21,26 @@ from app.services.security import utc_now_iso
 _CLOSED = {"approved", "reviewing", "skipped"}
 
 
+def _target_for_job(connection, job):
+    if job.get("userId") and job.get("userGeneration"):
+        return _receiver_target_from_connection(
+            connection, job["instanceNodeId"], job["userId"], job["userGeneration"],
+        )
+    legacy_owner = job.get("accountId")
+    if isinstance(legacy_owner, str) and legacy_owner.startswith("user:"):
+        _, user_id, user_generation = legacy_owner.split(":", 2)
+        row = connection.execute(
+            """SELECT n.id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id
+               WHERE i.flow_version_id=? AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                 AND n.node_key=? ORDER BY n.id LIMIT 1""",
+            (job["versionId"], user_id, user_generation, job["nodeKey"]),
+        ).fetchone()
+        if row is None:
+            raise KeyError(job["nodeKey"])
+        return _receiver_target_from_connection(connection, row["id"], user_id, user_generation)
+    return _node_target(connection, legacy_owner, job["versionId"], job["nodeKey"])
+
+
 def _later(seconds):
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
 
@@ -92,10 +112,20 @@ def _epoch(target):
 
 
 def _collection(connection, target):
-    return read_global_variable_collection(connection, target["subject"], {
-        "student_account_id": target["accountId"], "owner_id": target["ownerId"],
-        "flow_id": target["flowId"], "node_instance_id": target["instanceNodeId"], "submission_id": "",
-    }, purpose="workbook_prefill")
+    if target.get("userId") and target.get("userGeneration"):
+        scope = {
+            "student_account_id": None, "receiver_user_id": target["userId"],
+            "receiver_user_generation": target["userGeneration"], "owner_id": target["ownerId"],
+            "flow_id": target["flowId"], "flow_title": target["node"].get("title", ""),
+            "node_instance_id": target["instanceNodeId"], "submission_id": "",
+            "assignment_revision": target.get("assignmentRevision"),
+        }
+    else:
+        scope = {
+            "student_account_id": target["accountId"], "owner_id": target["ownerId"],
+            "flow_id": target["flowId"], "node_instance_id": target["instanceNodeId"], "submission_id": "",
+        }
+    return read_global_variable_collection(connection, target["subject"], scope, purpose="workbook_prefill")
 
 
 def _discard_later(job):
@@ -106,7 +136,10 @@ def _discard_later(job):
 
 def _queue(target, previous=None):
     _discard_later(previous)
-    job = {key: target[key] for key in ("key", "accountId", "versionId", "nodeKey", "templateFingerprint")}
+    owner_keys = ("userId", "userGeneration") if target.get("userId") else ("accountId",)
+    job = {key: target[key] for key in ("key", *owner_keys, "versionId", "nodeKey", "templateFingerprint")}
+    if target.get("instanceNodeId"):
+        job["instanceNodeId"] = target["instanceNodeId"]
     job["taskVersionId"] = target.get("taskVersionId", target["versionId"])
     job["assignmentRevision"] = target.get("assignmentRevision")
     job.update(status="queued", attempts=0, epoch=_epoch(target), nextAt=utc_now_iso())
@@ -157,6 +190,38 @@ def _diag(message):
         pass
 
 
+def _discover_receiver_jobs(connection, tx, limit):
+    rows = connection.execute(
+        """SELECT DISTINCT n.id AS node_id,i.receiver_user_id,i.receiver_user_generation,
+                          v.id AS version_id,v.flow_id,f.owner_id
+             FROM node_instances n
+             JOIN flow_instances i ON i.id=n.flow_instance_id AND i.student_account_id IS NULL
+             JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
+             JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
+             JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=f.id
+            WHERE i.status IN ('in_progress','completed')
+              AND r.status='active' AND r.binding_state='bound'
+              AND r.receiver_user_id=i.receiver_user_id
+              AND r.receiver_user_generation=i.receiver_user_generation
+              AND v.config_snapshot LIKE ?
+            ORDER BY i.receiver_user_id,i.receiver_user_generation,v.id,n.id LIMIT ?""",
+        (f'%"{POLICY}"%', limit),
+    ).fetchall()
+    for row in rows:
+        try:
+            target = _receiver_target_from_connection(
+                connection, row["node_id"], row["receiver_user_id"], row["receiver_user_generation"],
+            )
+        except (KeyError, ValueError, RosterAccessError, StateConflict):
+            continue
+        if target["nodeStatus"] in _CLOSED:
+            continue
+        try:
+            _ensure(target)
+        except Exception as exc:
+            _diag(f"receiver ensure failed node={row['node_id']} {type(exc).__name__}: {exc}")
+
+
 @command
 def discover_jobs(limit=32):
     tx = current_state()
@@ -204,6 +269,7 @@ def discover_jobs(limit=32):
                     _diag(f"queued key={target['key'][:60]}")
                 except Exception as exc:
                     _diag(f"ensure failed node={node.get('id')} {type(exc).__name__}: {exc}")
+        _discover_receiver_jobs(connection, tx, limit)
     last = rows[-1] if len(rows) == limit else None
     tx.put("control/excelMemoryDiscoveryCursor", [last["account_id"], last["version_id"]] if last else [0, ""])
 
@@ -220,8 +286,8 @@ def claim_job():
         with closing(get_connection()) as connection, connection:
             connection.execute("BEGIN")
             try:
-                target = _node_target(connection, job["accountId"], job["versionId"], job["nodeKey"])
-            except (KeyError, ValueError, RosterAccessError):
+                target = _target_for_job(connection, job)
+            except (KeyError, ValueError, RosterAccessError, StateConflict):
                 tx.delete(job["key"])
                 continue
             if target["key"] != job["key"] or target["nodeStatus"] in _CLOSED:
@@ -251,8 +317,8 @@ def finish_job(key, token, fingerprint, artifact=None):
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
         try:
-            target = _node_target(connection, job["accountId"], job["versionId"], job["nodeKey"])
-        except (KeyError, ValueError, RosterAccessError):
+            target = _target_for_job(connection, job)
+        except (KeyError, ValueError, RosterAccessError, StateConflict):
             target = None
         if target is None or target["key"] != key or target["nodeStatus"] in _CLOSED:
             tx.delete(key)
@@ -305,61 +371,75 @@ def _current(connection, target, *, recheck=False):
     return job
 
 
-def _receiver_target(node_id, user_id, user_generation):
-    """Build an Excel target for a unified receiver with no legacy student account."""
+def _receiver_target_from_connection(connection, node_id, user_id, user_generation):
+    """Build a canonical Excel target without inventing a legacy account id."""
     from app.repositories import receiver_files
+    from app.repositories.users import resolve_user_subject
 
-    with closing(get_connection()) as connection:
-        connection.execute("BEGIN")
-        # The receiver template gate is enforced by the bridge upload, so the
-        # memory state must stay readable before the first template download.
-        record = receiver_files.get_upload_context_for_receiver(
-            node_id, user_id, user_generation, require_template=False,
-        )
-        config = version_config(connection, record.flow_version_id)
-        node = node_by_key(config, record.node_key)
-        if not automatic_excel(config, node):
-            raise KeyError(record.node_key)
-        published = connection.execute(
-            "SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=?",
-            (record.flow_version_id,),
-        ).fetchone()
-        template = node.get("templateAsset")
-        asset = get_node_template(connection, record.flow_id, node)
-        if asset is None:
-            raise KeyError(record.node_key)
-        row = connection.execute("SELECT sha256 FROM flow_assets WHERE id=?", (asset["id"],)).fetchone()
-        if row is None:
-            raise KeyError(asset["id"])
-        if (asset["original_name"], asset["size_bytes"], row["sha256"]) != (
-            template["originalName"], template["sizeBytes"], template["sha256"]
-        ):
-            raise StateConflict("发布模板已变化")
-        assignment = connection.execute(
-            """SELECT r.assignment_revision FROM flow_instances i
-               JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=?
-               WHERE i.id=?""",
-            (record.flow_id, record.flow_instance_id),
-        ).fetchone()
-    subject = f"user:{user_id}:{user_generation}"
-    scope = digest([record.flow_version_id, node["id"]])
-    artifact_scope = f"pending-{digest([record.flow_version_id, node['id'], subject])[:32]}"
+    record = receiver_files._assignment_row(connection, node_id, user_id, user_generation)
+    if record is None:
+        raise RosterAccessError("当前统一用户无权访问该 Excel 节点")
+    config = version_config(connection, record["flow_version_id"])
+    node = node_by_key(config, record["node_key"])
+    from app.repositories.branch_state import node_is_ready
+    from app.repositories.flow_runtime_state import effective_deadline, is_preview_instance
+    from app.domain.workflow_runtime import pending_node_status
+
+    state = pending_node_status(
+        node_is_ready(connection, record["flow_instance_id"], config, record["node_key"]),
+        None if is_preview_instance(connection, record["flow_instance_id"]) else node.get("startAt"),
+        effective_deadline(connection, record["flow_instance_id"], record["flow_version_id"], record["node_key"]),
+        kind=node.get("kind"),
+    )
+    if state != "available" or record["status"] not in {"available", "draft", "rejected", "scheduled", "locked", "expired", "audit_error"}:
+        raise StateConflict("当前节点尚未开放或已截止")
+    if not automatic_excel(config, node):
+        raise KeyError(record["node_key"])
+    published = connection.execute(
+        "SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=?",
+        (record["flow_version_id"],),
+    ).fetchone()
+    template = node.get("templateAsset")
+    asset = get_node_template(connection, record["flow_id"], node)
+    if asset is None or not isinstance(template, dict):
+        raise KeyError(record["node_key"])
+    row = connection.execute("SELECT sha256 FROM flow_assets WHERE id=?", (asset["id"],)).fetchone()
+    if row is None:
+        raise KeyError(asset["id"])
+    if (asset["original_name"], asset["size_bytes"], row["sha256"]) != (
+        template["originalName"], template["sizeBytes"], template["sha256"]
+    ):
+        raise StateConflict("发布模板已变化")
+    assignment = connection.execute(
+        """SELECT r.assignment_revision FROM flow_instances i
+           JOIN flow_roster_entries r ON r.id=i.assignment_id AND r.flow_id=?
+           WHERE i.id=? AND r.receiver_user_id=? AND r.receiver_user_generation=?""",
+        (record["flow_id"], record["flow_instance_id"], user_id, user_generation),
+    ).fetchone()
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    scope = digest([record["flow_version_id"], node["id"]])
     return {
         "key": f"subjects/{subject}/excelMemory/jobs/{scope}",
         "receiptPrefix": f"subjects/{subject}/excelMemory/receipts/{scope}/",
-        "subject": subject, "accountId": subject, "versionId": record.flow_version_id,
-        "taskVersionId": record.flow_version_id, "nodeKey": node["id"],
+        "subject": subject, "accountId": None, "userId": user_id,
+        "userGeneration": user_generation, "versionId": record["flow_version_id"],
+        "taskVersionId": record["flow_version_id"], "nodeKey": node["id"],
         "assignmentRevision": assignment["assignment_revision"] if assignment else None,
-        "instanceNodeId": record.node_instance_id,
-        "artifactNodeId": record.node_instance_id, "flowInstanceId": record.flow_instance_id,
-        "nodeStatus": record.status, "flowId": record.flow_id,
-        "ownerId": published["owner_id"] if published else "", "node": node,
+        "instanceNodeId": record["id"], "artifactNodeId": record["id"],
+        "flowInstanceId": record["flow_instance_id"], "nodeStatus": record["status"],
+        "flowId": record["flow_id"], "ownerId": published["owner_id"] if published else "", "node": node,
         "template": {"fileId": asset["id"], "fileName": asset["original_name"],
                      "sizeBytes": asset["size_bytes"], "sha256": row["sha256"],
                      "storageKey": asset["storage_key"]},
         "templateFingerprint": digest([template, node.get("memoryFill")]),
         "receiver": {"userId": user_id, "userGeneration": user_generation},
     }
+
+
+def _receiver_target(node_id, user_id, user_generation):
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN")
+        return _receiver_target_from_connection(connection, node_id, user_id, user_generation)
 
 
 def _open_target(connection, node_id, account_id):
@@ -545,6 +625,22 @@ def submit_gate(connection, node_id, account_id, version_id, node):
     """Runs in the owner's serialized command and the attachment transaction."""
     target = _target(connection, account_id, version_id, node)
     if target["instanceNodeId"] != node_id:
+        return "当前节点不可提交"
+    job = _current(connection, target, recheck=True)
+    view = _view(target, job)
+    if not view["originalDownloaded"]:
+        return "请先下载当前节点模板"
+    if job["status"] in {"queued", "running"}:
+        return "记忆填写副本正在准备，请稍后提交"
+    if view["copy"] and not view["copy"]["confirmed"]:
+        return "请下载并核对当前版本的记忆填写副本"
+    return None
+
+
+def submit_gate_receiver(connection, node_id, user_id, user_generation, version_id, node):
+    """Apply the same generated-copy gate to a receiver without a legacy FK."""
+    target = _receiver_target_from_connection(connection, node_id, user_id, user_generation)
+    if target["versionId"] != version_id or target["instanceNodeId"] != node_id:
         return "当前节点不可提交"
     job = _current(connection, target, recheck=True)
     view = _view(target, job)

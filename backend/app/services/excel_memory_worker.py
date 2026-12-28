@@ -85,14 +85,20 @@ def process_job(job):
     if not selected:
         return jobs.finish_job(target["key"], token, fingerprint)
     node = target["node"]
-    artifact = stage_workbook({
+    artifact_target = {
         "template": template, "templateStorageKey": template["storageKey"], "fields": fields,
-        "accountId": target["accountId"], "nodeInstanceId": target["artifactNodeId"],
+        "accountId": target.get("accountId"), "nodeInstanceId": target["artifactNodeId"],
         "flowInstanceId": target["flowInstanceId"], "flowId": target["flowId"],
+        "assignmentRevision": target.get("assignmentRevision"),
         "fileRules": {key: node.get(key) for key in ("fileExtensions", "fileLimitMb")},
         "privateMemoryCopy": True,
-    }, selected, "automatic-excel", request_hash=digest([target["templateFingerprint"], fingerprint]),
-        lease_token=token)
+    }
+    if target.get("userId") and target.get("userGeneration"):
+        artifact_target.update(userId=target["userId"], userGeneration=target["userGeneration"])
+    artifact = stage_workbook(
+        artifact_target, selected, "automatic-excel",
+        request_hash=digest([target["templateFingerprint"], fingerprint]), lease_token=token,
+    )
     return jobs.finish_job(target["key"], token, fingerprint, artifact)
 
 

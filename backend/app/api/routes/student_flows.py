@@ -1153,7 +1153,14 @@ def acknowledge_excel_download(node_id: str, kind: str, payload: ExcelDownloadRe
 @router.post("/node-instances/{node_id}/excel-memory/confirm")
 def confirm_excel_memory_copy(node_id: str, payload: ExcelCopyConfirmation, student=Depends(get_workflow_receiver)):
     try:
-        return excel_memory_jobs.acknowledge(node_id, student_account_for_actor(node_id, student), "copy", file_id=payload.fileId)
+        receiver = receiver_excel_target(node_id, student)
+        if receiver is not None:
+            return excel_memory_jobs.acknowledge_receiver(
+                node_id, *receiver, "copy", file_id=payload.fileId,
+            )
+        return excel_memory_jobs.acknowledge(
+            node_id, student_account_for_actor(node_id, student), "copy", file_id=payload.fileId,
+        )
     except (KeyError, RosterAccessError, StateUnavailable, ValueError) as exc:
         raise _excel_error(exc) from exc
 
