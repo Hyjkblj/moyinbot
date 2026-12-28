@@ -192,4 +192,10 @@
 
 本轮没有为记忆填写操作、记忆填写 apply 队列或一致性确认表迁移主体，因此 P1-02 仍开放。只做了调用链、身份边界和队列状态业务逻辑审计及 `git diff --check`；按项目规范未运行测试、模型、浏览器或部署验收。详情见 `docs/superpowers/2026-12-28-p1-02-unified-dynamic-content.md`。
 
-自动预填切片随后扩展了同一边界：四张记忆作业/回执表允许 canonical 用户代次和 assignment revision，旧部署通过幂等重建迁移保留旧行；流程进入和节点解锁为无旧学生 FK 的 bound receiver 排队，worker 重新核验当前目标，verified unified-task 记忆通过既有文本字段门控后写入草稿并发出 canonical memory outbox。随后显式表单 preview/apply、提交后的 accepted-use 事件和一致性审核/确认也接入规范用户代次；自动、人工和 v3 审核完成事件可写入 canonical Session，映射旧学生 FK 的 canonical 会话也纳入重试路径。Excel artifact worker 仍未迁移。P1-02 仍未整体关闭。实现细节见 `docs/superpowers/2026-12-28-p1-02-unified-memory-fill-consistency.md`；本轮仅做 `py_compile`/`git diff --check`，未运行产品测试、模型、浏览器或部署。
+自动预填切片随后扩展了同一边界：四张记忆作业/回执表允许 canonical 用户代次和 assignment revision，旧部署通过幂等重建迁移保留旧行；流程进入和节点解锁为无旧学生 FK 的 bound receiver 排队，worker 重新核验当前目标，verified unified-task 记忆通过既有文本字段门控后写入草稿并发出 canonical memory outbox。随后显式表单 preview/apply、提交后的 accepted-use 事件和一致性审核/确认也接入规范用户代次；自动、人工和 v3 审核完成事件可写入 canonical Session，映射旧学生 FK 的 canonical 会话也纳入重试路径。当时 Excel artifact worker 尚未迁移；本轮已接入 canonical artifact worker，但 P1-02 仍未整体关闭。实现细节见 `docs/superpowers/2026-12-28-p1-02-unified-memory-fill-consistency.md`；本轮仅做 `py_compile`/`git diff --check`，未运行产品测试、模型、浏览器或部署。
+
+## 10. 2026-12-28 P1-02 canonical Excel artifact接入
+
+本轮继续在 `feat/visual-redesign` 补齐 Excel 记忆填写的最高剩余运行时缺口。`memory_fill_artifacts.workbook_target` 现在可按规范接收者的 `userId + userGeneration` 验证模板下载回执和待提交接收附件；显式 workbook preview/apply、暂存租约、生成文件注册、失败清理和 apply worker 均保留 canonical 用户及 assignment revision。生成的工作簿写入 `receiver_uploaded_files`，草稿 lineage、canonical memory outbox 事件和幂等回执同时落库；旧账号路径仍作为兼容适配器保留。启动时发现统一任务迁移在旧 schema 尚未安装 `flow_roster_entries.assignment_revision` 时提前回填，已改为检测列后再执行，避免阻塞后续私有任务迁移。
+
+本轮项目 Python 环境已经安装，25 项记忆填写/Excel 聚焦测试通过，`git diff --check` 和修改模块 `py_compile` 通过。统一审核广测已能启动，但 19 项仍因测试环境未配置 HTTPS 记忆审核模型而无法发布流程，9 项通过；真实模型、浏览器、submit gate、worker 重试、迁移全量数据和服务器部署仍未验收。因此 P1-02 的 Excel canonical 实现已接入，P1-02 整体及 P1-03 仍不能标记为全量关闭。

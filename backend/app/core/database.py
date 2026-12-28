@@ -1003,28 +1003,28 @@ def _apply_unified_memory_fill_identity_migration(connection: sqlite3.Connection
              WHERE student_account_id=OLD.student_account_id;
            END"""
     )
-    connection.execute(
-        "UPDATE memory_prefill_jobs SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
-        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_prefill_jobs.node_instance_id)) "
-        "WHERE assignment_revision IS NULL"
-    )
-    connection.execute(
-        "UPDATE memory_fill_operations SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
-        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_operations.node_instance_id)) "
-        "WHERE assignment_revision IS NULL"
-    )
-    connection.execute(
-        "UPDATE memory_fill_apply_jobs SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
-        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_apply_jobs.node_instance_id)) "
-        "WHERE assignment_revision IS NULL"
-    )
-    connection.execute(
-        "UPDATE memory_flow_event_outbox SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
-        "JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id=memory_flow_event_outbox.flow_instance_id) "
-        "WHERE assignment_revision IS NULL"
-    )
+    _backfill_memory_assignment_revisions(connection)
     connection.execute("INSERT OR IGNORE INTO schema_migrations (id,applied_at) VALUES (?,?)",
                        (migration_id, datetime.now(UTC).isoformat()))
+
+
+def _backfill_memory_assignment_revisions(connection: sqlite3.Connection) -> None:
+    """Fill queue fences once the private-task roster migration has installed them."""
+    roster_columns = {row["name"] for row in connection.execute("PRAGMA table_info(flow_roster_entries)")}
+    if "assignment_revision" not in roster_columns:
+        return
+    statements = (
+        ("memory_prefill_jobs", "(SELECT flow_instance_id FROM node_instances WHERE id=memory_prefill_jobs.node_instance_id)"),
+        ("memory_fill_operations", "(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_operations.node_instance_id)"),
+        ("memory_fill_apply_jobs", "(SELECT flow_instance_id FROM node_instances WHERE id=memory_fill_apply_jobs.node_instance_id)"),
+        ("memory_flow_event_outbox", "memory_flow_event_outbox.flow_instance_id"),
+    )
+    for table, instance_expr in statements:
+        connection.execute(
+            f"UPDATE {table} SET assignment_revision=(SELECT r.assignment_revision FROM flow_instances i "
+            f"JOIN flow_roster_entries r ON r.id=i.assignment_id WHERE i.id={instance_expr}) "
+            "WHERE assignment_revision IS NULL"
+        )
 
 
 def _apply_flow_authoring_migration(connection: sqlite3.Connection) -> None:
@@ -1297,6 +1297,8 @@ def initialize_database() -> None:
                 """)
     from app.core.private_task_migration import migrate_private_tasks
     migrate_private_tasks()
+    with get_connection() as connection:
+        _backfill_memory_assignment_revisions(connection)
     from app.core.drive_migration import migrate_drive
     migrate_drive()
     from app.core.task_visibility_migration import migrate_task_visibility

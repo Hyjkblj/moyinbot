@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, StateUnavailable, subject_key
 from app.repositories import memory_agent_fill
+from app.repositories.users import resolve_user_subject
 from app.repositories.flow_instances import get_instance
 from app.repositories.memory_agent_queries import digest
 from app.repositories.flow_roster import RosterAccessError
@@ -260,6 +261,63 @@ def _queue_workbook_application(node_instance_id: str, account_id: int, operatio
     return {"operationId": operation_id, "status": "processing"}
 
 
+def _queue_workbook_application_user(node_instance_id: str, user_id: str, user_generation: str,
+                                     operation_id: str, fill_plan_ref: str,
+                                     item_refs: list[str]) -> dict[str, Any]:
+    request_json = json.dumps(
+        {"fillPlanRef": fill_plan_ref, "itemRefs": sorted(item_refs)},
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    now = utc_now_iso()
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        operation = connection.execute(
+            """SELECT *, CASE WHEN status IN ('queued','running','ready') AND expires_at <= ?
+                              THEN 'expired' ELSE status END AS current_status
+               FROM memory_fill_operations
+               WHERE node_instance_id=? AND student_account_id IS NULL
+                 AND user_id=? AND user_generation=? AND operation_id=?""",
+            (now, node_instance_id, user_id, user_generation, operation_id),
+        ).fetchone()
+        if operation is None:
+            raise HTTPException(404, "填写操作不存在")
+        if operation["operation_kind"] != "workbook":
+            raise HTTPException(409, "填写目标不是 Excel 模板")
+        existing = connection.execute(
+            """SELECT request_json,status FROM memory_fill_apply_jobs
+               WHERE node_instance_id=? AND student_account_id IS NULL
+                 AND user_id=? AND user_generation=? AND operation_id=?""",
+            (node_instance_id, user_id, user_generation, operation_id),
+        ).fetchone()
+        if existing is not None and existing["request_json"] != request_json:
+            raise HTTPException(409, "填写操作编号已用于其他选择")
+        if operation["current_status"] == "applied":
+            receipt = _json_object(operation["receipt_json"])
+            subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+            expected_hash = digest([
+                subject, node_instance_id, operation_id, "workbook", fill_plan_ref, sorted(item_refs),
+            ])
+            if receipt.pop("requestHash", None) != expected_hash:
+                raise HTTPException(409, "填写操作编号已用于其他选择")
+            return receipt
+        preview = _json_object(operation["preview_json"])
+        if operation["current_status"] != "ready" or preview.get("fillPlanRef") != fill_plan_ref:
+            raise HTTPException(409, "填写预览已变化，请重新生成")
+        if existing is not None:
+            if existing["status"] not in {"queued", "running"}:
+                raise HTTPException(409, "Excel 副本生成失败，请重新获取建议")
+            return {"operationId": operation_id, "status": "processing"}
+        connection.execute(
+            """INSERT INTO memory_fill_apply_jobs
+               (id,node_instance_id,student_account_id,user_id,user_generation,assignment_revision,
+                operation_id,request_json,status,created_at,updated_at)
+               VALUES (?,?,NULL,?,?,?,?,?,'queued',?,?)""",
+            (uuid.uuid4().hex, node_instance_id, user_id, user_generation,
+             operation["assignment_revision"], operation_id, request_json, now, now),
+        )
+    return {"operationId": operation_id, "status": "processing"}
+
+
 def _raise_repository_error(exc: Exception) -> HTTPException:
     if isinstance(exc, FillingRulesNotFound):
         return HTTPException(404, "当前节点不存在或无权访问")
@@ -425,11 +483,12 @@ def apply_preview(node_instance_id: str, body: ApplicationRequest, student: Curr
                 and preview.get("draftRevision") != body.expectedDraftRevision):
             raise HTTPException(409, "草稿已变化，请重新生成填写预览")
     if row["operation_kind"] == "workbook":
-        if canonical:
-            raise HTTPException(422, "统一用户暂不支持 Excel 记忆填写")
-        result = _queue_workbook_application(
+        result = (_queue_workbook_application_user(
+            node_instance_id, user_id, user_generation, body.operationId,
+            body.fillPlanRef, body.itemRefs,
+        ) if canonical else _queue_workbook_application(
             node_instance_id, account_id, body.operationId, body.fillPlanRef, body.itemRefs,
-        )
+        ))
         if result["status"] == "processing":
             response.status_code = status.HTTP_202_ACCEPTED
         return result

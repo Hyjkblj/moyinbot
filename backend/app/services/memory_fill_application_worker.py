@@ -67,16 +67,20 @@ async def run_one_memory_fill_application(*, stop: asyncio.Event | None = None) 
         if stop is not None and stop.is_set():
             await asyncio.to_thread(_finish, job, "queued")
             return True
-        from app.services.memory_fill_artifacts import apply_workbook_fill
+        from app.services.memory_fill_artifacts import apply_workbook_fill, apply_workbook_fill_user
 
-        await asyncio.to_thread(
-            apply_workbook_fill,
-            job["node_instance_id"],
-            int(job["student_account_id"]),
-            job["operation_id"],
-            request["fillPlanRef"],
-            request["itemRefs"],
-        )
+        if job.get("user_id") and job.get("user_generation"):
+            await asyncio.to_thread(
+                apply_workbook_fill_user,
+                job["node_instance_id"], job["user_id"], job["user_generation"],
+                job["operation_id"], request["fillPlanRef"], request["itemRefs"],
+            )
+        else:
+            await asyncio.to_thread(
+                apply_workbook_fill,
+                job["node_instance_id"], int(job["student_account_id"]),
+                job["operation_id"], request["fillPlanRef"], request["itemRefs"],
+            )
         await asyncio.to_thread(_finish, job, "completed")
     except Exception as error:
         retryable = isinstance(error, (OSError, ObjectStorageError, StateUnavailable, sqlite3.OperationalError))

@@ -16,6 +16,7 @@ from app.domain.memory_fill_workbook import MAX_WORKBOOK_BYTES, workbook_fill_fi
 from app.domain.workflow_runtime import validate_file_metadata, validate_template_filename
 from app.repositories.flow_assets import get_node_template
 from app.repositories.flow_templates import template_downloaded
+from app.repositories import receiver_files
 from app.services.memory_fill_workbook import apply_xlsx_cell_values
 from app.services.memory_workbook_labels import annotate_workbook, fill_annotations
 from app.services.object_storage import get_object_storage, object_key
@@ -29,7 +30,8 @@ _PROBE_VALUES = {"text": "inspection", "number": 0, "boolean": False, "date": "2
 logger = logging.getLogger(__name__)
 
 
-def workbook_target(connection, node, identity, node_instance_id, account_id) -> dict:
+def workbook_target(connection, node, identity, node_instance_id, account_id, *,
+                    user_id: str | None = None, user_generation: str | None = None) -> dict:
     """Resolve the current published template and its permitted targets from SQLite."""
     fields = workbook_fill_fields(node)
     if not fields:
@@ -55,14 +57,29 @@ def workbook_target(connection, node, identity, node_instance_id, account_id) ->
         )
     ):
         raise ValueError("当前节点模板已变化")
-    if not template_downloaded(connection, node_instance_id, asset["id"], account_id):
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise ValueError("Canonical user identity must include both id and generation")
+        downloaded = receiver_files.receiver_template_downloaded(
+            connection, node_instance_id, asset["id"], user_id, user_generation
+        )
+        pending = connection.execute(
+            """SELECT 1 FROM receiver_uploaded_files
+               WHERE node_instance_id=? AND receiver_user_id=? AND receiver_user_generation=?
+                 AND submission_id IS NULL LIMIT 1""",
+            (node_instance_id, user_id, user_generation),
+        ).fetchone()
+    else:
+        downloaded = template_downloaded(connection, node_instance_id, asset["id"], account_id)
+        pending = connection.execute(
+            """SELECT 1 FROM student_uploaded_files
+               WHERE node_instance_id = ? AND student_account_id = ? AND submission_id IS NULL
+               LIMIT 1""",
+            (node_instance_id, account_id),
+        ).fetchone()
+    if not downloaded:
         raise ValueError("请先下载当前节点模板")
-    if connection.execute(
-        """SELECT 1 FROM student_uploaded_files
-        WHERE node_instance_id = ? AND student_account_id = ? AND submission_id IS NULL
-        LIMIT 1""",
-        (node_instance_id, account_id),
-    ).fetchone():
+    if pending:
         raise ValueError("当前节点已有待提交文件")
 
     validate_file_metadata(node, asset["original_name"], asset["size_bytes"])
@@ -84,6 +101,8 @@ def workbook_target(connection, node, identity, node_instance_id, account_id) ->
         "nodeInstanceId": node_instance_id,
         "nodeKey": node["id"],
         "accountId": account_id,
+        **({"userId": user_id, "userGeneration": user_generation}
+           if user_id is not None and user_generation is not None else {}),
         "fileRules": {key: node.get(key) for key in ("fileExtensions", "fileLimitMb")},
     }
 
@@ -223,8 +242,9 @@ def stage_workbook(
 def _artifact_identity(
     target: dict, operation_id: str, request_hash: str, lease_token: str
 ) -> tuple[str, str]:
+    owner = [target.get("userId"), target.get("userGeneration")] if target.get("userId") else [target.get("accountId")]
     scope = json.dumps(
-        [target["accountId"], target["nodeInstanceId"], operation_id, request_hash, lease_token],
+        [owner, target["nodeInstanceId"], operation_id, request_hash, lease_token],
         separators=(",", ":"),
     )
     operation_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()
@@ -245,24 +265,29 @@ def _cleanup_unreferenced_stage(
 
     operation_key, storage_key = _artifact_identity(target, operation_id, request_hash, lease_token)
     node_instance_id = target["nodeInstanceId"]
-    account_id = target["accountId"]
-    cleanup_token = memory_agent_fill.claim_workbook_stage_cleanup(
-        node_instance_id,
-        account_id,
-        operation_id,
-        request_hash,
-        lease_token,
-        storage_key,
-        str(uuid.UUID(hex=operation_key[:32])),
-    )
+    if target.get("userId") and target.get("userGeneration"):
+        cleanup_token = memory_agent_fill.claim_workbook_stage_cleanup_user(
+            node_instance_id, target["userId"], target["userGeneration"], operation_id,
+            request_hash, lease_token, storage_key, str(uuid.UUID(hex=operation_key[:32])),
+        )
+    else:
+        cleanup_token = memory_agent_fill.claim_workbook_stage_cleanup(
+            node_instance_id, target["accountId"], operation_id, request_hash, lease_token,
+            storage_key, str(uuid.UUID(hex=operation_key[:32])),
+        )
     if cleanup_token is None:
         return False
     try:
         get_object_storage().delete_object(storage_key)
     finally:
-        memory_agent_fill.release_workbook_stage_cleanup(
-            node_instance_id, account_id, operation_id, cleanup_token
-        )
+        if target.get("userId") and target.get("userGeneration"):
+            memory_agent_fill.release_workbook_stage_cleanup_user(
+                node_instance_id, target["userId"], target["userGeneration"], operation_id, cleanup_token
+            )
+        else:
+            memory_agent_fill.release_workbook_stage_cleanup(
+                node_instance_id, target["accountId"], operation_id, cleanup_token
+            )
     return True
 
 
@@ -299,4 +324,32 @@ def apply_workbook_fill(
             logger.warning(
                 "Excel memory-fill stage cleanup failed (%s)", type(cleanup_error).__name__
             )
+        raise
+
+
+def apply_workbook_fill_user(
+    node_instance_id: str, user_id: str, user_generation: str, operation_id: str,
+    fill_plan_ref: str, item_refs: list[str],
+) -> dict:
+    """Apply an Excel fill for a canonical receiver and register receiver-owned files."""
+    from app.repositories import memory_agent_fill
+
+    request = (node_instance_id, user_id, user_generation, operation_id, fill_plan_ref, item_refs)
+    prepared = memory_agent_fill.prepare_workbook_fill_user(*request)
+    if "receipt" in prepared:
+        return prepared["receipt"]
+    target = prepared["target"]
+    request_hash = prepared["requestHash"]
+    lease_token = prepared["leaseToken"]
+    try:
+        staged = stage_workbook(
+            target, prepared["selected"], operation_id,
+            request_hash=request_hash, lease_token=lease_token,
+        )
+        return memory_agent_fill.finalize_workbook_fill_user(*request, staged)
+    except Exception:
+        try:
+            _cleanup_unreferenced_stage(target, operation_id, request_hash, lease_token)
+        except Exception as cleanup_error:
+            logger.warning("Canonical Excel memory-fill stage cleanup failed (%s)", type(cleanup_error).__name__)
         raise

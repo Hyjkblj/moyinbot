@@ -46,7 +46,7 @@ Remove account-source eligibility from personal-memory prefill and consistency r
 
 ## Implementation record: explicit form fill and consistency slice
 
-- Explicit form memory-fill preview, read, cancel and apply now accept a canonical receiver session. The operation scope, target hash, source revisions, assignment revision, draft revision and idempotent receipt remain bound to the current user pair. A stale/revoked/reassigned target cannot apply the old plan. Workbook preview/apply remains explicitly unavailable for canonical users until its artifact owner is migrated.
+- Explicit form memory-fill preview, read, cancel and apply now accept a canonical receiver session. The operation scope, target hash, source revisions, assignment revision, draft revision and idempotent receipt remain bound to the current user pair. A stale/revoked/reassigned target cannot apply the old plan. Canonical workbook preview/apply now uses the receiver-owned artifact path; full runtime evidence remains open.
 - Canonical submitted drafts carry the same lineage and accepted-use event as legacy drafts. Submission capture and the memory outbox can use the canonical receiver pair, including a receiver who has no legacy student FK.
 - Consistency jobs now resolve either a validated student FK or a validated canonical receiver assignment. Their memory snapshot admits the existing verified unified-task projection, reviews both legacy and receiver-owned files, and review transition capture preserves the canonical user pair. Confirmation receipts can be stored under the pair and are checked against assignment revision and current submission fingerprints.
 - The legacy numeric adapters are retained; they are not used to authorize canonical rows.
@@ -62,3 +62,16 @@ Remove account-source eligibility from personal-memory prefill and consistency r
 ## Validation constraints
 
 Follow `AGENTS.md`: business-logic audit during implementation, no tests while modifying this feature, no Docker. At completion, run the repository-approved local startup path if its fixed dependencies are installed; report unverified runtime, model, browser and migration behavior separately.
+
+## Implementation record: canonical Excel artifact slice
+
+- Workbook target resolution now accepts the canonical receiver pair and checks the receiver-owned template download event plus pending `receiver_uploaded_files` rows. It no longer requires a legacy `student_account_id` for target discovery.
+- Canonical workbook previews use the same assignment, generation, draft and memory source fences as form previews. Apply requests are queued with the canonical pair and assignment revision; the worker revalidates the lease and current target before staging the XLSX.
+- Staged workbooks use a canonical owner-scoped artifact identity. Finalization registers the generated workbook in `receiver_uploaded_files`, writes the draft lineage, emits the canonical memory outbox event, and records an idempotent receipt. Failed staging cleanup uses a canonical lease and preserves any already-attached receiver file.
+- Legacy workbook APIs and worker calls remain compatibility adapters. Full browser, real model, submission-gate, retry, migration and server deployment evidence remains open.
+
+## Validation record: canonical Excel artifact slice
+
+- Project environment was installed with Python 3.11.15, uv 0.11.25 and Node.js 24.18.0; backend dependencies and both npm lockfiles installed successfully.
+- Focused memory-fill and workbook tests passed: 25 tests in `test_memory_fill_application_queue.py`, `test_memory_fill_workbook.py` and `test_memory_agent_fill.py`.
+- `test_unified_review_steps.py` now reaches application setup, but 19 cases remain blocked by the test environment's missing HTTPS memory-review model configuration; 9 non-model cases passed. Real canonical workbook end-to-end behavior is therefore not yet claimed as accepted.

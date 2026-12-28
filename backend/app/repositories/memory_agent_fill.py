@@ -164,8 +164,11 @@ def _target_snapshot(connection, node_instance_id: str, account_id: int, field_i
 
 def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, user_generation: str,
                                field_ids: list[str] | None = None, *, default_prefill: bool = False,
-                               expected_assignment_revision: int | None = None):
-    """Resolve a writable form through the active canonical receiver assignment."""
+                               expected_assignment_revision: int | None = None,
+                               target_kind: str = "form"):
+    """Resolve a writable target through the active canonical receiver assignment."""
+    if target_kind not in {"form", "workbook"}:
+        raise MemoryFillConflict("当前填写目标无效")
     row = connection.execute(
         """SELECT f.id AS flow_id,f.owner_id,v.id AS version_id,
                   i.id AS instance_id,i.status AS instance_status,
@@ -200,39 +203,51 @@ def _canonical_target_snapshot(connection, node_instance_id: str, user_id: str, 
             or pending_node_status(node_is_ready(connection, row["instance_id"], config, row["node_key"]),
                                    node.get("startAt"), deadline, kind=node["kind"]) != "available"):
         raise MemoryFillConflict("当前节点不可填写")
-    if node["kind"] != "form":
-        raise MemoryFillConflict("当前节点不支持表单记忆填写")
     draft = connection.execute(
         "SELECT payload,memory_fill_json,revision FROM node_drafts WHERE node_instance_id=?",
         (node_instance_id,),
     ).fetchone()
     payload = _json_object(draft["payload"]) if draft else {}
     revision = int(draft["revision"] if draft else 0)
-    form_fields = normalize_form_fields(node.get("infoFields", []))
-    mappings = form_fill_mappings(node)
-    if field_ids is None:
-        field_ids = [field["id"] for field in form_fields
-                     if field["type"] in {"text", "textarea"} and field["id"] not in payload]
-    elif (not field_ids or len(field_ids) > MAX_FILL_FIELDS
-          or len(set(field_ids)) != len(field_ids)
-          or not set(field_ids) <= {field["id"] for field in form_fields}
-          or any(field["type"] not in {"text", "textarea"}
-                 for field in form_fields if field["id"] in field_ids)):
-        raise ValueError("所选字段不是当前表单的有效文本字段")
-    protected_answers = set(payload)
-    fields = [{"fieldId": field["id"], "answerKey": field["answerKey"],
-               "fieldLabel": field["label"], "dataType": "text", "formField": field,
-               **mappings.get(field["id"], {})}
-              for field in form_fields if field["id"] in field_ids and field["answerKey"] not in protected_answers
-              and (default_prefill or field["id"] in mappings)
-              and sum(other["answerKey"] == field["answerKey"] for other in form_fields) == 1]
+    workbook = None
+    if target_kind == "workbook":
+        workbook = workbook_target(
+            connection, node, identity, node_instance_id, None,
+            user_id=user_id, user_generation=user_generation,
+        )
+        fields = workbook["fields"]
+        if field_ids and set(field_ids) - {field["fieldId"] for field in fields}:
+            raise ValueError("所选单元格未配置记忆填写")
+        if field_ids:
+            fields = [field for field in fields if field["fieldId"] in field_ids]
+    else:
+        if node["kind"] != "form":
+            raise MemoryFillConflict("当前节点不支持表单记忆填写")
+        form_fields = normalize_form_fields(node.get("infoFields", []))
+        mappings = form_fill_mappings(node)
+        if field_ids is None:
+            field_ids = [field["id"] for field in form_fields
+                         if field["type"] in {"text", "textarea"} and field["id"] not in payload]
+        elif (not field_ids or len(field_ids) > MAX_FILL_FIELDS
+              or len(set(field_ids)) != len(field_ids)
+              or not set(field_ids) <= {field["id"] for field in form_fields}
+              or any(field["type"] not in {"text", "textarea"}
+                     for field in form_fields if field["id"] in field_ids)):
+            raise ValueError("所选字段不是当前表单的有效文本字段")
+        protected_answers = set(payload)
+        fields = [{"fieldId": field["id"], "answerKey": field["answerKey"],
+                   "fieldLabel": field["label"], "dataType": "text", "formField": field,
+                   **mappings.get(field["id"], {})}
+                  for field in form_fields if field["id"] in field_ids and field["answerKey"] not in protected_answers
+                  and (default_prefill or field["id"] in mappings)
+                  and sum(other["answerKey"] == field["answerKey"] for other in form_fields) == 1]
     identity.update(user_id=user_id, user_generation=user_generation)
-    target = {"kind": "form", "fields": fields, "workbook": None, "node": node,
+    target = {"kind": target_kind, "fields": fields, "workbook": workbook, "node": node,
               "identity": identity, "flowVersionId": row["version_id"],
               "attemptNo": int(row["attempt_no"]), "draftRevision": revision,
               "payload": payload, "memoryFillJson": _json_object(draft["memory_fill_json"] if draft else None)}
     target["targetHash"] = memory_queries.digest([
-        identity, node, deadline, revision, payload, None,
+        identity, node, deadline, revision, payload, workbook,
     ])
     return target
 
@@ -316,11 +331,12 @@ def create_memory_fill_context(node_instance_id: str, account_id: int,
 def create_memory_fill_context_user(node_instance_id: str, user_id: str, user_generation: str,
                                     operation_id: str, field_ids: list[str], *, target_kind: str = "form") -> dict:
     """Create an explicit form-fill scope for a canonical receiver."""
-    if target_kind != "form" or not isinstance(user_id, str) or not user_id \
+    if target_kind not in {"form", "workbook"} or not isinstance(user_id, str) or not user_id \
             or not isinstance(user_generation, str) or not user_generation:
         raise MemoryFillAccessError("当前用户不支持该填写目标")
     if (not isinstance(operation_id, str) or not _REF.fullmatch(operation_id)
-            or not isinstance(field_ids, list) or not 1 <= len(field_ids) <= MAX_FILL_FIELDS
+            or not isinstance(field_ids, list)
+            or int(target_kind == "form") <= len(field_ids) <= MAX_FILL_FIELDS
             or len(set(field_ids)) != len(field_ids) or any(not isinstance(field, str) for field in field_ids)):
         raise ValueError("填写范围无效")
     from app.repositories.users import resolve_user_subject
@@ -337,7 +353,9 @@ def create_memory_fill_context_user(node_instance_id: str, user_id: str, user_ge
         return context["coreScope"]
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
-        target = _canonical_target_snapshot(connection, node_instance_id, user_id, user_generation, field_ids)
+        target = _canonical_target_snapshot(
+            connection, node_instance_id, user_id, user_generation, field_ids, target_kind=target_kind,
+        )
     source_scope, eligible = _private_source_scope(
         subject, None, target["fields"], {}, user_id=user_id, user_generation=user_generation,
     )
@@ -393,6 +411,7 @@ def _verify_current_target(context: dict, connection=None):
             connection, context["coreScope"]["nodeInstanceId"],
             context["userId"], context["userGeneration"], context["fieldIds"],
             expected_assignment_revision=context["coreScope"].get("assignmentRevision"),
+            target_kind=context.get("targetKind", "form"),
         )
     else:
         if subject_key("student", context["accountId"], connection) != context["subjectKey"]:
@@ -1076,6 +1095,40 @@ def _prepare_application(connection, node_id, account_id, operation_id, plan_ref
             "requestHash": request_hash, "contextKey": context_key, "row": row}
 
 
+def _prepare_application_user(connection, node_id: str, user_id: str, user_generation: str,
+                              operation_id: str, plan_ref: str, item_refs: list[str], kind: str):
+    if (not _REF.fullmatch(plan_ref) or not 1 <= len(item_refs) <= MAX_FILL_FIELDS
+            or any(not isinstance(ref, str) or not _REF.fullmatch(ref) for ref in item_refs)
+            or len(set(item_refs)) != len(item_refs)):
+        raise ValueError("请选择有效的填写项目")
+    from app.repositories.users import resolve_user_subject
+    subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+    request_hash = memory_queries.digest([subject, node_id, operation_id, kind, plan_ref, sorted(item_refs)])
+    row = connection.execute(
+        """SELECT * FROM memory_fill_operations
+           WHERE node_instance_id=? AND student_account_id IS NULL
+             AND user_id=? AND user_generation=? AND operation_id=? AND operation_kind=?""",
+        (node_id, user_id, user_generation, operation_id, kind),
+    ).fetchone()
+    if row is None:
+        raise MemoryFillAccessError("填写作业不存在")
+    receipt = _prior_receipt(row, request_hash)
+    if receipt is not None:
+        return {"receipt": receipt}
+    context_key = _memory_scope_key(subject, row["id"])
+    context = current_state().get(context_key)
+    if (context is None or context.get("userId") != user_id
+            or context.get("userGeneration") != user_generation
+            or context.get("status") != "ready" or context.get("expiresAt") <= _now()
+            or context.get("fillPlan", {}).get("fillPlanRef") != plan_ref
+            or context.get("targetKind") != kind):
+        raise MemoryFillConflict("填写预览已变化，请重新生成")
+    target = _verify_current_target(context, connection)
+    selected = _revalidate_items(context, item_refs, target, connection)
+    return {"target": target, "selected": list(selected.values()), "context": context,
+            "requestHash": request_hash, "contextKey": context_key, "row": row}
+
+
 def _write_filled_draft(connection, node_id: str, payload: dict, metadata: dict, revision: int, now: str):
     connection.execute(
         """INSERT INTO node_drafts (node_instance_id,payload,memory_fill_json,revision,updated_at)
@@ -1560,6 +1613,127 @@ def apply_memory_fill_patch(node_instance_id: str, account_id: int, operation_id
     return _commit_application(node_instance_id, account_id, operation_id, fill_plan_ref, item_refs, "form")
 
 
+def _commit_application_user(node_id: str, user_id: str, user_generation: str,
+                             operation_id: str, plan_ref: str, item_refs: list[str],
+                             kind: str, staged: dict | None = None) -> dict:
+    now = utc_now_iso()
+    old_storage_keys: list[str] = []
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        prepared = _prepare_application_user(
+            connection, node_id, user_id, user_generation, operation_id, plan_ref, item_refs, kind,
+        )
+        if "receipt" in prepared:
+            return prepared["receipt"]
+        request_hash, context, selected = (prepared[key] for key in ("requestHash", "context", "selected"))
+        row = prepared["row"]
+        if kind == "workbook":
+            if not isinstance(staged, dict) or staged.get("requestHash") != request_hash:
+                raise MemoryFillConflict("Excel 副本与当前填写请求不一致")
+            if (row["lease_token"] != staged.get("leaseToken") or not row["lease_until"]
+                    or datetime.fromisoformat(row["lease_until"]) <= datetime.now(UTC)):
+                raise MemoryFillConflict("Excel 副本暂存已失效，请重试")
+        current = prepared["target"]
+        payload, metadata = current["payload"], current["memoryFillJson"]
+        revision = current["draftRevision"] + 1
+        receipt = {"operationId": operation_id, "status": "applied", "draftRevision": revision,
+                   "fieldIds": sorted(item["fieldId"] for item in selected)}
+        lineage = [{key: value for key, value in item.items() if key not in {"value", "targetItemRef"}}
+                   | {"operationId": operation_id, "filledAt": now} for item in selected]
+        from app.repositories.memory_flow_sessions import graph_relation_refs_for_user
+        relation_refs = graph_relation_refs_for_user(
+            user_id, user_generation, sorted({item["memoryRef"] for item in selected})
+        )
+        for item in lineage:
+            item["relationRefs"] = relation_refs
+        if kind == "form":
+            for item in selected:
+                payload[item["answerKey"]] = item["value"]
+            payload = normalize_form_answers(current["node"], payload, strict=False)
+            metadata.update({item["fieldId"]: item for item in lineage})
+        else:
+            if not isinstance(staged, dict):
+                raise MemoryFillConflict("Excel 副本暂存无效")
+            old_rows = connection.execute(
+                """SELECT storage_key FROM receiver_uploaded_files
+                   WHERE node_instance_id=? AND receiver_user_id=? AND receiver_user_generation=?
+                     AND submission_id IS NULL""",
+                (node_id, user_id, user_generation),
+            ).fetchall()
+            old_storage_keys = [row["storage_key"] for row in old_rows]
+            connection.execute(
+                """DELETE FROM receiver_uploaded_files
+                   WHERE node_instance_id=? AND receiver_user_id=? AND receiver_user_generation=?
+                     AND submission_id IS NULL""",
+                (node_id, user_id, user_generation),
+            )
+            connection.execute(
+                """INSERT INTO receiver_uploaded_files
+                   (id,node_instance_id,receiver_user_id,receiver_user_generation,storage_key,
+                    original_name,content_type,size_bytes,sha256,etag,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (staged["fileId"], node_id, user_id, user_generation, staged["storageKey"],
+                 staged["originalName"], staged["contentType"], staged["sizeBytes"],
+                 staged["sha256"], staged.get("etag", ""), staged["createdAt"]),
+            )
+            payload["file"] = {"fileId": staged["fileId"], "name": staged["originalName"],
+                               "size": staged["sizeBytes"], "type": staged["contentType"]}
+            metadata["file"] = {"answerKey": "file", "fileId": staged["fileId"],
+                                "fileSha256": staged["sha256"], "items": lineage}
+            receipt.update(fileId=staged["fileId"], artifactRef=staged["fileId"], sha256=staged["sha256"])
+        _write_filled_draft(connection, node_id, payload, metadata, revision, now)
+        from app.repositories.memory_flow_event_outbox import enqueue_event_for_user
+        identity = current["identity"]
+        event_id = enqueue_event_for_user(
+            connection, user_id=user_id, user_generation=user_generation,
+            flow_instance_id=identity["instance_id"], node_instance_id=node_id,
+            event_type="memory.prefill_applied", operation_id=operation_id, occurred_at=now,
+            assignment_revision=identity.get("assignment_revision"),
+            payload={
+                "operationId": operation_id, "useKind": "prefill", "countsAsAcceptedUse": False,
+                "memoryRefs": sorted({item["memoryRef"] for item in selected}),
+                "memoryRevisions": {item["memoryRef"]: item["memoryRevision"] for item in selected},
+                "sourceSessionRefs": sorted({ref for item in selected for ref in item.get("sourceRefs", [])}),
+                "relationRefs": relation_refs, "fields": [_flow_event_field(item) for item in selected],
+                "target": {"kind": "draft" if kind == "form" else "workbook",
+                           "flowInstanceId": identity["instance_id"], "nodeInstanceId": node_id,
+                           "draftRevision": revision,
+                           **({"fileSha256": staged["sha256"]} if kind == "workbook" else {})},
+            },
+        )
+        if event_id is None:
+            raise MemoryFillConflict("任务分配已变化，请重新获取填写参考")
+        connection.execute(
+            """UPDATE memory_fill_operations SET status='applied',preview_json=NULL,receipt_json=?,
+               updated_at=?,lease_token=NULL,lease_until=NULL WHERE id=?
+                 AND student_account_id IS NULL AND user_id=? AND user_generation=?""",
+            (memory_queries.canonical({**receipt, "requestHash": request_hash}).decode(), now,
+             row["id"], user_id, user_generation),
+        )
+        connection.execute("UPDATE node_instances SET status='draft' WHERE id=?", (node_id,))
+    if old_storage_keys:
+        from app.services.object_storage import get_object_storage
+        for key in old_storage_keys:
+            try:
+                if key != staged.get("storageKey") if staged else True:
+                    get_object_storage().delete_object(key)
+            except Exception:
+                pass
+    context.update(status="applied", resolutions={}, fillPlan=None)
+    current_state().put(prepared["contextKey"], context)
+    return receipt
+
+
+@command
+def apply_memory_fill_workbook_user(node_instance_id: str, user_id: str, user_generation: str,
+                                         operation_id: str, fill_plan_ref: str,
+                                         item_refs: list[str], staged: dict) -> dict:
+    return _commit_application_user(
+        node_instance_id, user_id, user_generation, operation_id, fill_plan_ref, item_refs,
+        "workbook", staged,
+    )
+
+
 @command
 def apply_memory_fill_patch_user(node_instance_id: str, user_id: str, user_generation: str,
                                  operation_id: str, fill_plan_ref: str, item_refs: list[str]) -> dict:
@@ -1692,6 +1866,91 @@ def prepare_workbook_fill(node_instance_id: str, account_id: int, operation_id: 
 def finalize_workbook_fill(node_instance_id: str, account_id: int, operation_id: str,
                            fill_plan_ref: str, item_refs: list[str], staged: dict) -> dict:
     return _commit_application(node_instance_id, account_id, operation_id, fill_plan_ref, item_refs, "workbook", staged)
+
+
+@command
+def prepare_workbook_fill_user(node_instance_id: str, user_id: str, user_generation: str,
+                               operation_id: str, fill_plan_ref: str, item_refs: list[str]) -> dict:
+    now = datetime.now(UTC)
+    lease_token = uuid.uuid4().hex
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        prepared = _prepare_application_user(
+            connection, node_instance_id, user_id, user_generation, operation_id,
+            fill_plan_ref, item_refs, "workbook",
+        )
+        if "receipt" in prepared:
+            return prepared
+        row = prepared["row"]
+        if row["lease_token"] and row["lease_until"] and datetime.fromisoformat(row["lease_until"]) > now:
+            raise MemoryFillConflict("Excel 副本正在生成，请稍后重试")
+        if row["expires_at"] <= now.isoformat():
+            raise MemoryFillConflict("填写预览已过期，请重新生成")
+        lease_until = min(now + WORKBOOK_STAGE_TTL, datetime.fromisoformat(row["expires_at"])).isoformat()
+        connection.execute(
+            "UPDATE memory_fill_operations SET lease_token=?,lease_until=?,updated_at=? WHERE id=?",
+            (lease_token, lease_until, now.isoformat(), row["id"]),
+        )
+    return {"target": prepared["target"]["workbook"], "requestHash": prepared["requestHash"],
+            "selected": [{"fieldId": item["fieldId"], "value": item["value"]} for item in prepared["selected"]],
+            "leaseToken": lease_token}
+
+
+@command
+def finalize_workbook_fill_user(node_instance_id: str, user_id: str, user_generation: str,
+                                  operation_id: str, fill_plan_ref: str, item_refs: list[str],
+                                  staged: dict) -> dict:
+    return _commit_application_user(
+        node_instance_id, user_id, user_generation, operation_id, fill_plan_ref, item_refs,
+        "workbook", staged,
+    )
+
+
+@command
+def claim_workbook_stage_cleanup_user(node_instance_id: str, user_id: str, user_generation: str,
+                                        operation_id: str, request_hash: str, lease_token: str,
+                                        storage_key: str, file_id: str) -> str | None:
+    cleanup_token = f"cleanup:{lease_token}"
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            """SELECT id,status,receipt_json,lease_token,expires_at FROM memory_fill_operations
+               WHERE node_instance_id=? AND student_account_id IS NULL AND user_id=?
+                 AND user_generation=? AND operation_id=? AND operation_kind='workbook'""",
+            (node_instance_id, user_id, user_generation, operation_id),
+        ).fetchone()
+        if row is None or row["status"] == "applied":
+            return None
+        if row["lease_token"] not in {lease_token, cleanup_token} and row["status"] not in {"cancelled", "expired"}:
+            return None
+        receipt = _json_object(row["receipt_json"])
+        if receipt.get("requestHash") == request_hash and receipt.get("fileId") == file_id:
+            return None
+        referenced = connection.execute(
+            """SELECT 1 FROM receiver_uploaded_files WHERE storage_key=? OR id=? LIMIT 1""",
+            (storage_key, file_id),
+        ).fetchone()
+        if referenced is not None:
+            return None
+        connection.execute(
+            "UPDATE memory_fill_operations SET lease_token=?,lease_until=?,updated_at=? WHERE id=?",
+            (cleanup_token, row["expires_at"], utc_now_iso(), row["id"]),
+        )
+    return cleanup_token
+
+
+@command
+def release_workbook_stage_cleanup_user(node_instance_id: str, user_id: str, user_generation: str,
+                                          operation_id: str, cleanup_token: str) -> bool:
+    with closing(get_connection()) as connection, connection:
+        cursor = connection.execute(
+            """UPDATE memory_fill_operations SET lease_token=NULL,lease_until=NULL,updated_at=?
+               WHERE node_instance_id=? AND student_account_id IS NULL AND user_id=?
+                 AND user_generation=? AND operation_id=? AND operation_kind='workbook'
+                 AND lease_token=?""",
+            (utc_now_iso(), node_instance_id, user_id, user_generation, operation_id, cleanup_token),
+        )
+    return cursor.rowcount == 1
 
 
 @command
