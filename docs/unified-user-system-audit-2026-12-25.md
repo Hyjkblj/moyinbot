@@ -2,7 +2,7 @@
 
 评估日期：2026-12-25。结论：**统一用户基础已经存在，但全系统尚未完成统一；部分接口成功是通过跳过、降级或旧主体适配实现，不能作为能力一致性验收。另有一处已用隔离模拟数据复现的 P0 身份授权问题，应首先修复。**
 
-修复进度（2026-12-29）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、模板下载操作、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 已完成动态内容统一用户切片，并新增自动表单预填的 canonical 作业/回执基础：无旧学生外键的统一接收者按 `userId + userGeneration` 和有效分配创建预填 job，worker 只读取本人已验证统一任务记忆，写草稿时记录 canonical outbox 事件。显式记忆填写/apply、Excel 阶段和一致性审核/确认链路仍依赖旧账号外键，P1-02 未关闭。Excel worker、文件归属、SQLite 并发、发布快照及真实浏览器/服务器验收仍开放。
+修复进度（2026-12-29）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、模板下载操作、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 已完成动态内容、自动表单预填、显式记忆填写/apply 及一致性确认的 canonical 用户路由：无旧学生外键的统一接收者按 `userId + userGeneration` 和有效分配创建作业、读取本人来源并写入 canonical 回执/outbox。P1-02 仍未关闭，原因是 Excel 阶段、复杂审核来源、真实模型/浏览器/worker 重试和全量迁移验收仍开放。
 
 ## 1. 本次评估口径
 
@@ -65,12 +65,12 @@
 
 修复要求：统一事件所有者、来源解析、session 引用及来源水位，按能力契约接入原始归档、抽取、预填和图谱。旧数据通过可审计映射接入，保留原文、来源资格、不可变历史和删除代次；不得伪造一个旧凭据以取得能力。
 
-### P1-02：记忆填写、一致性审核和动态内容仍按旧来源决定资格
+### P1-02：记忆填写、一致性审核和动态内容的全量运行时验收仍待补齐
 
-- [student_memory_fill.py](../backend/app/api/routes/student_memory_fill.py:71) 对一种旧账号类型返回 403，并以“预览”解释真实用户的个人填写请求；并非根据实际预览用途判断。
-- [student_memory_consistency.py](../backend/app/api/routes/student_memory_consistency.py:13) 仍使用旧身份依赖；[memory_consistency.py](../backend/app/repositories/memory_consistency.py:56) 和 [memory_consistency_sources.py](../backend/app/repositories/memory_consistency_sources.py:221) 通过旧表及外键收集、确认来源。
-- [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:143) 只有存在旧外键才自动排预填。统一执行器已有自己的审核逻辑，但完整一致性来源及确认链路尚未对齐，不能直接认定所有新路径完全绕过审核，也不能认定已接入。
-- `content_template_jobs.py` 的无旧学生外键分支已按规范用户代次加载本人统一任务候选并通过有界worker渲染；记忆填写和一致性来源仍有旧外键资格/确认路径，需独立继续迁移。
+- [student_memory_fill.py](../backend/app/api/routes/student_memory_fill.py:340) 已按 unified receiver 分流到 user-pair preview/apply、取消和回执函数；教师预览限制仍按真实预览用途保留。
+- [student_memory_consistency.py](../backend/app/api/routes/student_memory_consistency.py:30) 已按 user pair 写确认；[memory_consistency.py](../backend/app/repositories/memory_consistency.py:80) 和 [memory_consistency_sources.py](../backend/app/repositories/memory_consistency_sources.py:221) 对无旧学生 FK 的实例复核当前分配、代次、文件和提交来源。
+- [bound_flow_runtime.py](../backend/app/repositories/bound_flow_runtime.py:143) 对无旧 FK 接收者调用 `enqueue_available_user`；填写 worker 和回执保存 canonical pair。兼容学生 FK 仍保留，但不作为 canonical receiver 的能力开关。
+- `content_template_jobs.py` 的无旧学生外键分支按规范用户代次加载本人统一任务候选并通过有界 worker 渲染。P1-02 剩余风险集中在真实模型、浏览器、worker 重试、复杂审核来源和全量迁移证据，不能由局部路由测试替代。
 
 修复要求：根据用户、来源权限和实际记忆状态判定；普通接收者与真正预览用途分离。确认必须绑定提交、内容摘要、任务分配及用户代次，保留不可见节点的隐私规则和模型引用验证。
 
