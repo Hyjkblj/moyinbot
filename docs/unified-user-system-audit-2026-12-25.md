@@ -222,8 +222,8 @@
 
 该复演只使用本地临时数据，未连接生产 OSS，也未覆盖含真实文件、在途上传和失败重试的完整服务器链路。P1-05 继续保持未全量关闭。
 
-## 15. 2026-12-29 P1-01 统一接收者模板下载归档切片
+## 15. 2026-12-29 P1-01 统一接收者文件操作归档切片
 
-发现无历史学生外键的统一接收者虽然写入 `receiver_template_download_events`，却没有像兼容学生路径一样留下 Flow Session 操作事件。现在 SQL 提交后按规范用户代次调用幂等 `download_template` Session 归档；JSON owner 暂时不可用时只记录延迟，不回滚已成功的下载。
+发现无历史学生外键的统一接收者虽然写入 receiver 文件表，却没有像兼容学生路径一样留下模板下载、替换上传和扫描管理的 Flow Session 操作事件。现在 SQL 提交后按规范用户代次调用幂等 `download_template`、`replace_uploaded_file`、`add_pending_scan`、`delete_pending_scan` 和 `reorder_pending_scans` Session 归档；JSON owner 暂时不可用时只记录延迟，不回滚已成功的文件操作。
 
 本切片已完成 `py_compile` 与 `git diff --check`，仍需在真实浏览器下载、抽取 worker 和完整来源覆盖验收中复核。

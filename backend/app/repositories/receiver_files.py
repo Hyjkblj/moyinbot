@@ -32,6 +32,19 @@ class ReceiverFileError(ValueError):
     pass
 
 
+def _capture_receiver_operation(operation_name: str, node_instance_id: str,
+                                user_id: str, user_generation: str) -> None:
+    """Archive a committed receiver operation without coupling it to JSON availability."""
+    try:
+        from app.repositories.memory_flow_sessions import capture_user_operation
+        capture_user_operation(
+            operation_name, user_id=user_id, user_generation=user_generation,
+            node_instance_id=node_instance_id,
+        )
+    except Exception:
+        logger.exception("Receiver file operation committed; Session capture deferred")
+
+
 @dataclass(frozen=True)
 class ReceiverUploadContext:
     node_instance_id: str
@@ -187,18 +200,9 @@ def record_receiver_template_download(node_instance_id: str, template_asset_id: 
                DO UPDATE SET downloaded_at=excluded.downloaded_at""",
             (node_instance_id, template_asset_id, user_id, user_generation, utc_now_iso()),
         )
-    # The SQL receipt is authoritative. Archive the committed operation after
-    # the transaction so a temporary JSON owner outage cannot make a successful
-    # template download fail. The idempotent Session event fills the gap for
-    # receivers without a historical student account.
-    try:
-        from app.repositories.memory_flow_sessions import capture_user_operation
-        capture_user_operation(
-            "download_template", user_id=user_id, user_generation=user_generation,
-            node_instance_id=node_instance_id,
-        )
-    except Exception:
-        logger.exception("Receiver template download committed; Session capture deferred")
+    # The SQL receipt is authoritative; Session capture is idempotent and may
+    # be deferred while the local JSON owner is unavailable.
+    _capture_receiver_operation("download_template", node_instance_id, user_id, user_generation)
 
 
 def get_upload_context_for_receiver(
@@ -268,6 +272,7 @@ def replace_receiver_file(node_instance_id: str, user_id: str, user_generation: 
             (file_id, node_instance_id, user_id, user_generation, storage_key,
              original_name, content_type, size_bytes, sha256, etag, now),
         )
+    _capture_receiver_operation("replace_uploaded_file", node_instance_id, user_id, user_generation)
     return ({"fileId": file_id, "originalName": original_name, "contentType": content_type,
              "sizeBytes": size_bytes, "sha256": sha256, "storageKey": storage_key},
             [row["storage_key"] for row in old_rows])
@@ -309,6 +314,7 @@ def add_receiver_scan(node_instance_id: str, user_id: str, user_generation: str,
              original_name, content_type, size_bytes, sha256, etag, page_count,
              totals["file_count"], now),
         )
+    _capture_receiver_operation("add_pending_scan", node_instance_id, user_id, user_generation)
     return {"fileId": file_id, "originalName": original_name, "contentType": content_type,
             "sizeBytes": size_bytes, "pageCount": page_count, "order": totals["file_count"]}
 
@@ -347,6 +353,7 @@ def delete_receiver_scan(node_instance_id: str, user_id: str, user_generation: s
         ).fetchall()
         for order, item in enumerate(remaining):
             connection.execute("UPDATE receiver_uploaded_files SET display_order=? WHERE id=?", (order, item["id"]))
+    _capture_receiver_operation("delete_pending_scan", node_instance_id, user_id, user_generation)
     return str(row["storage_key"])
 
 
@@ -365,6 +372,7 @@ def reorder_receiver_scans(node_instance_id: str, user_id: str, user_generation:
         by_id = {row["id"]: row for row in rows}
         for order, file_id in enumerate(file_ids):
             connection.execute("UPDATE receiver_uploaded_files SET display_order=? WHERE id=?", (order, file_id))
+    _capture_receiver_operation("reorder_pending_scans", node_instance_id, user_id, user_generation)
     return [{**_scan_view(by_id[file_id]), "order": order} for order, file_id in enumerate(file_ids)]
 
 
