@@ -7,9 +7,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.core.database import get_connection
-from app.services.security import get_current_super_admin, hash_password, utc_now_iso
+from app.services.security import hash_password, utc_now_iso
+from app.services.user_identity import read_user_session, require_management_capability
+from fastapi import Cookie, Response
 
-router = APIRouter(dependencies=[Depends(get_current_super_admin)])
+def account_manager(
+    response: Response,
+    moyin_user_session: str | None = Cookie(default=None),
+) -> dict:
+    user = read_user_session(moyin_user_session)[1]
+    response.headers["Cache-Control"] = "no-store"
+    return require_management_capability(user, "account.manage")
+
+
+router = APIRouter(dependencies=[Depends(account_manager)])
 Kind = Literal['student', 'teacher']
 
 
@@ -20,13 +31,13 @@ class Deletion(BaseModel):
 
 
 @router.get('/users/{kind}/{account_id}/deletion-preview')
-def deletion_preview(kind: Kind, account_id: int):
+def deletion_preview(kind: Kind, account_id: int, admin: dict = Depends(account_manager)):
     from app.repositories.user_deletion import preview
     return preview(kind, account_id)
 
 
 @router.post('/users/{kind}/{account_id}/deletion')
-def delete_user(kind: Kind, account_id: int, payload: Deletion):
+def delete_user(kind: Kind, account_id: int, payload: Deletion, admin: dict = Depends(account_manager)):
     from app.repositories.user_deletion import start
     try:
         return start(kind, account_id, payload.confirmation, payload.digest, payload.removeFromAllowlist)
@@ -35,13 +46,13 @@ def delete_user(kind: Kind, account_id: int, payload: Deletion):
 
 
 @router.get('/user-deletions')
-def deletion_jobs():
+def deletion_jobs(admin: dict = Depends(account_manager)):
     with get_connection() as db:
         return [dict(r) for r in db.execute('SELECT id, status, error, created_at FROM user_deletion_jobs ORDER BY created_at DESC LIMIT 30')]
 
 
 @router.post('/user-deletions/{job_id}/retry')
-def retry_deletion(job_id: str):
+def retry_deletion(job_id: str, admin: dict = Depends(account_manager)):
     with get_connection() as db:
         db.execute("UPDATE user_deletion_jobs SET status = 'pending', error = NULL WHERE id = ? AND status = 'failed'", (job_id,))
     return {'ok': True}
@@ -161,7 +172,7 @@ def remove_entry(entry_id: int):
 
 
 @router.post('/users/{kind}/{account_id}/reset-password')
-def reset_password(kind: Kind, account_id: int):
+def reset_password(kind: Kind, account_id: int, admin: dict = Depends(account_manager)):
     with get_connection() as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute(f'SELECT * FROM {kind}_accounts WHERE id = ?', (account_id,)).fetchone()
@@ -169,6 +180,8 @@ def reset_password(kind: Kind, account_id: int):
             raise HTTPException(404, detail='用户不存在')
         if row['status'] != 'active' or (kind == 'teacher' and row['role'] == 'super_admin') or (kind == 'student' and row['account_kind'] != 'normal'):
             raise HTTPException(409, detail='该账号不可初始化密码')
+        if not row['user_id'] or not row['user_generation']:
+            raise HTTPException(409, detail='目标用户缺少规范身份映射')
         password = secrets.token_urlsafe(15)
         db.execute(f'UPDATE {kind}_accounts SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?', (hash_password(password), utc_now_iso(), account_id))
         db.execute(f'DELETE FROM {kind}_sessions WHERE {kind}_account_id = ?', (account_id,))
