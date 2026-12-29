@@ -81,6 +81,38 @@ class StudentDeadlineValidationError(ValueError):
     pass
 
 
+def _flow_owner_scope(connection: Any, owner: int | str | dict[str, object], alias: str = "f") -> tuple[str, tuple[object, ...]]:
+    """Authorize a flow by its canonical publisher pair when the actor is known."""
+    if isinstance(owner, dict):
+        from app.repositories.flow_authorization import current_flow_reviewer
+
+        actor = current_flow_reviewer(connection, owner)
+        if actor is None:
+            return "0=1", ()
+        user_id = actor.get("userId")
+        generation = actor.get("userGeneration")
+        if not isinstance(user_id, str) or not user_id or not isinstance(generation, str) or not generation:
+            return "0=1", ()
+        legacy = actor.get("accountId", actor.get("id"))
+        if actor.get("accountType") == "student":
+            legacy = user_id
+        predicate = f"{alias}.publisher_user_id=? AND {alias}.publisher_user_generation=?"
+        args: tuple[object, ...] = (user_id, generation)
+        if legacy is not None:
+            predicate = (
+                f"(({predicate}) OR ({alias}.publisher_user_id IS NULL AND {alias}.owner_id=?))"
+            )
+            args = (*args, str(legacy))
+        return predicate, args
+    return f"{alias}.owner_id=?", (str(owner),)
+
+
+def _actor_audit_id(owner: int | str | dict[str, object]) -> str:
+    if isinstance(owner, dict) and owner.get("userId"):
+        return str(owner["userId"])
+    return str(owner)
+
+
 def resolve_instance_for_user(connection: Any, instance_id: str, user_id: str, user_generation: str):
     """Resolve a historical flow instance through the unified user anchor.
 
@@ -1293,7 +1325,7 @@ def set_student_deadline(
     node_key: str,
     deadline_at: str,
     reason: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
 ) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:
@@ -1308,8 +1340,9 @@ def set_student_deadline(
 
 
 def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason, teacher_id, now):
+    owner_predicate, owner_args = _flow_owner_scope(connection, teacher_id)
     exists = connection.execute(
-        """
+        f"""
         SELECT i.id,
                i.flow_version_id,
                v.config_snapshot,
@@ -1322,14 +1355,14 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
           ON n.flow_instance_id = i.id AND n.node_key = ?
         LEFT JOIN node_deadline_overrides o
           ON o.flow_instance_id = i.id AND o.node_key = n.node_key
-        WHERE i.id = ? AND f.owner_id = ? AND v.status = 'published'
+        WHERE i.id = ? AND {owner_predicate} AND v.status = 'published'
           AND (i.assignment_id IS NULL OR EXISTS (
               SELECT 1 FROM flow_roster_entries r WHERE r.id=i.assignment_id AND r.flow_id=f.id
                 AND r.binding_state='bound' AND r.status='active'
                 AND r.receiver_user_id=i.receiver_user_id AND r.receiver_user_generation=i.receiver_user_generation
           ))
         """,
-        (node_key, instance_id, str(teacher_id)),
+        (node_key, instance_id, *owner_args),
     ).fetchone()
     if exists is None:
         raise KeyError(instance_id)
@@ -1374,7 +1407,7 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
         SET deadline_at = excluded.deadline_at, reason = excluded.reason,
             created_by = excluded.created_by, created_at = excluded.created_at
         """,
-        (instance_id, node_key, normalized_deadline, clean_reason, str(teacher_id), now),
+        (instance_id, node_key, normalized_deadline, clean_reason, _actor_audit_id(teacher_id), now),
     )
     connection.execute(
         """
@@ -1411,7 +1444,7 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
         VALUES (?, 'deadline_override', 'node_instance', ?, ?, ?, ?)
         """,
         (
-            str(teacher_id),
+            _actor_audit_id(teacher_id),
             f"{instance_id}:{node_key}",
             canonical_json({"deadlineAt": normalized_deadline}),
             clean_reason,
@@ -1420,15 +1453,16 @@ def _set_student_deadline(connection, instance_id, node_key, deadline_at, reason
     )
 
 
-def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, object]:
+def get_version_progress(version_id: str, teacher_id: int | str | dict[str, object]) -> dict[str, object]:
     with get_connection() as connection:
+        owner_predicate, owner_args = _flow_owner_scope(connection, teacher_id)
         version = connection.execute(
-            """
+            f"""
             SELECT v.id, v.flow_id, v.config_snapshot, f.name FROM flow_versions v
             JOIN flows f ON f.id = v.flow_id
-            WHERE v.id = ? AND f.owner_id = ? AND v.status = 'published'
+            WHERE v.id = ? AND {owner_predicate} AND v.status = 'published'
             """,
-            (version_id, str(teacher_id)),
+            (version_id, *owner_args),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
@@ -1531,12 +1565,13 @@ def get_version_progress(version_id: str, teacher_id: int | str) -> dict[str, ob
 
 
 def get_teacher_submission_detail(
-    node_instance_id: str, teacher_id: int | str
+    node_instance_id: str, teacher_id: int | str | dict[str, object]
 ) -> dict[str, object]:
     with get_connection() as connection:
         connection.execute("BEGIN")
+        owner_predicate, owner_args = _flow_owner_scope(connection, teacher_id)
         row = connection.execute(
-            """
+            f"""
             SELECT n.id, n.flow_instance_id, n.node_key, n.status, n.attempt_no, i.student_account_id,
                    COALESCE(a.student_no, t.employee_no, '') AS student_no,
                    COALESCE(a.name, r.name) AS student_name, v.config_snapshot, i.flow_version_id,
@@ -1557,10 +1592,10 @@ def get_teacher_submission_detail(
             LEFT JOIN node_submissions s
               ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
             LEFT JOIN audit_jobs j ON j.submission_id = s.id AND j.step_index IS NULL
-            WHERE n.id = ? AND f.owner_id = ? AND v.status = 'published'
+            WHERE n.id = ? AND {owner_predicate} AND v.status = 'published'
               AND (a.id IS NOT NULL OR (t.id IS NOT NULL AND f.authoring_mode='legacy'))
             """,
-            (node_instance_id, str(teacher_id)),
+            (node_instance_id, *owner_args),
         ).fetchone()
         if row is None:
             raise KeyError(node_instance_id)

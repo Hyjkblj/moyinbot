@@ -223,7 +223,7 @@ def put_student_deadline(
             node_key,
             payload.deadlineAt,
             payload.reason,
-            flow_owner_id(teacher),
+            teacher,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="学生流程实例不存在") from exc
@@ -250,7 +250,7 @@ def version_progress(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_version_progress(version_id, flow_owner_id(teacher))
+        return get_version_progress(version_id, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程版本不存在") from exc
 
@@ -261,7 +261,7 @@ def submission_detail(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        detail = get_teacher_submission_detail(node_instance_id, flow_owner_id(teacher))
+        detail = get_teacher_submission_detail(node_instance_id, teacher)
         scans = detail.pop("scans")
         detail["scans"] = [
             {
@@ -289,7 +289,7 @@ def submission_detail(
 def material_library(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
-    flows = list_teacher_material_library(flow_owner_id(teacher))
+    flows = list_teacher_material_library(teacher)
     return {
         "personalFiles": list_personal_files(flow_owner_id(teacher)),
         "flows": [
@@ -336,7 +336,7 @@ def download_material_library_file(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        record = get_teacher_material_library_file(file_id, flow_owner_id(teacher))
+        record = get_teacher_material_library_file(file_id, teacher)
         return {
             "fileId": record.file_id,
             "originalName": record.original_name,
@@ -360,7 +360,7 @@ def download_version_materials(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> FileResponse:
     try:
-        selection = get_version_materials(version_id, flow_owner_id(teacher), node_key)
+        selection = get_version_materials(version_id, teacher, node_key)
         archive = build_material_archive(selection)
         return FileResponse(
             archive.path,
@@ -540,7 +540,7 @@ def download_node_instance_materials(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> FileResponse:
     try:
-        selection = get_node_instance_materials(node_instance_id, flow_owner_id(teacher))
+        selection = get_node_instance_materials(node_instance_id, teacher)
         archive = build_material_archive(selection)
         return FileResponse(
             archive.path,
@@ -594,7 +594,7 @@ class NodeProgressResetRequest(BaseModel):
 def node_progress(version_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import get_node_progress
     try:
-        return get_node_progress(version_id, node_key, flow_owner_id(teacher))
+        return get_node_progress(version_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='节点不存在') from exc
 
@@ -603,7 +603,7 @@ def node_progress(version_id: str, node_key: str, teacher: dict = Depends(get_cu
 def node_reset_impact(instance_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import get_impact
     try:
-        return get_impact(instance_id, node_key, flow_owner_id(teacher))
+        return get_impact(instance_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='节点不存在') from exc
 
@@ -613,7 +613,7 @@ def node_reset_progress(instance_id: str, node_key: str, payload: NodeProgressRe
                         teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import ProgressConflict, reset_progress
     try:
-        jobs = reset_progress(instance_id, node_key, flow_owner_id(teacher), payload.fingerprint, payload.reason,
+        jobs = reset_progress(instance_id, node_key, teacher, payload.fingerprint, payload.reason,
                               payload.deadlineAt, payload.extendCurrent, payload.extendDownstream)
         signal_audit_job_cancellations(jobs)
         return {'status': 'reset'}
@@ -629,7 +629,7 @@ def node_reset_progress(instance_id: str, node_key: str, payload: NodeProgressRe
 def extend_student_five_days(instance_id: str, node_key: str, teacher: dict = Depends(get_current_flow_actor)):
     from app.repositories.node_progress import ProgressConflict, extend_five_days
     try:
-        return extend_five_days(instance_id, node_key, flow_owner_id(teacher))
+        return extend_five_days(instance_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='学生节点不存在') from exc
     except ProgressConflict as exc:

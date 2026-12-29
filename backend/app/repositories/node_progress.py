@@ -8,7 +8,7 @@ from app.domain.workflow_revision import reachable_successors
 from app.domain.workflow_runtime import node_by_key, parse_datetime, pending_node_status
 from app.domain.memory_consistency import private_submission
 from app.repositories.branch_state import node_is_ready
-from app.repositories.flow_instances import _set_student_deadline, get_version_progress
+from app.repositories.flow_instances import _flow_owner_scope, _set_student_deadline, get_version_progress
 from app.repositories.flow_runtime_state import effective_deadline, version_config
 from app.repositories.manual_review_state import invalidate_nodes
 from app.services.security import utc_now_iso
@@ -18,11 +18,18 @@ class ProgressConflict(ValueError):
     pass
 
 
+def _flow_audit_id(owner):
+    if isinstance(owner, dict) and owner.get('userId'):
+        return str(owner['userId'])
+    return str(owner)
+
+
 def _context(connection, instance_id, node_key, teacher_id):
-    row = connection.execute('''SELECT i.*, v.config_snapshot FROM flow_instances i
+    owner_predicate, owner_args = _flow_owner_scope(connection, teacher_id)
+    row = connection.execute(f'''SELECT i.*, v.config_snapshot FROM flow_instances i
         JOIN flow_versions v ON v.id = i.flow_version_id JOIN flows f ON f.id = v.flow_id
-        WHERE i.id = ? AND f.owner_id = ? AND v.status = 'published' ''',
-        (instance_id, str(teacher_id))).fetchone()
+        WHERE i.id = ? AND {owner_predicate} AND v.status = 'published' ''',
+        (instance_id, *owner_args)).fetchone()
     if row is None:
         raise KeyError(instance_id)
     config = version_config(connection, row['flow_version_id'])
@@ -135,7 +142,7 @@ def reset_progress(instance_id, node_key, teacher_id, fingerprint, reason, deadl
         connection.execute('''INSERT INTO audit_logs
             (actor_id, action, entity_type, entity_id, before_data, after_data, reason, created_at)
             VALUES (?, 'node_progress_reset', 'node_instance', ?, ?, ?, ?, ?)''',
-            (str(teacher_id), f'{instance_id}:{node_key}', json.dumps(impact, ensure_ascii=False),
+            (_flow_audit_id(teacher_id), f'{instance_id}:{node_key}', json.dumps(impact, ensure_ascii=False),
              json.dumps({'instanceId': instance_id, 'affectedNodes': impact['nodes'], 'extendedNodes': extension_keys,
                          'deadlineAt': deadline_at if extension_keys else None,
                          'resetAttempts': {r['node_key']: r['attempt_no'] for r in connection.execute(
