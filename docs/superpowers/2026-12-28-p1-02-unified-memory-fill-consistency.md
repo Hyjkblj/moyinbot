@@ -98,5 +98,5 @@ Follow `AGENTS.md`: business-logic audit during implementation, no tests while m
 
 ## Implementation record: canonical receiver template download archive
 
-- `receiver_files` now records committed template download, replacement upload, scan add/delete and scan reorder operations as idempotent Flow Session operations for the `(userId,userGeneration)` pair. The SQL receipt remains authoritative, so a temporary JSON owner outage only defers the Session event and does not fail the file operation.
+- `receiver_files` now records committed template download, replacement upload, scan add/delete and scan reorder operations as idempotent Flow Session operations for the `(userId,userGeneration)` pair. File IDs and reorder operation IDs keep repeated operations distinct while retries remain safe. The SQL receipt remains authoritative, so a temporary JSON owner outage only defers the Session event and does not fail the file operation.
 - This closes the receiver file-operation archive split for users without a historical student FK. It does not claim full source coverage or real model extraction acceptance.

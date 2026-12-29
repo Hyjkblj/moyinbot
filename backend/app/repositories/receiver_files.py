@@ -33,13 +33,14 @@ class ReceiverFileError(ValueError):
 
 
 def _capture_receiver_operation(operation_name: str, node_instance_id: str,
-                                user_id: str, user_generation: str) -> None:
+                                user_id: str, user_generation: str,
+                                operation_id: str | None = None) -> None:
     """Archive a committed receiver operation without coupling it to JSON availability."""
     try:
         from app.repositories.memory_flow_sessions import capture_user_operation
         capture_user_operation(
             operation_name, user_id=user_id, user_generation=user_generation,
-            node_instance_id=node_instance_id,
+            node_instance_id=node_instance_id, operation_id=operation_id,
         )
     except Exception:
         logger.exception("Receiver file operation committed; Session capture deferred")
@@ -272,7 +273,9 @@ def replace_receiver_file(node_instance_id: str, user_id: str, user_generation: 
             (file_id, node_instance_id, user_id, user_generation, storage_key,
              original_name, content_type, size_bytes, sha256, etag, now),
         )
-    _capture_receiver_operation("replace_uploaded_file", node_instance_id, user_id, user_generation)
+    _capture_receiver_operation(
+        "replace_uploaded_file", node_instance_id, user_id, user_generation, file_id,
+    )
     return ({"fileId": file_id, "originalName": original_name, "contentType": content_type,
              "sizeBytes": size_bytes, "sha256": sha256, "storageKey": storage_key},
             [row["storage_key"] for row in old_rows])
@@ -314,7 +317,9 @@ def add_receiver_scan(node_instance_id: str, user_id: str, user_generation: str,
              original_name, content_type, size_bytes, sha256, etag, page_count,
              totals["file_count"], now),
         )
-    _capture_receiver_operation("add_pending_scan", node_instance_id, user_id, user_generation)
+    _capture_receiver_operation(
+        "add_pending_scan", node_instance_id, user_id, user_generation, file_id,
+    )
     return {"fileId": file_id, "originalName": original_name, "contentType": content_type,
             "sizeBytes": size_bytes, "pageCount": page_count, "order": totals["file_count"]}
 
@@ -353,11 +358,14 @@ def delete_receiver_scan(node_instance_id: str, user_id: str, user_generation: s
         ).fetchall()
         for order, item in enumerate(remaining):
             connection.execute("UPDATE receiver_uploaded_files SET display_order=? WHERE id=?", (order, item["id"]))
-    _capture_receiver_operation("delete_pending_scan", node_instance_id, user_id, user_generation)
+    _capture_receiver_operation(
+        "delete_pending_scan", node_instance_id, user_id, user_generation, file_id,
+    )
     return str(row["storage_key"])
 
 
 def reorder_receiver_scans(node_instance_id: str, user_id: str, user_generation: str, file_ids: list[str]) -> list[dict[str, object]]:
+    operation_id = uuid.uuid4().hex
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _assert_assignment(connection, node_instance_id, user_id, user_generation)
@@ -372,7 +380,9 @@ def reorder_receiver_scans(node_instance_id: str, user_id: str, user_generation:
         by_id = {row["id"]: row for row in rows}
         for order, file_id in enumerate(file_ids):
             connection.execute("UPDATE receiver_uploaded_files SET display_order=? WHERE id=?", (order, file_id))
-    _capture_receiver_operation("reorder_pending_scans", node_instance_id, user_id, user_generation)
+    _capture_receiver_operation(
+        "reorder_pending_scans", node_instance_id, user_id, user_generation, operation_id,
+    )
     return [{**_scan_view(by_id[file_id]), "order": order} for order, file_id in enumerate(file_ids)]
 
 
