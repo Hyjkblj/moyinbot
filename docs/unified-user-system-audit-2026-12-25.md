@@ -272,6 +272,12 @@ Excel 记忆填写的 canonical 接收者目标现在同时保存流程发布者
 
 教师材料库、版本材料下载和节点材料下载现在同时读取 `student_uploaded_files` 与 `receiver_uploaded_files`，并复用当前流程发布者及有效接收名单授权。统一接收者没有历史学生外键时，其已提交文件仍可进入同一材料结果。代码通过 `py_compile` 与 `git diff --check`，真实存储和浏览器链路仍待验收。
 
+## 25. 2026-12-29 OA 一致性来源的 canonical 接收者授权补齐
+
+无历史 `student_accounts` 外键的统一接收者现在可以按 `receiver_user_id + receiver_user_generation` 读取本人已完成流程的历史来源。来源查询同时核对绑定名单、节点版本、提交尝试、审核状态和当前用户代次；旧学生外键路径继续使用原兼容映射。已有学生外键的统一主体在 Session 解析时也会复核绑定名单状态，撤权后不再沿旧 FK 继续读取。保留 OA Session 的历史版本集合也改为传递规范用户对，避免 canonical Session 因版本集合为空被拒绝。一致性候选的 MemoryAgent scope 现在携带接收者规范 `userId + accountGeneration`，不再把空的旧数字主体序列化为 `None`。
+
+新增隔离 SQLite 回归覆盖 canonical 来源允许、跨代次拒绝、历史版本集合、一致性 scope 主体传递和撤权后的 Session 拒绝，6 项通过。修改模块 `py_compile` 与 `git diff --check` 通过。V3 一致性广测仍有 10 项在既有测试夹具的 `candidate_epoch/save_progress` 初始化处失败，未将其记为本切片回归；真实模型、worker、浏览器和部署链路仍未验收。
+
 ## 24. 2026-12-29 剩余实现工作与验收边界
 
 当前工作已经拆成两类。仍需编码的范围包括流程名单和分组的规范发布者授权、助手/观察/前端能力上下文、通知与 AstrBot 主体、账号安全和管理边界，以及历史记忆来源、Session 回填和图谱闭环。具体文件、接口边界和逐项交付条件见 [统一用户剩余实现计划](superpowers/plans/2026-12-29-unified-user-implementation-backlog.md)。

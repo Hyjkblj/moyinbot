@@ -48,11 +48,19 @@ def _support_events(connection, subject, target, support, cache, *, context_vers
     rows = support["evidence"]
     watermarks = support.get("watermarks") or {row["sessionRef"]: row["watermark"] for row in rows}
     scopes, events = {}, {}
+    if target.get("student_account_id") is None:
+        source_user_id = target.get("receiver_user_id")
+        source_generation = target.get("receiver_user_generation")
+        if (not isinstance(source_user_id, str) or not source_user_id
+                or not isinstance(source_generation, str) or not source_generation):
+            return None
+    else:
+        source_user_id = str(target["student_account_id"])
+        source_generation = subject.rsplit(":", 1)[-1]
     for session, watermark in watermarks.items():
         scope = {"taskId": "oa-consistency", "operationId": "oa-consistency", "taskKind": "extract",
                  "purpose": "memory_extraction",
-                 "subject": {"userId": str(target["student_account_id"]),
-                             "accountGeneration": subject.rsplit(":", 1)[-1]},
+                 "subject": {"userId": source_user_id, "accountGeneration": source_generation},
                  "authorizedSessionRefs": [session], "sourceWatermarks": {session: watermark},
                  "callBudget": {"maxCalls": 1, "maxReferences": 64, "maxResultBytes": 32768}}
         key = (session, watermark)

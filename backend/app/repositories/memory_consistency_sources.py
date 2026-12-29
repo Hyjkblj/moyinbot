@@ -45,7 +45,21 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
            JOIN flow_versions older ON older.flow_id=f.id AND older.version_no<=v.version_no
            WHERE s.id=? AND s.attempt_no=? AND s.attempt_no=n.attempt_no
              AND s.attempt_no>n.attempt_reset_no AND n.id=? AND n.node_key=? AND n.id!=?
-             AND i.id=? AND older.id=? AND f.id=? AND i.student_account_id=?
+             AND i.id=? AND older.id=? AND f.id=?
+             AND (
+                 i.student_account_id=?
+                 OR (
+                     i.student_account_id IS NULL
+                     AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                     AND EXISTS (
+                         SELECT 1 FROM flow_roster_entries source_roster
+                         WHERE source_roster.id=i.assignment_id AND source_roster.flow_id=f.id
+                           AND source_roster.status='active' AND source_roster.binding_state='bound'
+                           AND source_roster.receiver_user_id=i.receiver_user_id
+                           AND source_roster.receiver_user_generation=i.receiver_user_generation
+                     )
+                 )
+             )
              AND (? OR (
                  (f.publisher_user_id=? AND f.publisher_user_generation=?)
                  OR (f.publisher_user_id IS NULL AND f.owner_id=?)))
@@ -56,7 +70,9 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
         (source_id, source.get("attemptNo"), source.get("nodeInstanceId"), source.get("nodeKey"),
          target["node_instance_id"], source.get("flowInstanceId"),
          source.get("publishedFlowVersionId", source.get("flowVersionId")),
-         source.get("flowId"), target["student_account_id"], int(cross_teacher),
+        source.get("flowId"), target.get("student_account_id"),
+        target.get("receiver_user_id"), target.get("receiver_user_generation"),
+        int(cross_teacher),
          target.get("publisher_user_id"), target.get("publisher_user_generation"), target.get("owner_id"),
          int(historical), int(historical)),
     ).fetchone()
@@ -247,8 +263,8 @@ def read_global_variable_collection(
         generation = target["receiver_user_generation"]
         if not isinstance(user_id, str) or not isinstance(generation, str):
             raise queries.MemoryAccessError("forbidden")
-        from app.repositories.users import resolve_user_subject
         from app.repositories.content_template_sources import _unified_candidates
+        from app.repositories.users import resolve_user_subject
 
         try:
             subject_record = resolve_user_subject(user_id, generation)

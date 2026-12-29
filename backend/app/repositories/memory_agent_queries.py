@@ -291,7 +291,11 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
             if retained_oa:
                 from app.repositories.memory_source_access import historical_version_ids
                 if scope["subject"]["userId"].startswith("u_"):
-                    version_ids = set()
+                    version_ids = historical_version_ids(
+                        conn, active_flow,
+                        user_id=scope["subject"]["userId"],
+                        user_generation=scope["subject"]["accountGeneration"],
+                    )
                 else:
                     version_ids = historical_version_ids(conn, active_flow, int(scope["subject"]["userId"]))
                 if not version_ids:
