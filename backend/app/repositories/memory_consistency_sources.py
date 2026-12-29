@@ -36,7 +36,8 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
     if not source_id or source_id == target["submission_id"]:
         return None
     row = connection.execute(
-        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, f.id AS flow_id, older.config_snapshot,
+        """SELECT n.node_key, i.id AS instance_id, i.flow_version_id, f.id AS flow_id,
+                  f.publisher_user_id, f.publisher_user_generation, older.config_snapshot,
                   f.name AS flow_title, s.submitted_at
            FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
@@ -44,7 +45,10 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
            JOIN flow_versions older ON older.flow_id=f.id AND older.version_no<=v.version_no
            WHERE s.id=? AND s.attempt_no=? AND s.attempt_no=n.attempt_no
              AND s.attempt_no>n.attempt_reset_no AND n.id=? AND n.node_key=? AND n.id!=?
-             AND i.id=? AND older.id=? AND f.id=? AND i.student_account_id=? AND (? OR f.owner_id=?)
+             AND i.id=? AND older.id=? AND f.id=? AND i.student_account_id=?
+             AND (? OR (
+                 (f.publisher_user_id=? AND f.publisher_user_generation=?)
+                 OR (f.publisher_user_id IS NULL AND f.owner_id=?)))
              AND older.status IN ('published','disabled')
              AND ((? AND i.status='completed' AND i.completed_at IS NOT NULL AND v.status IN ('published','disabled'))
                   OR (NOT ? AND i.status IN ('in_progress','completed') AND v.status='published' AND f.status='published'))
@@ -52,7 +56,8 @@ def _approved_source(connection, target, source, *, historical=False, cross_teac
         (source_id, source.get("attemptNo"), source.get("nodeInstanceId"), source.get("nodeKey"),
          target["node_instance_id"], source.get("flowInstanceId"),
          source.get("publishedFlowVersionId", source.get("flowVersionId")),
-         source.get("flowId"), target["student_account_id"], int(cross_teacher), target["owner_id"],
+         source.get("flowId"), target["student_account_id"], int(cross_teacher),
+         target.get("publisher_user_id"), target.get("publisher_user_generation"), target.get("owner_id"),
          int(historical), int(historical)),
     ).fetchone()
     if row is None:

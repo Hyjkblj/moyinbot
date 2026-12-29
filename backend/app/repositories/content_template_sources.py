@@ -14,7 +14,8 @@ from app.repositories.memory_consistency_sources import _approved_source, _proje
 def access(connection, account_id, version_id, target, *, visible=False, instance_id=None):
     account = connection.execute("SELECT id,name,student_no,status,account_kind,user_id,user_generation FROM student_accounts WHERE id=? AND status='active' AND account_kind='normal'", (account_id,)).fetchone()
     version = connection.execute(
-        """SELECT v.*,f.owner_id,f.description,f.name AS flow_name FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+        """SELECT v.*,f.owner_id,f.publisher_user_id,f.publisher_user_generation,
+                  f.description,f.name AS flow_name FROM flow_versions v JOIN flows f ON f.id=v.flow_id
            WHERE v.id=? AND v.status IN ('published','disabled') AND f.status='published' AND f.kind='normal'""", (version_id,)).fetchone()
     if account is None or version is None:
         raise PermissionError("动态内容不存在或无权访问")
@@ -40,7 +41,8 @@ def access_user(connection, instance_id, user_id, user_generation, target, *, vi
     """Resolve dynamic content for a bound canonical user without a legacy student FK."""
     row = connection.execute(
         """SELECT i.id AS instance_id, i.flow_version_id, i.student_account_id,
-                  v.flow_id, f.owner_id, v.status AS version_status,
+                  v.flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation,
+                  v.status AS version_status,
                   f.description, f.name AS flow_name,
                   r.name AS receiver_name,
                   t.name AS teacher_name, t.employee_no,
@@ -84,7 +86,10 @@ def access_user(connection, instance_id, user_id, user_generation, target, *, vi
         "account_type": "student" if row["student_name"] is not None else "user",
     }
     version = {"id": row["flow_version_id"], "flow_id": row["flow_id"],
-               "owner_id": row["owner_id"], "flow_name": row["flow_name"]}
+               "owner_id": row["owner_id"],
+               "publisher_user_id": row["publisher_user_id"],
+               "publisher_user_generation": row["publisher_user_generation"],
+               "flow_name": row["flow_name"]}
     subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
     return {"account": account, "version": version, "subject": subject,
             "source": definitions[target]["source"], "sourceHash": definitions[target]["sourceHash"],
@@ -128,6 +133,8 @@ def candidate(connection, identity, ref):
         return None
     evidence = q.collect_evidence(scope, record["evidenceRefs"], record["sourceSessionRefs"])
     target = {"student_account_id": identity["account"]["id"], "owner_id": identity["version"]["owner_id"],
+              "publisher_user_id": identity["version"].get("publisher_user_id"),
+              "publisher_user_generation": identity["version"].get("publisher_user_generation"),
               "submission_id": "content-template-no-submission", "node_instance_id": "content-template-no-node"}
     rows = []
     for item in evidence.values():
@@ -166,6 +173,8 @@ def read_candidates(connection, identity):
         return _unified_candidates(connection, identity)
     target = {"student_account_id": identity["account"]["id"],
               "owner_id": identity["version"]["owner_id"],
+              "publisher_user_id": identity["version"].get("publisher_user_id"),
+              "publisher_user_generation": identity["version"].get("publisher_user_generation"),
               "flow_id": identity["version"]["flow_id"],
               "submission_id": "content-template-no-submission",
               "node_instance_id": "content-template-no-node"}
