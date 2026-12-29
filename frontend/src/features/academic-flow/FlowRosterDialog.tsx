@@ -72,7 +72,7 @@ export function FlowRosterDialog({
       setTeachers(result.items);
       setTeacherSearched(true);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "读取教师失败");
+      setError(reason instanceof Error ? reason.message : "读取可用用户失败");
     } finally {
       setBusy(false);
     }
@@ -91,7 +91,7 @@ export function FlowRosterDialog({
       setTeacherSearched(false);
       setNotice(`已将 ${teacher.name} 加入接收名单`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "添加教师失败");
+      setError(reason instanceof Error ? reason.message : "添加用户失败");
     } finally {
       setBusy(false);
     }
@@ -246,9 +246,9 @@ export function FlowRosterDialog({
       onRosterChange(next);
       setSelectedClasses((current) => current.filter((name) => !classNames.includes(name)));
       setQuery("");
-      setNotice(`班级名单已添加：新增 ${next.summary.added}，更新 ${next.summary.updated}，恢复 ${next.summary.restored}；已有学生不会重复添加`);
+      setNotice(`用户名单已添加：新增 ${next.summary.added}，更新 ${next.summary.updated}，恢复 ${next.summary.restored}；已有用户不会重复添加`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "添加班级学生失败");
+      setError(reason instanceof Error ? reason.message : "添加用户失败");
     } finally {
       importingClasses.current = false;
       setBusy(false);
@@ -326,7 +326,7 @@ export function FlowRosterDialog({
               </MultiSelectContent>
             </MultiSelect>
             {classesLoading ? <p role="status">正在读取有效班级…</p>
-              : !classError && !classes.length ? <p>暂无包含有效学生的班级，请确认学生已注册。</p> : null}
+              : !classError && !classes.length ? <p>暂无包含有效用户的班级，请确认用户已注册。</p> : null}
             {classError ? <p className="flow-roster-message error" role="alert">{classError}</p> : null}
             <div className="flow-roster-class-actions">
               <span aria-live="polite">已选 {selectedClasses.length} 个班级{selectedClasses.length === 100 ? "（已达单次上限）" : ""}</span>
@@ -337,9 +337,9 @@ export function FlowRosterDialog({
           </section>
 
           <section className="flow-roster-class-picker" aria-labelledby="flow-roster-teachers-title">
-            <h3 id="flow-roster-teachers-title">选择教师</h3>
+            <h3 id="flow-roster-teachers-title">选择用户</h3>
             <form onSubmit={event => { event.preventDefault(); void searchTeachers(); }}>
-              <input aria-label="教师姓名或工号" placeholder="输入完整姓名或工号" maxLength={64}
+              <input aria-label="用户姓名或编号" placeholder="输入完整姓名或用户编号" maxLength={64}
                 disabled={busy} value={teacherQuery} onChange={event => {
                   setTeacherQuery(event.target.value);
                   setTeachers([]);
@@ -351,7 +351,7 @@ export function FlowRosterDialog({
               <button key={teacher.id} type="button" disabled={busy || rosterLoading}
                 onClick={() => void addTeacher(teacher)}>添加 {teacher.name}（工号尾号 {teacher.accountHint}）</button>
             ))}
-            {teacherSearched && !teachers.length && <p role="status">没有匹配的有效教师账号</p>}
+            {teacherSearched && !teachers.length && <p role="status">没有匹配的有效用户</p>}
           </section>
 
           <section className="flow-roster-class-picker">
@@ -382,7 +382,7 @@ export function FlowRosterDialog({
                   aria-label="搜索接收名单"
                   disabled={busy}
                   onChange={(event) => { setQuery(event.target.value); setSelectedIds([]); setConfirmingBatch(false); }}
-                  placeholder="搜索姓名、学号或工号"
+                  placeholder="搜索姓名或用户编号"
                   value={query}
                 />
                 <button type="button" aria-haspopup="dialog" disabled={busy} onClick={() => importDialog.current?.showModal()}>导入表格</button>
@@ -390,7 +390,7 @@ export function FlowRosterDialog({
             </div>
             <div className="flow-roster-table-wrap">
               <table className="flow-roster-table">
-                <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>学号 / 工号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th className="flow-roster-selection"><input type="checkbox" aria-label="全选当前筛选结果" disabled={busy || !visibleEntries.length} checked={allSelected} ref={(input) => { if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected; }} onChange={() => { setConfirmingBatch(false); setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id)); }} /></th><th>用户编号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {visibleEntries.map((entry) => (
                     <tr key={entry.id}>
@@ -484,7 +484,7 @@ export function FlowRosterDialog({
               <span className="flow-roster-upload-action">
                 {readingFile ? "正在读取表格…" : busy ? "正在导入名单…" : fileName ? "更换文件" : "选择文件"}
               </span>
-              <small id="flow-roster-upload-hint">.xlsx 或 .csv，最大 8 MB，须包含姓名和学号。</small>
+              <small id="flow-roster-upload-hint">.xlsx 或 .csv，最大 8 MB，须包含姓名和用户编号。</small>
               {busy && (
                 <svg className="flow-roster-upload-progress" aria-hidden="true">
                   <rect pathLength={100} />
@@ -498,9 +498,9 @@ export function FlowRosterDialog({
           {importError && <p className="flow-roster-message error" role="alert">{importError}</p>}
           {parsed ? (
             <div className={`flow-roster-preview ${parsed.errors.length ? "has-error" : ""}`}>
-              <span>识别 {parsed.entries.length} 名学生</span>
+              <span>识别 {parsed.entries.length} 名用户</span>
               <span>姓名列：{parsed.columns.姓名 || "未识别"}</span>
-              <span>学号列：{parsed.columns.学号 || "未识别"}</span>
+              <span>用户编号列：{parsed.columns.学号 || "未识别"}</span>
               {parsed.errors.slice(0, 6).map((message) => <em key={message}>{message}</em>)}
               {parsed.errors.length > 6 ? <em>另有 {parsed.errors.length - 6} 项错误</em> : null}
             </div>
