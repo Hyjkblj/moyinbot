@@ -11,6 +11,18 @@ class AuditPolicyConflictError(ValueError):
     pass
 
 
+def _owner_scope(owner: int | str | dict[str, object]) -> tuple[str, tuple[object, ...]]:
+    """Use publisher user pair first and retain a typed legacy fallback."""
+    if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+        legacy = owner.get("accountId", owner.get("id"))
+        return (
+            "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+            "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+            (owner["userId"], owner["userGeneration"], str(legacy)),
+        )
+    return "f.owner_id=?", (str(owner),)
+
+
 def canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -71,11 +83,12 @@ def resolve_effective_audit_binding(
     }
 
 
-def get_node_audit_policy(flow_id: str, node_key: str, teacher_id: int) -> dict[str, object]:
+def get_node_audit_policy(flow_id: str, node_key: str, teacher_id: int | str | dict[str, object]) -> dict[str, object]:
     with get_connection() as connection:
+        predicate, args = _owner_scope(teacher_id)
         owner = connection.execute(
-            "SELECT 1 FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal' AND status != 'archived'",
-            (flow_id, str(teacher_id)),
+            f"SELECT 1 FROM flows f WHERE f.id = ? AND {predicate} AND f.kind = 'normal' AND f.status != 'archived'",
+            (flow_id, *args),
         ).fetchone()
         if owner is None:
             raise KeyError(node_key)
@@ -87,7 +100,7 @@ def get_node_audit_policy(flow_id: str, node_key: str, teacher_id: int) -> dict[
 def update_node_audit_policy(
     flow_id: str,
     node_key: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
     expected_generation: int,
     params: dict[str, object],
     model_card_id: str | None,
@@ -95,9 +108,10 @@ def update_node_audit_policy(
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        predicate, args = _owner_scope(teacher_id)
         owner = connection.execute(
-            "SELECT 1 FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal' AND status != 'archived'",
-            (flow_id, str(teacher_id)),
+            f"SELECT 1 FROM flows f WHERE f.id = ? AND {predicate} AND f.kind = 'normal' AND f.status != 'archived'",
+            (flow_id, *args),
         ).fetchone()
         if owner is None:
             raise KeyError(node_key)
@@ -117,7 +131,8 @@ def update_node_audit_policy(
         else:
             validated.pop("scanAuditThreshold", None)
         from app.services.node_models import validate_node_model
-        validate_node_model(connection, str(teacher_id), record.id, model_card_id)
+        validate_node_model(connection, teacher_id, record.id, model_card_id)
+        legacy_teacher_id = int(teacher_id.get("accountId", teacher_id.get("id"))) if isinstance(teacher_id, dict) else int(teacher_id)
         version = connection.execute("SELECT config_snapshot FROM flow_versions WHERE flow_id = ? AND status = 'published' ORDER BY version_no DESC LIMIT 1", (flow_id,)).fetchone()
         live_review_node = bool(version and any(node['id'] == node_key and node.get('kind') in {'file', 'confirmation'}
                          for node in json.loads(version['config_snapshot'])['nodes']))
@@ -126,7 +141,7 @@ def update_node_audit_policy(
         if changed:
             from app.repositories.node_configuration import save_node
             patch = {'auditScriptParams': validated, 'auditModelCardId': model_card_id}
-            save_node(connection, flow_id, node_key, patch, 'audit', teacher_id,
+            save_node(connection, flow_id, node_key, patch, 'audit', legacy_teacher_id,
                       expected_generation + 1, now=now)
             connection.execute("""INSERT INTO audit_logs
                 (actor_id, action, entity_type, entity_id, before_data, after_data, created_at)

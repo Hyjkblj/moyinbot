@@ -14,12 +14,24 @@ class ReviewStepPolicyConflict(ValueError):
     pass
 
 
+def _owner_scope(owner):
+    if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+        legacy = owner.get("accountId", owner.get("id"))
+        return (
+            "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+            "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+            (owner["userId"], owner["userGeneration"], str(legacy)),
+        )
+    return "f.owner_id=?", (str(owner),)
+
+
 def _published_node(connection, flow_id, node_key, teacher_id):
+    owner_predicate, owner_args = _owner_scope(teacher_id)
     version = connection.execute(
-        """SELECT v.config_snapshot FROM flow_versions v JOIN flows f ON f.id = v.flow_id
-           WHERE v.flow_id = ? AND f.owner_id = ? AND f.kind = 'normal' AND f.status != 'archived'
+        f"""SELECT v.config_snapshot FROM flow_versions v JOIN flows f ON f.id = v.flow_id
+           WHERE v.flow_id = ? AND {owner_predicate} AND f.kind = 'normal' AND f.status != 'archived'
              AND v.status = 'published' ORDER BY v.version_no DESC LIMIT 1""",
-        (flow_id, str(teacher_id)),
+        (flow_id, *owner_args),
     ).fetchone()
     if version is None:
         raise KeyError(node_key)
@@ -73,7 +85,7 @@ def update_review_step_policy(flow_id, node_key, teacher_id, expected_generation
             record = find_audit_script(script_id)
             validated = validate_script_params(record.config, params)
             model_id = item.get('auditModelCardId') or None
-            validate_node_model(connection, str(teacher_id), script_id, model_id)
+            validate_node_model(connection, teacher_id, script_id, model_id)
             if script_id in SCRIPT_PROVIDERS and not model_id:
                 raise ValueError('请选择审核模型')
             items.append({'id': base['id'], 'auditScriptId': script_id,
@@ -87,8 +99,9 @@ def update_review_step_policy(flow_id, node_key, teacher_id, expected_generation
         steps = [{**step, 'auditScriptParams': overrides[step['id']]['auditScriptParams'],
                   'auditModelCardId': overrides[step['id']]['auditModelCardId']}
                  if step['kind'] != 'manual' else step for step in node['fileReviewSteps']]
+        legacy_teacher_id = int(teacher_id.get('accountId', teacher_id.get('id'))) if isinstance(teacher_id, dict) else int(teacher_id)
         save_node(connection, flow_id, node_key, {'fileReviewSteps': steps}, 'review',
-                  teacher_id, generation + 1, now=now)
+                  legacy_teacher_id, generation + 1, now=now)
         connection.execute(
             """INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, before_data, after_data, created_at)
                VALUES (?, 'review_step_policy_updated', 'review_step_policy', ?, ?, ?, ?)""",

@@ -364,7 +364,7 @@ def get_audit_policy_route(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_node_audit_policy(flow_id, node_key, flow_owner_id(teacher))
+        return get_node_audit_policy(flow_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="节点审核规则不存在") from exc
 
@@ -380,7 +380,7 @@ def put_audit_policy_route(
         return update_node_audit_policy(
             flow_id,
             node_key,
-            flow_owner_id(teacher),
+            teacher,
             payload.expectedGeneration,
             dict(payload.params),
             payload.modelCardId,
@@ -400,7 +400,7 @@ def get_answer_key_policy_route(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_node_answer_key_policy(flow_id, node_key, flow_owner_id(teacher))
+        return get_node_answer_key_policy(flow_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布答题卡不存在") from exc
 
@@ -412,7 +412,7 @@ def get_review_step_policy_route(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_review_step_policy(flow_id, node_key, flow_owner_id(teacher))
+        return get_review_step_policy(flow_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='已发布审核步骤不存在') from exc
 
@@ -426,7 +426,7 @@ def put_review_step_policy_route(
 ) -> dict[str, object]:
     try:
         return update_review_step_policy(
-            flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration, payload.steps,
+            flow_id, node_key, teacher, payload.expectedGeneration, payload.steps,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='已发布审核步骤不存在') from exc
@@ -447,7 +447,7 @@ def put_answer_key_policy_route(
         return update_node_answer_key_policy(
             flow_id,
             node_key,
-            flow_owner_id(teacher),
+            teacher,
             payload.expectedGeneration,
             dict(payload.gradingKey),
         )
