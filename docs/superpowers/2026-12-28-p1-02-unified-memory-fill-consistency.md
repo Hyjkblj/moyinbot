@@ -100,3 +100,9 @@ Follow `AGENTS.md`: business-logic audit during implementation, no tests while m
 
 - `receiver_files` now records committed template download, replacement upload, scan add/delete and scan reorder operations as idempotent Flow Session operations for the `(userId,userGeneration)` pair. File IDs and reorder operation IDs keep repeated operations distinct while retries remain safe. The SQL receipt remains authoritative, so a temporary JSON owner outage only defers the Session event and does not fail the file operation.
 - This closes the receiver file-operation archive split for users without a historical student FK. It does not claim full source coverage or real model extraction acceptance.
+
+## Implementation record: canonical model card ownership slice
+
+- Model connection routes now receive the server-resolved flow actor and require a valid `(userId,userGeneration)` pair. Model cards add canonical owner columns and backfill them from legacy teacher accounts; legacy `owner_teacher_id` remains only as an adapter for older cards and internal callers.
+- Model card list/save/delete/test/balance/discovery queries require the same canonical owner pair. Published flow model lookup prefers the publisher user pair when present, then falls back to the namespaced legacy owner.
+- This is a code slice only. Model connection HTTP, flow authoring, preview and real model execution still need the later low-load validation pass.

@@ -10,7 +10,7 @@ from app.services.audit_model_connections import (
     ModelConfigConflict, delete_model_card,
     list_model_connections, save_model_card,
 )
-from app.services.security import get_current_teacher
+from app.services.security import get_current_flow_actor
 
 class ConnectionRoute(APIRoute):
     def get_route_handler(self):
@@ -26,11 +26,13 @@ class ConnectionRoute(APIRoute):
         return safe_handler
 
 
-router = APIRouter(dependencies=[Depends(get_current_teacher)], route_class=ConnectionRoute)
+router = APIRouter(dependencies=[Depends(get_current_flow_actor)], route_class=ConnectionRoute)
 
 
-def current_owner(teacher: dict = Depends(get_current_teacher)) -> int:
-    return int(teacher["id"])
+def current_owner(actor: dict = Depends(get_current_flow_actor)) -> dict[str, object]:
+    if not actor.get("userId") or not actor.get("userGeneration"):
+        raise HTTPException(status_code=403, detail="当前会话没有规范用户代次")
+    return actor
 
 
 class ThinkingConfig(BaseModel):
@@ -98,7 +100,7 @@ class ModelDiscovery(BaseModel):
 
 
 @router.post("/models")
-def get_available_models(payload: ModelDiscovery, owner_id: int = Depends(current_owner)):
+def get_available_models(payload: ModelDiscovery, owner_id: dict = Depends(current_owner)):
     from fastapi.responses import JSONResponse
     from app.services.audit_model_connections import discover_models
     try:
@@ -112,7 +114,7 @@ def get_available_models(payload: ModelDiscovery, owner_id: int = Depends(curren
     return JSONResponse({"models": models}, headers={"Cache-Control": "no-store"})
 
 
-def _save(card_id: str | None, payload: CardUpdate, owner_id: int) -> dict[str, object]:
+def _save(card_id: str | None, payload: CardUpdate, owner_id: dict) -> dict[str, object]:
     try:
         save_model_card(card_id, owner_id=owner_id, vendor=payload.vendor, name=payload.name,
                         api_url=payload.apiUrl, api_key=payload.apiKey.strip() if payload.apiKey else None,
@@ -132,22 +134,22 @@ def _save(card_id: str | None, payload: CardUpdate, owner_id: int) -> dict[str, 
 
 
 @router.get("")
-def get_connections(owner_id: int = Depends(current_owner)) -> dict[str, object]:
+def get_connections(owner_id: dict = Depends(current_owner)) -> dict[str, object]:
     return list_model_connections(owner_id)
 
 
 @router.post("/cards")
-def create_card(payload: CardUpdate, owner_id: int = Depends(current_owner)) -> dict[str, object]:
+def create_card(payload: CardUpdate, owner_id: dict = Depends(current_owner)) -> dict[str, object]:
     return _save(None, payload, owner_id)
 
 
 @router.put("/cards/{card_id}")
-def put_card(card_id: str, payload: CardUpdate, owner_id: int = Depends(current_owner)) -> dict[str, object]:
+def put_card(card_id: str, payload: CardUpdate, owner_id: dict = Depends(current_owner)) -> dict[str, object]:
     return _save(card_id, payload, owner_id)
 
 
 @router.delete("/cards/{card_id}")
-def remove_card(card_id: str, revision: int = Query(ge=0), owner_id: int = Depends(current_owner)) -> dict[str, object]:
+def remove_card(card_id: str, revision: int = Query(ge=0), owner_id: dict = Depends(current_owner)) -> dict[str, object]:
     try:
         delete_model_card(card_id, revision, owner_id)
     except ModelConfigConflict as exc:
@@ -162,7 +164,7 @@ def get_thinking_profile(vendor: str = Query(max_length=30), model: str = Query(
 
 
 @router.get("/cards/{card_id}/balance")
-def get_card_balance(card_id: str, revision: int = Query(ge=0), owner_id: int = Depends(current_owner)):
+def get_card_balance(card_id: str, revision: int = Query(ge=0), owner_id: dict = Depends(current_owner)):
     from fastapi.responses import JSONResponse
     from app.services.audit_model_connections import query_model_balance
     try:
@@ -177,7 +179,7 @@ def get_card_balance(card_id: str, revision: int = Query(ge=0), owner_id: int = 
 
 
 @router.post("/cards/{card_id}/test")
-def test_card_connection(card_id: str, revision: int = Query(ge=0), owner_id: int = Depends(current_owner)):
+def test_card_connection(card_id: str, revision: int = Query(ge=0), owner_id: dict = Depends(current_owner)):
     from fastapi.responses import JSONResponse
     from app.services.audit_model_connections import test_model_connection
     try:

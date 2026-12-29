@@ -94,7 +94,7 @@
 
 ### P2-01：创建、模型连接、选人与预览存在旧身份前提
 
-- [model_connections.py](../backend/app/api/routes/model_connections.py:29) 限旧身份；[audit_model_connections.py](../backend/app/services/audit_model_connections.py:101) 以旧 owner 外键管理配置。手工创作共享不等于模型创作能力共享。
+- [model_connections.py](../backend/app/api/routes/model_connections.py:29) 已改为接收服务端 flow actor，并要求规范用户代次；[audit_model_connections.py](../backend/app/services/audit_model_connections.py:37) 为模型卡增加 `owner_user_id + owner_user_generation` 作为主授权条件，旧 `owner_teacher_id` 只作兼容存储。模型卡查询、保存、删除、测试、余额和模型发现均按同一用户对复核。
 - [flow_roster.py](../backend/app/api/routes/flow_roster.py:32) 和 [FlowRosterDialog.tsx](../frontend/src/features/academic-flow/FlowRosterDialog.tsx) 的名单字段、单独选人接口仍按旧来源拆分；组织底层用户锚点可沿用。历史名单导入可保留为格式适配，不能限定新选人的业务身份。
 - [flow_previews.py](../backend/app/repositories/flow_previews.py:105) 仍创建虚拟旧凭据、关联旧 owner；预览应是同一用户受限的执行用途。当前仅定位旧实现约束，未证明所有预览均失败。
 

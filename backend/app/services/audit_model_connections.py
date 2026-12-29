@@ -34,6 +34,29 @@ class PublisherModelNotConfigured(RuntimeError):
     pass
 
 
+def _owner_scope(owner: int | dict[str, object]) -> tuple[str, tuple[object, ...], int | None, str | None, str | None]:
+    """Return canonical owner predicate plus a legacy teacher adapter."""
+    if isinstance(owner, dict):
+        user_id = owner.get("userId")
+        generation = owner.get("userGeneration")
+        account_id = owner.get("accountId", owner.get("id"))
+        if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
+            legacy = int(account_id) if isinstance(account_id, (int, str)) and str(account_id).isdigit() else None
+            return (
+                "(owner_user_id=? AND owner_user_generation=?) OR (owner_user_id IS NULL AND owner_teacher_id=?)",
+                (user_id, generation, legacy), legacy, user_id, generation,
+            )
+    legacy = int(owner) if isinstance(owner, (int, str)) and str(owner).isdigit() else None
+    if legacy is None:
+        raise ValueError("模型卡必须绑定规范用户代次")
+    return "owner_user_id IS NULL AND owner_teacher_id=?", (legacy,), legacy, None, None
+
+
+def _owner_values(owner: int | dict[str, object]) -> tuple[int | None, str | None, str | None]:
+    _, _, legacy, user_id, generation = _owner_scope(owner)
+    return legacy, user_id, generation
+
+
 def _cipher() -> Fernet:
     if not settings.audit_config_encryption_key:
         raise RuntimeError("请在服务器配置 AUDIT_CONFIG_ENCRYPTION_KEY")
@@ -98,13 +121,14 @@ def initialize_model_connections() -> None:
                            (migration_id, datetime.now(UTC).isoformat()))
 
 
-def list_model_connections(owner_id: int) -> dict[str, object]:
+def list_model_connections(owner_id: int | dict[str, object]) -> dict[str, object]:
     from app.services.model_thinking import thinking_profile
     with get_connection() as connection:
         connection.execute("BEGIN")
-        cards = connection.execute("SELECT * FROM audit_model_cards WHERE owner_teacher_id = ? ORDER BY name, id", (owner_id,)).fetchall()
+        predicate, args, legacy, user_id, generation = _owner_scope(owner_id)
+        cards = connection.execute(f"SELECT * FROM audit_model_cards WHERE ({predicate}) ORDER BY name, id", args).fetchall()
         from app.services.node_models import model_node_usages
-        usages = model_node_usages(connection, owner_id)
+        usages = model_node_usages(connection, legacy or 0)
     return {
         "cards": [{"id": row["id"], "vendor": row["vendor"], "name": row["name"],
                    "apiUrl": row["api_url"], "hasApiKey": bool(row["encrypted_api_key"]),
@@ -118,7 +142,7 @@ def list_model_connections(owner_id: int) -> dict[str, object]:
     }
 
 
-def save_model_card(card_id: str | None, *, owner_id: int, vendor: str, name: str, api_url: str,
+def save_model_card(card_id: str | None, *, owner_id: int | dict[str, object], vendor: str, name: str, api_url: str,
                     api_key: str | None, model: str, revision: int, thinking: dict[str, object],
                     billing_access_key: str = "", billing_secret_key: str = "", billing_console_token: str = "",
                     billing_cookie: str = "", billing_group_id: str = "", clear_billing: bool = False) -> None:
@@ -128,8 +152,9 @@ def save_model_card(card_id: str | None, *, owner_id: int, vendor: str, name: st
         connection.execute("BEGIN IMMEDIATE")
         encrypted = ""
         billing = ""
+        owner_predicate, owner_args, legacy_owner, user_id, generation = _owner_scope(owner_id)
         if card_id is not None:
-            row = connection.execute("SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?", (card_id, owner_id)).fetchone()
+            row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({owner_predicate})", (card_id, *owner_args)).fetchone()
             if row is None or row["revision"] != revision:
                 raise ModelConfigConflict("模型卡已被修改或删除，请重新读取")
             encrypted = row["encrypted_api_key"]
@@ -161,8 +186,8 @@ def save_model_card(card_id: str | None, *, owner_id: int, vendor: str, name: st
         now = datetime.now(UTC).isoformat()
         if card_id is None:
             connection.execute(
-                "INSERT INTO audit_model_cards (id, vendor, name, api_url, encrypted_api_key, model, updated_at, thinking_json, encrypted_billing_credentials, owner_teacher_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (uuid.uuid4().hex, vendor, name, api_url, encrypted, model, now, thinking_json, billing, owner_id),
+                "INSERT INTO audit_model_cards (id, vendor, name, api_url, encrypted_api_key, model, updated_at, thinking_json, encrypted_billing_credentials, owner_teacher_id, owner_user_id, owner_user_generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, vendor, name, api_url, encrypted, model, now, thinking_json, billing, legacy_owner, user_id, generation),
             )
         else:
             connection.execute(
@@ -171,10 +196,11 @@ def save_model_card(card_id: str | None, *, owner_id: int, vendor: str, name: st
             )
 
 
-def delete_model_card(card_id: str, revision: int, owner_id: int) -> None:
+def delete_model_card(card_id: str, revision: int, owner_id: int | dict[str, object]) -> None:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute("SELECT revision FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?", (card_id, owner_id)).fetchone()
+        predicate, args, _, _, _ = _owner_scope(owner_id)
+        row = connection.execute(f"SELECT revision FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
         if row is None or row["revision"] != revision:
             raise ModelConfigConflict("模型卡已被修改或删除，请重新读取")
         from app.services.node_models import model_node_usages
@@ -189,34 +215,34 @@ def model_config(script_id: str, flow_id: str, node_key: str, card_id: str | Non
         return {}
     with get_connection() as connection:
         row = connection.execute("""SELECT c.* FROM flows f JOIN audit_model_cards c
-            ON CAST(c.owner_teacher_id AS TEXT) = f.owner_id WHERE f.id = ? AND c.id = ?""",
+            ON ((f.publisher_user_id IS NOT NULL AND c.owner_user_id=f.publisher_user_id
+                 AND c.owner_user_generation=f.publisher_user_generation)
+                OR (f.publisher_user_id IS NULL AND c.owner_user_id IS NULL
+                    AND CAST(c.owner_teacher_id AS TEXT)=f.owner_id))
+           WHERE f.id = ? AND c.id = ?""",
             (flow_id, card_id)).fetchone()
     if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
         raise PublisherModelNotConfigured("当前节点尚未配置发布者自己的审核模型，请联系发布者配置后重试")
     return _card_config(row)
 
 
-def test_model_config(script_id: str, card_id: str | None, owner_id: int) -> dict[str, object]:
+def test_model_config(script_id: str, card_id: str | None, owner_id: int | dict[str, object]) -> dict[str, object]:
     kind = SCRIPT_PROVIDERS.get(script_id)
     if kind is None:
         return {}
     with get_connection() as connection:
-        row = connection.execute(
-            "SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?",
-            (card_id, owner_id),
-        ).fetchone()
+        predicate, args, _, _, _ = _owner_scope(owner_id)
+        row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
         raise PublisherModelNotConfigured("请先选择你自己的可用审核模型卡")
     return _card_config(row)
 
 
-def owned_model_config(card_id: str, owner_id: int) -> dict[str, object]:
+def owned_model_config(card_id: str, owner_id: int | dict[str, object]) -> dict[str, object]:
     """Resolve a teacher's model for server-side authoring; never serialize credentials."""
     with get_connection() as connection:
-        row = connection.execute(
-            "SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?",
-            (card_id, owner_id),
-        ).fetchone()
+        predicate, args, _, _, _ = _owner_scope(owner_id)
+        row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
         raise PublisherModelNotConfigured("请先选择你自己的可用模型卡")
     return _card_config(row)
@@ -257,11 +283,12 @@ def initialize_model_thinking() -> None:
             ))
 
 
-def query_model_balance(card_id: str, revision: int, owner_id: int) -> dict:
+def query_model_balance(card_id: str, revision: int, owner_id: int | dict[str, object]) -> dict:
     from cryptography.fernet import InvalidToken
     from app.services.model_balance import fetch_balance
     with get_connection() as connection:
-        row = connection.execute("SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?", (card_id, owner_id)).fetchone()
+        predicate, args, _, _, _ = _owner_scope(owner_id)
+        row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or row["revision"] != revision:
         raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")
     capability = balance_capability(row["vendor"], row["api_url"], bool(row["encrypted_billing_credentials"]))
@@ -297,11 +324,12 @@ def initialize_model_billing() -> None:
             connection.execute("ALTER TABLE audit_model_cards ADD COLUMN encrypted_billing_credentials TEXT NOT NULL DEFAULT ''")
 
 
-def test_model_connection(card_id: str, revision: int, owner_id: int) -> dict:
+def test_model_connection(card_id: str, revision: int, owner_id: int | dict[str, object]) -> dict:
     from cryptography.fernet import InvalidToken
     from app.services.model_diagnostics import probe_model
     with get_connection() as connection:
-        row = connection.execute("SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?", (card_id, owner_id)).fetchone()
+        predicate, args, _, _, _ = _owner_scope(owner_id)
+        row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or row["revision"] != revision:
         raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")
     if not row["encrypted_api_key"] or not row["model"]:
@@ -313,13 +341,14 @@ def test_model_connection(card_id: str, revision: int, owner_id: int) -> dict:
     return probe_model(row["vendor"], row["api_url"], row["model"], key, json.loads(row["thinking_json"]))
 
 
-def discover_models(card_id: str | None, revision: int, vendor: str, api_url: str, api_key: str, owner_id: int) -> list[str]:
+def discover_models(card_id: str | None, revision: int, vendor: str, api_url: str, api_key: str, owner_id: int | dict[str, object]) -> list[str]:
     from cryptography.fernet import InvalidToken
     from app.services.model_discovery import fetch_models
     key = api_key.strip()
     if card_id:
         with get_connection() as connection:
-            row = connection.execute("SELECT * FROM audit_model_cards WHERE id = ? AND owner_teacher_id = ?", (card_id, owner_id)).fetchone()
+            predicate, args, _, _, _ = _owner_scope(owner_id)
+            row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
         if row is None or row["revision"] != revision:
             raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")
         if not key:
