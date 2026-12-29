@@ -55,8 +55,13 @@ def _answer(node: dict, payload: dict, field_id: str) -> str:
 
 def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: list, deadline: float) -> dict:
     _, account_id = subject_identity(context["subjectKey"])
-    _, owner_id = subject_identity(context["rules"]["subjectKey"])
     rules_owner = context["rules"]
+    owner_id = rules_owner.get("ownerAccountId")
+    if owner_id is None:
+        try:
+            _, owner_id = subject_identity(rules_owner["subjectKey"])
+        except (KeyError, TypeError, ValueError):
+            owner_id = context["targetIdentity"].get("owner_id")
     expected_user = (rules_owner.get("ownerUserId"), rules_owner.get("ownerUserGeneration"))
     start, end = _day(rule["periodStart"]), _day(rule["periodEnd"])
     records = []
@@ -68,9 +73,15 @@ def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: 
         signatures.append(signature)
         source_user = (signature.get("ownerUserId"), signature.get("ownerUserGeneration"))
         if all(isinstance(value, str) and value for value in expected_user):
-            if source_user != expected_user:
+            same_canonical_owner = source_user == expected_user
+            same_legacy_owner = (
+                source_user == (None, None)
+                and owner_id is not None
+                and str(signature["ownerId"]) == str(owner_id)
+            )
+            if not (same_canonical_owner or same_legacy_owner):
                 raise FillingHistoryUnavailable("填写参考来源的所属权限已变化")
-        elif str(signature["ownerId"]) != str(owner_id):
+        elif owner_id is None or str(signature["ownerId"]) != str(owner_id):
             raise FillingHistoryUnavailable("填写参考来源的所属权限已变化")
         if record is None:
             continue

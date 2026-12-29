@@ -228,7 +228,12 @@ def put_filling_rules(flow_id: str, version_id: str, owner: Owner, payload: dict
                 "generation": request.expectedGeneration + 1, "rules": rules,
                 "targetVersionNo": target_version_no}
     if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
-        document.update(ownerUserId=owner["userId"], ownerUserGeneration=owner["userGeneration"])
+        document.update(
+            ownerUserId=owner["userId"],
+            ownerUserGeneration=owner["userGeneration"],
+            ownerAccountType=owner.get("accountType"),
+            ownerAccountId=owner.get("accountId", owner.get("id")),
+        )
     current_state().put(key, document)
     return _rules_view(document)
 
