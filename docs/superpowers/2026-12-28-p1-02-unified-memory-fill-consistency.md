@@ -106,3 +106,7 @@ Follow `AGENTS.md`: business-logic audit during implementation, no tests while m
 - Model connection routes now receive the server-resolved flow actor and require a valid `(userId,userGeneration)` pair. Model cards add canonical owner columns and backfill them from legacy teacher accounts; legacy `owner_teacher_id` remains only as an adapter for older cards and internal callers.
 - Model card list/save/delete/test/balance/discovery queries require the same canonical owner pair. Published flow model lookup prefers the publisher user pair when present, then falls back to the namespaced legacy owner.
 - This is a code slice only. Model connection HTTP, flow authoring, preview and real model execution still need the later low-load validation pass.
+
+## Implementation record: canonical flow preview owner check
+
+- Flow preview creation now accepts the server flow actor and checks the published flow owner by `(publisher_user_id,publisher_user_generation)` before using the legacy `owner_id` adapter. Existing preview rows and preview credentials remain storage compatibility objects for this slice.

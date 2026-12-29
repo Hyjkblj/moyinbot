@@ -1021,7 +1021,7 @@ def post_flow_preview(
             pass
     try:
         _cleanup_teacher_preview(teacher_id)
-        instance, preview_token = create_preview(flow_id, teacher_id)
+        instance, preview_token = create_preview(flow_id, teacher)
     except KeyError as exc:
         raise not_found() from exc
     except (

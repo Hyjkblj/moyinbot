@@ -134,7 +134,10 @@ def _preview_student(connection: Any, teacher_id: int, now: str) -> Any:
     ).fetchone()
 
 
-def create_preview(flow_id: str, teacher_id: int) -> tuple[dict[str, object], str]:
+def create_preview(flow_id: str, teacher: int | dict[str, object]) -> tuple[dict[str, object], str]:
+    teacher_id = int(teacher.get("accountId", teacher.get("id"))) if isinstance(teacher, dict) else int(teacher)
+    user_id = teacher.get("userId") if isinstance(teacher, dict) else None
+    user_generation = teacher.get("userGeneration") if isinstance(teacher, dict) else None
     now = utc_now_iso()
     expires_at = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
     version_id = str(uuid.uuid4())
@@ -152,9 +155,11 @@ def create_preview(flow_id: str, teacher_id: int) -> tuple[dict[str, object], st
         flow = connection.execute(
             """
             SELECT id, draft_config FROM flows
-            WHERE id = ? AND owner_id = ? AND kind = 'normal' AND status != 'archived'
+            WHERE id = ? AND kind = 'normal' AND status != 'archived'
+              AND ((publisher_user_id=? AND publisher_user_generation=?)
+                   OR (publisher_user_id IS NULL AND owner_id=?))
             """,
-            (flow_id, str(teacher_id)),
+            (flow_id, user_id, user_generation, str(teacher_id)),
         ).fetchone()
         if flow is None:
             raise KeyError(flow_id)
