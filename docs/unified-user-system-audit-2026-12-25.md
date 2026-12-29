@@ -58,10 +58,10 @@
 
 ### P1-01：归档修复目前只完成告警止血，个人记忆链路仍存在分叉
 
-- [task_sequence_capture.py](../backend/app/services/task_sequence_capture.py:14) 解析旧主体，缺失时在第 82 行直接执行业务函数并跳过归档；[sequence_sources.py](../backend/app/repositories/sequence_sources.py:35) 同样返回空。此路径不再告警不代表产生了 session 和可抽取证据。
-- [memory_flow_sessions.py](../backend/app/repositories/memory_flow_sessions.py:115) 仍从旧表加载主体；[manual_reviews.py](../backend/app/repositories/manual_reviews.py:152) 对没有旧外键的提交跳过审核后捕获。
-- [unified_memory_sources.py](../backend/app/repositories/unified_memory_sources.py) 支持特定简单任务完成事件、非空文本及必要提交锚点；[memory_agent_jobs.py](../backend/app/repositories/memory_agent_jobs.py:201) 已接入这些来源。这是有效进展，但不能代表复杂任务、附件、人工审核及历史 session 全覆盖。
-- [memory_agent_queries.py](../backend/app/repositories/memory_agent_queries.py:102) 对规范用户和旧数字主体接受的来源引用族不同，不能直接把两种引用混入一个 scope。历史映射也主要回查旧账号表。
+- 兼容型 [task_sequence_capture.py](../backend/app/services/task_sequence_capture.py:14) 对无法解析旧主体的旧函数形状仍保留延迟归档分支；统一办理入口由 `bound_flow_runtime` 按用户代次归档，统一接收者的模板、上传和扫描操作也已写入同一 Flow Session。旧兼容分支不能替代 canonical 路径的运行时验收。
+- [memory_flow_sessions.py](../backend/app/repositories/memory_flow_sessions.py:115) 已按当前用户锚点和有效分配解析流程 Session；提交、草稿、接收附件、模板/文件操作和人工审核结果均可归档。历史学生 FK 仍作为兼容适配器，不能据此推断复杂来源和所有后台回执已经覆盖。
+- [unified_memory_sources.py](../backend/app/repositories/unified_memory_sources.py) 支持统一任务完成事件、非空文本及必要提交锚点；[memory_agent_jobs.py](../backend/app/repositories/memory_agent_jobs.py:201) 已接入这些来源。这是有效进展，但真实抽取回执、复杂节点组合、附件边界、图谱投影和完整历史 session 仍未做全量运行时验收。
+- [memory_agent_queries.py](../backend/app/repositories/memory_agent_queries.py:102) 对规范用户和旧数字主体保留不同的来源引用适配器，并在 scope 内复核用户代次；两种引用不能跨 scope 混用。历史映射通过显式 backfill 计划接入，未解析项应保持 deferred。
 
 修复要求：统一事件所有者、来源解析、session 引用及来源水位，按能力契约接入原始归档、抽取、预填和图谱。旧数据通过可审计映射接入，保留原文、来源资格、不可变历史和删除代次；不得伪造一个旧凭据以取得能力。
 
