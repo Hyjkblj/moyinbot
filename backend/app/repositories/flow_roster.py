@@ -18,6 +18,27 @@ class RosterAccessError(PermissionError):
     pass
 
 
+Owner = int | str | dict[str, object]
+
+
+def _owner_scope(alias: str, owner: Owner) -> tuple[str, tuple[object, ...]]:
+    if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+        legacy = owner.get("userId") if owner.get("accountType") == "student" else owner.get("accountId", owner.get("id"))
+        return (
+            f"(({alias}.publisher_user_id=? AND {alias}.publisher_user_generation=?) "
+            f"OR ({alias}.publisher_user_id IS NULL AND {alias}.owner_id=?))",
+            (owner["userId"], owner["userGeneration"], str(legacy)),
+        )
+    if isinstance(owner, dict):
+        owner = owner.get("accountId", owner.get("id"))
+    return f"{alias}.publisher_user_id IS NULL AND {alias}.owner_id=?", (str(owner),)
+
+
+def _legacy_owner(owner: Owner) -> str:
+    value = owner.get("accountId", owner.get("id")) if isinstance(owner, dict) else owner
+    return str(value)
+
+
 def student_roster_match_sql(roster: str = "r", account: str = "a") -> str:
     """Match a roster row to its original student or stable unified identity.
 
@@ -115,11 +136,12 @@ def bind_legacy_student_roster(connection: sqlite3.Connection, account) -> None:
 
 
 def _ensure_owned_flow(
-    connection: sqlite3.Connection, flow_id: str, teacher_id: int | str
+    connection: sqlite3.Connection, flow_id: str, teacher_id: Owner
 ) -> sqlite3.Row:
+    predicate, args = _owner_scope("f", teacher_id)
     row = connection.execute(
-        "SELECT * FROM flows WHERE id = ? AND owner_id = ? AND kind = 'normal'",
-        (flow_id, str(teacher_id)),
+        f"SELECT * FROM flows f WHERE f.id = ? AND {predicate} AND f.kind = 'normal'",
+        (flow_id, *args),
     ).fetchone()
     if row is None:
         raise KeyError(flow_id)
@@ -161,13 +183,13 @@ def _roster_payload(connection: sqlite3.Connection, flow_id: str) -> dict[str, o
     }
 
 
-def list_roster(flow_id: str, teacher_id: int) -> dict[str, object]:
+def list_roster(flow_id: str, teacher_id: Owner) -> dict[str, object]:
     with get_connection() as connection:
         _ensure_owned_flow(connection, flow_id, teacher_id)
         return _roster_payload(connection, flow_id)
 
 
-def search_roster_teachers(flow_id: str, owner: int | str, query: str) -> list[dict]:
+def search_roster_teachers(flow_id: str, owner: Owner, query: str) -> list[dict]:
     with get_connection() as db:
         _ensure_owned_flow(db, flow_id, owner)
         return [
@@ -180,7 +202,7 @@ def search_roster_teachers(flow_id: str, owner: int | str, query: str) -> list[d
         ]
 
 
-def add_roster_teachers(flow_id: str, owner: int | str, teacher_ids: list[int]) -> dict:
+def add_roster_teachers(flow_id: str, owner: Owner, teacher_ids: list[int]) -> dict:
     # Resolve persistent account generations before taking the business write lock.
     with get_connection() as db:
         _ensure_owned_flow(db, flow_id, owner)
@@ -219,12 +241,12 @@ def add_roster_teachers(flow_id: str, owner: int | str, teacher_ids: list[int]) 
                        updated_by=excluded.updated_by, received_at=excluded.received_at,
                        assignment_revision=flow_roster_entries.assignment_revision+1
                      WHERE flow_roster_entries.status='revoked'""",
-                (flow_id, row["name"], now, now, str(owner), mapping["userId"], mapping["userGeneration"], now),
+                (flow_id, row["name"], now, now, _legacy_owner(owner), mapping["userId"], mapping["userGeneration"], now),
             )
         return _roster_payload(db, flow_id)
 
 
-def roster_visibility(flow_id: str, owner: int | str, visibility: str | None = None) -> str:
+def roster_visibility(flow_id: str, owner: Owner, visibility: str | None = None) -> str:
     with get_connection() as db:
         if visibility is not None:
             db.execute("BEGIN IMMEDIATE")
@@ -241,8 +263,28 @@ def roster_visibility(flow_id: str, owner: int | str, visibility: str | None = N
         return visibility
 
 
-def list_discoverable_flows(owner: int | str, offset: int, limit: int) -> list[dict]:
+def list_discoverable_flows(owner: Owner, offset: int, limit: int) -> list[dict]:
     with get_connection() as db:
+        if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+            predicate, owner_args = _owner_scope("f", owner)
+            return [dict(row) for row in db.execute(
+                f"""SELECT f.id, f.name, f.description, v.published_at AS publishedAt,
+                          CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS assigned
+                   FROM flows f
+                   JOIN flow_versions v ON v.id = (
+                       SELECT id FROM flow_versions WHERE flow_id=f.id AND status='published'
+                       ORDER BY version_no DESC LIMIT 1
+                   )
+                   LEFT JOIN flow_roster_entries r ON r.flow_id=f.id
+                     AND r.binding_state='bound' AND r.status='active'
+                     AND r.receiver_user_id=? AND r.receiver_user_generation=?
+                   WHERE f.kind='normal' AND f.authoring_mode='legacy' AND f.status='published'
+                     AND NOT ({predicate})
+                     AND (f.visibility='authenticated' OR r.id IS NOT NULL)
+                   ORDER BY v.published_at DESC, f.id LIMIT ? OFFSET ?""",
+                (owner["userId"], owner["userGeneration"], *owner_args, limit, offset),
+            )]
+        legacy_owner = _legacy_owner(owner)
         return [dict(row) for row in db.execute(
             """SELECT f.id, f.name, f.description, v.published_at AS publishedAt,
                       CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS assigned
@@ -258,7 +300,7 @@ def list_discoverable_flows(owner: int | str, offset: int, limit: int) -> list[d
                WHERE f.kind='normal' AND f.authoring_mode='legacy' AND f.status='published'
                  AND f.owner_id<>? AND (f.visibility='authenticated' OR r.id IS NOT NULL)
                ORDER BY v.published_at DESC, f.id LIMIT ? OFFSET ?""",
-            (str(owner), str(owner), limit, offset),
+            (legacy_owner, legacy_owner, limit, offset),
         )]
 
 
@@ -277,14 +319,14 @@ def _roster_classes(connection: sqlite3.Connection) -> list[dict[str, object]]:
     ).fetchall()]
 
 
-def list_roster_classes(flow_id: str, teacher_id: int) -> dict[str, object]:
+def list_roster_classes(flow_id: str, teacher_id: Owner) -> dict[str, object]:
     with get_connection() as connection:
         _ensure_owned_flow(connection, flow_id, teacher_id)
         return {"classes": _roster_classes(connection)}
 
 
 def import_class_roster(
-    flow_id: str, teacher_id: int, class_names: list[str]
+    flow_id: str, teacher_id: Owner, class_names: list[str]
 ) -> dict[str, object]:
     if not 1 <= len(class_names) <= 100:
         raise RosterValidationError("每次请选择 1–100 个班级")
@@ -313,7 +355,7 @@ def _normalize_entries(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 def import_roster(
     flow_id: str,
-    teacher_id: int,
+    teacher_id: Owner,
     entries: list[dict[str, Any]],
     source_file_name: str,
 ) -> dict[str, object]:
@@ -322,7 +364,7 @@ def import_roster(
 
 def _import_roster(
     flow_id: str,
-    teacher_id: int,
+    teacher_id: Owner,
     entries: list[dict[str, Any]],
     source_file_name: str,
     *,
@@ -334,12 +376,12 @@ def _import_roster(
         result, changes = import_roster_transaction(
             connection, flow_id, teacher_id, entries, source_file_name, class_names=class_names,
         )
-    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
+    capture_roster_changes(flow_id, _legacy_owner(teacher_id), operation_id, changes)
     return result
 
 
 def import_roster_transaction(
-    connection: sqlite3.Connection, flow_id: str, teacher_id: int,
+    connection: sqlite3.Connection, flow_id: str, teacher_id: Owner,
     entries: list[dict[str, Any]], source_file_name: str,
     *, class_names: list[str] | None = None,
 ) -> tuple[dict[str, object], list[dict[str, Any]]]:
@@ -394,7 +436,7 @@ def import_roster_transaction(
                     entry["name"],
                     now,
                     now,
-                    str(teacher_id),
+                    _legacy_owner(teacher_id),
                 ),
             ).lastrowid
             summary["added"] += 1
@@ -414,7 +456,7 @@ def import_roster_transaction(
                 assignment_revision=assignment_revision + (status='revoked' AND binding_state='bound')
             WHERE id = ?
             """,
-            (entry["name"], now, str(teacher_id), existing["id"]),
+            (entry["name"], now, _legacy_owner(teacher_id), existing["id"]),
         )
         if account is not None and existing["binding_state"] == "legacy":
             bind_legacy_student_roster(connection, account)
@@ -427,7 +469,7 @@ def import_roster_transaction(
         VALUES (?, 'roster_import', 'flow_roster', ?, ?, ?)
         """,
         (
-            str(teacher_id),
+                    _legacy_owner(teacher_id),
             flow_id,
             json.dumps(
                 {**summary, "sourceFileName": source_file_name.strip(),
@@ -442,11 +484,11 @@ def import_roster_transaction(
     return {**result, "summary": summary}, changes
 
 
-def revoke_roster_entry(flow_id: str, entry_id: int, teacher_id: int) -> dict[str, object]:
+def revoke_roster_entry(flow_id: str, entry_id: int, teacher_id: Owner) -> dict[str, object]:
     return revoke_roster_entries(flow_id, [entry_id], teacher_id)
 
 
-def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -> dict[str, object]:
+def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: Owner) -> dict[str, object]:
     if not entry_ids or len(entry_ids) > 5000:
         raise RosterValidationError("每次请选择 1–5000 名学生")
     now = utc_now_iso()
@@ -474,7 +516,7 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                         updated_at = ?, updated_by = ?
                     WHERE id = ?
                     """,
-                    (now, str(teacher_id), entry_id),
+                    (now, _legacy_owner(teacher_id), entry_id),
                 )
                 after = connection.execute("SELECT * FROM flow_roster_entries WHERE id=?", (entry_id,)).fetchone()
                 changes.append({"before": dict(existing), "after": dict(after)})
@@ -497,10 +539,16 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                            ORDER BY version_no DESC LIMIT 1""",
                         (flow_id,),
                     ).fetchone()
-                    publisher = connection.execute(
-                        "SELECT user_id,user_generation FROM teacher_accounts WHERE id=?",
-                        (teacher_id,),
-                    ).fetchone()
+                    if isinstance(teacher_id, dict) and teacher_id.get("userId") and teacher_id.get("userGeneration"):
+                        publisher = {
+                            "user_id": teacher_id["userId"],
+                            "user_generation": teacher_id["userGeneration"],
+                        }
+                    else:
+                        publisher = connection.execute(
+                            "SELECT user_id,user_generation FROM teacher_accounts WHERE id=?",
+                            (_legacy_owner(teacher_id),),
+                        ).fetchone()
                     if flow is not None and version is not None and publisher is not None and publisher["user_id"]:
                         record_task_event(
                             connection,
@@ -520,7 +568,7 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                     VALUES (?, 'roster_revoke', 'flow_roster', ?, ?, ?, ?)
                     """,
                     (
-                        str(teacher_id),
+                        _legacy_owner(teacher_id),
                         f"{flow_id}:{entry_id}",
                         json.dumps({key: existing[key] for key in ("student_no", "name", "status")}, ensure_ascii=False, sort_keys=True),
                         json.dumps(
@@ -536,5 +584,5 @@ def revoke_roster_entries(flow_id: str, entry_ids: list[int], teacher_id: int) -
                     ),
                 )
         result = _roster_payload(connection, flow_id)
-    capture_roster_changes(flow_id, teacher_id, operation_id, changes)
+    capture_roster_changes(flow_id, _legacy_owner(teacher_id), operation_id, changes)
     return result

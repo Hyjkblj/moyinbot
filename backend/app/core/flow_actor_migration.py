@@ -9,6 +9,7 @@ from app.services.security import utc_now_iso
 
 MIGRATION = "unified_flow_publishers_v1"
 GROUP_MIGRATION = "unified_flow_groups_v1"
+GROUP_OWNER_GENERATION_MIGRATION = "unified_flow_group_owner_generation_v1"
 ASSIGNMENT_COMPATIBILITY_MIGRATION = "unified_assignment_compatibility_v1"
 EXPORT_OWNER_GENERATION_MIGRATION = "unified_export_owner_generation_v1"
 
@@ -74,6 +75,41 @@ def migrate_flow_group_owners() -> None:
             if db.execute("PRAGMA foreign_key_check('flows')").fetchone():
                 raise RuntimeError("流程分组迁移后外键校验失败")
             db.execute("INSERT INTO schema_migrations(id,applied_at) VALUES (?,?)", (GROUP_MIGRATION, utc_now_iso()))
+
+
+def migrate_flow_group_owner_generation() -> None:
+    """Freeze the canonical user generation on unified workflow groups."""
+    with closing(get_connection()) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM schema_migrations WHERE id=?",
+                (GROUP_OWNER_GENERATION_MIGRATION,),
+            ).fetchone():
+                return
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(flow_groups)")}
+            if "owner_user_generation" not in columns:
+                db.execute("ALTER TABLE flow_groups ADD COLUMN owner_user_generation TEXT")
+            db.execute(
+                """UPDATE flow_groups
+                   SET owner_user_generation=(
+                       SELECT t.user_generation FROM teacher_accounts t
+                       WHERE t.user_id=flow_groups.owner_user_id
+                         AND t.status='active' AND t.user_generation IS NOT NULL
+                       ORDER BY t.id LIMIT 1)
+                 WHERE owner_user_id IS NOT NULL AND owner_user_generation IS NULL""",
+            )
+            db.execute("DROP INDEX IF EXISTS idx_flow_groups_user_name")
+            db.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS idx_flow_groups_user_generation_name
+                   ON flow_groups(owner_user_id, owner_user_generation, name)
+                   WHERE owner_user_id IS NOT NULL AND owner_user_generation IS NOT NULL""",
+            )
+            db.execute(
+                "INSERT INTO schema_migrations(id,applied_at) VALUES (?,?)",
+                (GROUP_OWNER_GENERATION_MIGRATION, utc_now_iso()),
+            )
 
 
 def migrate_assignment_compatibility() -> None:

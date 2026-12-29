@@ -17,7 +17,7 @@ from app.repositories.flow_roster import (
     revoke_roster_entries,
     revoke_roster_entry,
 )
-from app.services.security import get_current_flow_actor, flow_owner_id
+from app.services.security import get_current_flow_actor
 
 router = APIRouter(dependencies=[Depends(get_current_flow_actor)])
 
@@ -46,7 +46,7 @@ def get_flow_roster(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return list_roster(flow_id, flow_owner_id(teacher))
+        return list_roster(flow_id, teacher)
     except KeyError as exc:
         raise _not_found() from exc
 
@@ -61,7 +61,7 @@ def import_flow_roster(
         entries: list[dict[str, Any]] = [entry.model_dump() for entry in payload.entries]
         return import_roster(
             flow_id,
-            flow_owner_id(teacher),
+            teacher,
             entries,
             payload.sourceFileName,
         )
@@ -78,7 +78,7 @@ def get_flow_roster_classes(
 ) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
     try:
-        return list_roster_classes(flow_id, flow_owner_id(teacher))
+        return list_roster_classes(flow_id, teacher)
     except KeyError as exc:
         raise _not_found() from exc
 
@@ -89,7 +89,7 @@ def import_flow_roster_classes(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return import_class_roster(flow_id, flow_owner_id(teacher), payload.classNames)
+        return import_class_roster(flow_id, teacher, payload.classNames)
     except KeyError as exc:
         raise _not_found() from exc
     except RosterValidationError as exc:
@@ -103,7 +103,7 @@ def delete_flow_roster_entry(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return revoke_roster_entry(flow_id, entry_id, flow_owner_id(teacher))
+        return revoke_roster_entry(flow_id, entry_id, teacher)
     except KeyError as exc:
         raise _not_found() from exc
 
@@ -116,7 +116,7 @@ class RevokeRosterRequest(BaseModel):
 def revoke_flow_roster_entries(flow_id: str, payload: RevokeRosterRequest,
                               teacher: dict[str, object] = Depends(get_current_flow_actor)) -> dict[str, object]:
     try:
-        return revoke_roster_entries(flow_id, payload.entryIds, flow_owner_id(teacher))
+        return revoke_roster_entries(flow_id, payload.entryIds, teacher)
     except KeyError as exc:
         raise _not_found() from exc
     except RosterValidationError as exc:
@@ -139,7 +139,7 @@ def discover_published_flows(
     limit: int = Query(30, ge=1, le=100),
 ):
     response.headers["Cache-Control"] = "no-store"
-    rows = list_discoverable_flows(flow_owner_id(actor), offset, limit + 1)
+    rows = list_discoverable_flows(actor, offset, limit + 1)
     return {"items": rows[:limit], "nextOffset": offset + limit if len(rows) > limit else None}
 
 
@@ -150,7 +150,7 @@ def find_roster_teachers(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return {"items": search_roster_teachers(flow_id, flow_owner_id(actor), query.strip())}
+        return {"items": search_roster_teachers(flow_id, actor, query.strip())}
     except KeyError as exc:
         raise _not_found() from exc
 
@@ -160,7 +160,7 @@ def select_roster_teachers(
     flow_id: str, payload: RosterTeachersRequest, actor: dict = Depends(get_current_flow_actor),
 ):
     try:
-        return add_roster_teachers(flow_id, flow_owner_id(actor), payload.teacherIds)
+        return add_roster_teachers(flow_id, actor, payload.teacherIds)
     except KeyError as exc:
         raise _not_found() from exc
     except (RosterValidationError, StateConflict) as exc:
@@ -173,7 +173,7 @@ def select_roster_teachers(
 def get_roster_visibility(flow_id: str, response: Response, actor: dict = Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return {"visibility": roster_visibility(flow_id, flow_owner_id(actor))}
+        return {"visibility": roster_visibility(flow_id, actor)}
     except KeyError as exc:
         raise _not_found() from exc
 
@@ -183,6 +183,6 @@ def update_roster_visibility(
     flow_id: str, payload: RosterVisibilityRequest, actor: dict = Depends(get_current_flow_actor),
 ):
     try:
-        return {"visibility": roster_visibility(flow_id, flow_owner_id(actor), payload.visibility)}
+        return {"visibility": roster_visibility(flow_id, actor, payload.visibility)}
     except KeyError as exc:
         raise _not_found() from exc

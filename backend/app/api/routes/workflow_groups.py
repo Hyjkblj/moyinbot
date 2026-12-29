@@ -8,7 +8,7 @@ from app.repositories.workflow_groups import (
     list_workflow_groups,
     rename_workflow_group,
 )
-from app.services.security import get_current_flow_actor, flow_owner_id
+from app.services.security import get_current_flow_actor
 
 
 router = APIRouter(dependencies=[Depends(get_current_flow_actor)])
@@ -30,7 +30,7 @@ class WorkflowGroupNameRequest(BaseModel):
 def get_workflow_groups(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> list[dict[str, object]]:
-    return list_workflow_groups(flow_owner_id(teacher))
+    return list_workflow_groups(teacher)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -39,7 +39,7 @@ def post_workflow_group(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return create_workflow_group(payload.name, flow_owner_id(teacher))
+        return create_workflow_group(payload.name, teacher)
     except WorkflowGroupConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -51,7 +51,7 @@ def patch_workflow_group(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return rename_workflow_group(group_id, payload.name, flow_owner_id(teacher))
+        return rename_workflow_group(group_id, payload.name, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程分组不存在") from exc
     except WorkflowGroupConflictError as exc:
@@ -64,7 +64,7 @@ def delete_workflow_group_route(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> Response:
     try:
-        delete_workflow_group(group_id, flow_owner_id(teacher))
+        delete_workflow_group(group_id, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="流程分组不存在") from exc
     except WorkflowGroupConflictError as exc:
