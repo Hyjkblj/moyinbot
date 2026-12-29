@@ -410,7 +410,7 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
 
 
 def _eligible(event):
-    return (event.get("actor") in {"student", "teacher", "system"}
+    return (event.get("actor") in {"user", "student", "teacher", "system"}
             and event.get("eventType") not in {"chat.assistant_reply", "chat.message_retracted", "chat.message_deleted"}
             and not event.get("eventType", "").startswith("assistant.")
             and event.get("eventType") not in {"flow.node_context", "flow.node_draft_saved", "flow.node_rejected"}

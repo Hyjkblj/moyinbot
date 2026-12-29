@@ -4,12 +4,13 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+from test_memory_agent_integration import IsolatedOwner
 
 from app.core import extension_state, private_task_migration, unified_memory_migration
 from app.core.config import settings
 from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
-from app.repositories import memory_history_backfill as backfill, users
-from test_memory_agent_integration import IsolatedOwner
+from app.repositories import memory_history_backfill as backfill
+from app.repositories import users
 
 DATE = "2026-01-01T00:00:00Z"
 
@@ -78,7 +79,10 @@ def test_backfill_coverage_is_incomplete_until_enumeration_finishes(backfill_env
     assert backfill_environment.coverage()["complete"] is False
     apply_run = backfill_environment.start("2026-12-02T00:00:00Z", dry_run=False)
     backfill_environment.enqueue(apply_run["runId"])
-    assert backfill_environment.coverage()["complete"] is True
+    queued_coverage = backfill_environment.coverage()
+    assert queued_coverage["complete"] is False
+    assert queued_coverage["runs"][0]["enumerationComplete"] is True
+    assert queued_coverage["receipts"][0]["status"] == "queued"
 
 def test_preview_cannot_enqueue_and_apply_is_idempotent(backfill_environment):
     run = backfill_environment.start("2026-12-02T00:00:00Z")
@@ -115,6 +119,8 @@ def test_worker_discovery_includes_a_unified_receiver_without_a_legacy_student_f
         subject = extension_state.subject_key("teacher", 2, db)
     identity = users.ensure_mapping("teacher", 2, subject)
     with closing(get_connection()) as db, db:
+        db.execute("UPDATE teacher_accounts SET user_id=?,user_generation=? WHERE id=2",
+                   (identity["userId"], identity["userGeneration"]))
         db.execute(
             "INSERT INTO flow_versions(id,flow_id,version_no,config_snapshot,config_hash,"
             "status,published_by,published_at) VALUES ('version-unified','flow',4,?,'hu','published','1',?)",
@@ -142,10 +148,17 @@ def test_worker_discovery_includes_a_unified_receiver_without_a_legacy_student_f
             (identity["userId"], identity["userGeneration"]),
         ).fetchone()
 
-    assert backfill._discover_unified_backfill_subjects("2026-12-02T00:00:00Z", 10) == (1, 0)
+    assert tuple(backfill._discover_unified_backfill_subjects("2026-12-02T00:00:00Z", 10)) == (1, 0)
     result = backfill.discover_backfill_subjects(cutoff="2026-12-02T00:00:00Z")
 
     assert result["started"] == 2
+    run = backfill.start_user_backfill(identity["userId"], identity["userGeneration"],
+                                       "2026-12-02T00:00:00Z", dry_run=False)
+    applied = backfill.enqueue_user_backfill_extraction(
+        identity["userId"], identity["userGeneration"], run["runId"],
+    )
+    assert applied["items"] == ["unified-completed-flow"]
+    assert backfill.user_coverage(identity["userId"], identity["userGeneration"])["complete"] is False
 
 
 def test_unified_preview_excludes_undelivered_events(backfill_environment):

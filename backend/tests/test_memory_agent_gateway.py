@@ -17,7 +17,10 @@ from app.repositories import memory_flow_sessions
 def query_state(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "app.db"))
     created = "2026-11-28T10:00:00.000Z"
-    initialize_database()
+    try:
+        initialize_database()
+    finally:
+        extension_state.shutdown_existing()
     with closing(get_connection()) as conn, conn:
         for number, name in [(1, "Alice"), (2, "Bob")]:
             conn.execute("INSERT INTO student_accounts (id,student_no,name,password_hash,created_at,updated_at) VALUES (?,?,?,'-',?,?)", (number, str(number), name, created, created))

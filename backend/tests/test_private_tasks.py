@@ -43,8 +43,9 @@ def _seed_user(kind, account_id, name):
             )
             return create_student_session(connection, account_id)
         connection.execute(
-            """INSERT INTO teacher_accounts(id,employee_no,name,password_hash,created_at,updated_at)
-               VALUES (?,?,?,'fixture',?,?)""", (account_id, f"9{account_id:04}", name, now, now),
+            """INSERT INTO teacher_accounts(id,employee_no,name,password_hash,phone,created_at,updated_at)
+               VALUES (?,?,?,'fixture',?,?,?)""",
+            (account_id, f"9{account_id:04}", name, f"1881000{account_id:04}", now, now),
         )
     return create_teacher_session(account_id)
 

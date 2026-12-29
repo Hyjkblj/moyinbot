@@ -202,7 +202,7 @@ def _session_scope(connection, account_id: int | None, instance_id: str, *,
              )"""
         instance_params = (instance_id, user_id, user_generation)
     instance = connection.execute(
-        f"""SELECT i.id AS flow_instance_id, i.flow_version_id, i.started_at, i.status,
+        f"""SELECT i.id AS flow_instance_id, i.flow_version_id, i.started_at, i.status, i.assignment_id,
                   v.flow_id, v.config_snapshot, v.config_hash
            FROM flow_instances i JOIN flow_versions v ON v.id = i.flow_version_id
            WHERE i.id = ? AND {instance_predicate}
@@ -212,6 +212,12 @@ def _session_scope(connection, account_id: int | None, instance_id: str, *,
     ).fetchone()
     if instance is None:
         return None
+    if user_id is not None and account_id is not None and instance["assignment_id"] is None:
+        from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
+        try:
+            assert_student_roster_access(connection, str(instance["flow_id"]), account_id)
+        except RosterAccessError:
+            return None
     flow = {
         "flowId": str(instance["flow_id"]),
         "flowVersionId": str(instance["flow_version_id"]),
@@ -860,19 +866,26 @@ def _capture_flow_operation(operation_name: str, account_id: int | None,
             payload={"payloadSnapshot": submitted_snapshot,
                      **({"memoryDerivedFields": memory_derived} if memory_derived else {})},
         )
-        if account_id is None:
-            files = connection.execute(
-                """SELECT id, original_name, content_type, size_bytes, sha256, created_at
-                   FROM receiver_uploaded_files
-                   WHERE submission_id = ? AND receiver_user_id=? AND receiver_user_generation=?
-                   ORDER BY display_order, created_at, id""",
-                (submission_id, user_id, user_generation),
-            ).fetchall()
-        else:
-            files = connection.execute(
-                """SELECT id, original_name, content_type, size_bytes, sha256, created_at
-                   FROM student_uploaded_files WHERE submission_id = ? ORDER BY display_order, created_at, id""",
-                (submission_id,),
+        # Physical upload tables are storage adapters. A canonical user can own
+        # both historical student uploads and current receiver uploads.
+        files = connection.execute(
+            """SELECT f.id,f.original_name,f.content_type,f.size_bytes,f.sha256,f.created_at,
+                      'student_upload' AS resource_type
+               FROM student_uploaded_files f
+               JOIN node_submissions s ON s.id=f.submission_id
+               JOIN node_instances n ON n.id=s.node_instance_id
+               JOIN flow_instances i ON i.id=n.flow_instance_id
+               WHERE f.submission_id=? AND f.node_instance_id=n.id
+                 AND f.student_account_id=i.student_account_id
+               ORDER BY f.display_order,f.created_at,f.id""", (submission_id,),
+        ).fetchall()
+        if unified_user:
+            files += connection.execute(
+                """SELECT id,original_name,content_type,size_bytes,sha256,created_at,
+                          'user_upload' AS resource_type FROM receiver_uploaded_files
+                   WHERE submission_id=? AND receiver_user_id=? AND receiver_user_generation=?
+                     AND node_instance_id=?
+                   ORDER BY display_order,created_at,id""", (submission_id, user_id, user_generation, node_instance_id),
             ).fetchall()
         derived_file_ids = {item["fileId"] for item in memory_derived if "fileId" in item}
         for file in files:
@@ -883,7 +896,7 @@ def _capture_flow_operation(operation_name: str, account_id: int | None,
                 key="submission-file:" + submission_id + ":" + str(file["id"]),
                 actor="user" if unified_user else "student", occurred_at=file["created_at"], source=source,
                 payload={"attachment": {
-                    "resourceType": "user_upload" if account_id is None else "student_upload",
+                    "resourceType": file["resource_type"],
                     "resourceId": str(file["id"]),
                     "role": "submission", "originalName": str(file["original_name"]),
                     "contentType": str(file["content_type"]), "sizeBytes": int(file["size_bytes"]),
@@ -1010,9 +1023,13 @@ def _append_review_transition(account_id: int | None, node_instance_id: str, sub
                           i.student_account_id, i.receiver_user_id, i.receiver_user_generation
                    FROM node_submissions s JOIN node_instances n ON n.id = s.node_instance_id
                    JOIN flow_instances i ON i.id = n.flow_instance_id
-                   WHERE s.id = ? AND n.id = ? AND i.student_account_id IS NULL
-                     AND i.receiver_user_id=? AND i.receiver_user_generation=?""",
-                (submission_id, node_instance_id, user_id, user_generation),
+                   WHERE s.id = ? AND n.id = ? AND (
+                       (i.student_account_id IS NULL AND i.receiver_user_id=? AND i.receiver_user_generation=?)
+                       OR EXISTS (SELECT 1 FROM student_accounts a WHERE a.id=i.student_account_id
+                           AND a.user_id=? AND a.user_generation=? AND a.status='active'
+                           AND a.account_kind='normal')
+                     )""",
+                (submission_id, node_instance_id, user_id, user_generation, user_id, user_generation),
             ).fetchone()
         elif account_id is not None:
             submission = connection.execute(

@@ -203,9 +203,11 @@ def test_submission_retry_after_review_uses_an_immutable_snapshot(tmp_path, monk
                 (id, node_instance_id, attempt_no, idempotency_key, payload_snapshot, submitted_at, status)
                 VALUES ('sub-1', 'node-instance-1', 1, 'request-1',
                 '{"course":"Calculus"}', '2026-11-27T10:00:00+00:00', 'reviewing');
+            CREATE TABLE flow_instances (id TEXT, student_account_id INTEGER);
+            INSERT INTO flow_instances VALUES ('instance-1', 42);
             CREATE TABLE student_uploaded_files (id TEXT, submission_id TEXT, original_name TEXT,
                 content_type TEXT, size_bytes INTEGER, sha256 TEXT, created_at TEXT,
-                display_order INTEGER);
+                display_order INTEGER, node_instance_id TEXT, student_account_id INTEGER);
         """)
         node = {"id": "node-instance-1", "node_key": "form-1", "opened_at": None}
         identity = "student:42:generation-1"

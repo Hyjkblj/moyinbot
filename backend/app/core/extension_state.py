@@ -929,11 +929,18 @@ def serve() -> None:
         # socket removal. Competing starters can never replace a live key.
         auth_path = root / "ipc.key"
         if not auth_path.exists():
-            with auth_path.open("xb") as stream:
-                stream.write(secrets.token_bytes(32))
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.chmod(auth_path, 0o600)
+            # Clients poll during startup. Publish only a fully written key so
+            # they cannot observe an empty file and report corruption.
+            temp_auth = root / ("ipc.key." + uuid.uuid4().hex + ".tmp")
+            try:
+                descriptor = os.open(temp_auth, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(secrets.token_bytes(32))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(temp_auth, auth_path)
+            finally:
+                temp_auth.unlink(missing_ok=True)
             _sync_directory(root)
         key = _auth_key(root)
         if family == "AF_UNIX":

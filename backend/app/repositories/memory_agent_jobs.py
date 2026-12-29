@@ -364,6 +364,7 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
             job.pop("leaseToken", None)
             job.pop("leaseUntil", None)
             job.pop("workerId", None)
+            _update_backfill_coverage(job, "failed", outcome="attempt_limit", updatedAt=now)
             tx.put(key, job)
             continue
         candidates.append((0 if job.get("pendingCommit") else 1,
@@ -372,16 +373,21 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
         # Upgrade only never-started legacy jobs. Pending commit recovery must
         # retain its exact original scope and validation handle.
         scope = job.get("scope", {})
-        if job.get("sourceSessionRef", "").startswith(unified_memory_sources.SESSION_PREFIX):
+        if job.get("sourceSessionRef") and not job.get("pendingCommit"):
             try:
                 snapshot = queries.load_session(scope, job["sourceSessionRef"])
                 if snapshot["sourceVersion"] != job["sourceVersion"]:
                     raise queries.MemoryAccessError("stale_reference")
-            except queries.MemoryAccessError:
-                job.update(status="cancelled", outcome="source_changed", updatedAt=now)
-                for field in ("leaseToken", "leaseUntil", "workerId", "pendingCommit"):
+            except queries.MemoryAccessError as error:
+                terminal = error.status in {"forbidden", "stale_reference"}
+                outcome = "source_changed" if terminal else "source_unavailable"
+                job.update(status="cancelled" if terminal else "queued", outcome=outcome, updatedAt=now)
+                if not terminal:
+                    job["nextAttemptAt"] = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
+                for field in ("leaseToken", "leaseUntil", "workerId"):
                     job.pop(field, None)
-                _update_backfill_coverage(job, "cancelled", outcome="source_changed", updatedAt=now)
+                _update_backfill_coverage(job, "cancelled" if terminal else "deferred",
+                                          outcome=outcome, updatedAt=now)
                 tx.put(key, job)
                 continue
         if (int(job.get("attempts", 0)) == 0 and not job.get("pendingCommit")
@@ -393,6 +399,7 @@ def claim_next_memory_agent_job(worker_id: str) -> dict | None:
         job.update(status="leased", workerId=worker_id, leaseToken=token,
                    leaseUntil=(datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)).isoformat(),
                    attempts=int(job.get("attempts", 0)) + 1, updatedAt=now)
+        _update_backfill_coverage(job, "leased", updatedAt=now)
         tx.put(key, job)
         return job
     return None
@@ -437,10 +444,13 @@ def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
     if status == "committed" and (not isinstance(validation_hash, str)
             or job.get("pendingCommit", {}).get("input", {}).get("validationHash") != validation_hash):
         raise ValueError("MemoryAgent receipt does not match its pending handle")
-    job.update(status="completed", completedAt=_now(), outcome=status)
+    source_error = None
     try:
         from app.repositories.memory_document_sources import FORMATS
         snapshot = queries.load_session(job["scope"], job["sourceSessionRef"])
+        if snapshot["sourceVersion"] != job["sourceVersion"]:
+            raise queries.MemoryAccessError("stale_reference")
+        job["sourceCoverage"] = snapshot["coverage"]
         attachments = [event for event in snapshot["events"] if event["eventType"] == "attachment.registered"
                        and Path(event["payload"]["attachment"].get("originalName", "")).suffix.lower().lstrip(".") in FORMATS]
         progress_prefix = f"subjects/{job['subjectKey']}/memoryAgent/documentProgress/{queries.digest(job['scope'])}/"
@@ -448,23 +458,29 @@ def finish_memory_agent_job(job_id: str, lease_token: str, status: str,
             tx.get(progress_prefix + event["eventId"], {}).get("coverage") == "complete" for event in attachments
         ) else "partial"
         job["documentCount"] = len(attachments)
-    except queries.MemoryAccessError:
+    except queries.MemoryAccessError as error:
+        # A committed operation may already be durable. Preserve its exact handle
+        # and outcome, while making the missing source receipt explicit.
+        if status != "committed":
+            raise
+        source_error = error.status
+        job["sourceCoverage"] = "unavailable"
         job["documentCoverage"] = "partial"
+        job["coverageError"] = source_error
+    job.update(status="completed", completedAt=_now(), outcome=status)
     job.pop("leaseToken", None)
     job.pop("leaseUntil", None)
     job.pop("workerId", None)
-    job.pop("pendingCommit", None)
-    _update_backfill_coverage(job, "completed", outcome=status, completedAt=job["completedAt"])
-    # A historical flow finishes exactly once per range; record the receipt under
-    # its own key so discovery stops re-queueing it and coverage stays auditable.
-    flow_instance = job.get("flowInstanceId")
-    if isinstance(flow_instance, str) and flow_instance:
-        tx.put("subjects/" + job["subjectKey"] + "/memoryAgent/backfillCoverage/" + flow_instance, {
-            "flowInstanceId": flow_instance, "jobId": job["jobId"], "runId": job.get("backfillRunId"),
-            "status": "completed", "outcome": status, "completedAt": job["completedAt"],
-            "documentCoverage": job.get("documentCoverage", "partial"),
-            "documentCount": job.get("documentCount", 0),
-        })
+    if source_error is None:
+        job.pop("pendingCommit", None)
+    _update_backfill_coverage(
+        job, "completed" if job.get("documentCoverage") == "complete"
+        and job.get("sourceCoverage") == "complete" else "partial",
+        outcome=status, completedAt=job["completedAt"],
+        documentCoverage=job.get("documentCoverage", "partial"),
+        sourceCoverage=job.get("sourceCoverage", "partial"), documentCount=job.get("documentCount", 0),
+        **({"coverageError": source_error} if source_error else {}),
+    )
     tx.put(key, job)
     return {"status": status}
 
@@ -524,15 +540,22 @@ def _base_prefix(subject: str) -> str:
 def _update_backfill_coverage(job: dict, status: str, **extra) -> None:
     """Keep historical backfill coverage aligned with the durable job state."""
     session_ref = job.get("sourceSessionRef", "")
-    if not isinstance(session_ref, str) or not session_ref.startswith(unified_memory_sources.SESSION_PREFIX):
+    if isinstance(job.get("flowInstanceId"), str) and job["flowInstanceId"]:
+        source_id = job["flowInstanceId"]
+        suffix = source_id
+        source_field = "flowInstanceId"
+    elif isinstance(session_ref, str) and session_ref.startswith(unified_memory_sources.SESSION_PREFIX):
+        source_id = session_ref.removeprefix(unified_memory_sources.SESSION_PREFIX)
+        suffix = "unified-" + source_id
+        source_field = "eventId"
+    else:
         return
-    event_id = session_ref.removeprefix(unified_memory_sources.SESSION_PREFIX)
-    key = _base_prefix(job["subjectKey"]) + "backfillCoverage/unified-" + event_id
+    key = _base_prefix(job["subjectKey"]) + "backfillCoverage/" + suffix
     tx = current_state()
     receipt = tx.get(key, {})
     if not isinstance(receipt, dict):
         receipt = {}
-    tx.put(key, {**receipt, "eventId": event_id, "jobId": job.get("jobId"),
+    tx.put(key, {**receipt, source_field: source_id, "jobId": job.get("jobId"),
                  "runId": job.get("backfillRunId"), "status": status, **extra})
 
 
@@ -547,6 +570,7 @@ def release_memory_agent_job(job_id: str, lease_token: str) -> bool:
     if job.get("status") != "leased" or job.get("leaseToken") != lease_token:
         return False
     job.update(status="queued", nextAttemptAt=_now(), updatedAt=_now())
+    _update_backfill_coverage(job, "queued", updatedAt=job["updatedAt"])
     job.pop("leaseToken", None)
     job.pop("leaseUntil", None)
     job.pop("workerId", None)

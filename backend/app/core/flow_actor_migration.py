@@ -94,10 +94,13 @@ def migrate_flow_group_owner_generation() -> None:
             db.execute(
                 """UPDATE flow_groups
                    SET owner_user_generation=(
-                       SELECT t.user_generation FROM teacher_accounts t
-                       WHERE t.user_id=flow_groups.owner_user_id
-                         AND t.status='active' AND t.user_generation IS NOT NULL
-                       HAVING COUNT(DISTINCT t.user_generation)=1)
+                       SELECT MIN(a.user_generation) FROM (
+                           SELECT user_id,user_generation FROM teacher_accounts WHERE status='active'
+                           UNION ALL
+                           SELECT user_id,user_generation FROM student_accounts
+                            WHERE status='active' AND account_kind='normal'
+                       ) a WHERE a.user_id=flow_groups.owner_user_id AND a.user_generation IS NOT NULL
+                       HAVING COUNT(*)=1)
                  WHERE owner_user_id IS NOT NULL AND owner_user_generation IS NULL""",
             )
             db.execute("DROP INDEX IF EXISTS idx_flow_groups_user_name")
