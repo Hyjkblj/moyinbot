@@ -182,7 +182,9 @@ class SequenceArchive:
                 payload: Any, *, context: dict[str, Any] | None = None,
                 occurred_at: str | None = None, actor: str = "system",
                 metadata: dict[str, Any] | None = None, event_id: str | None = None) -> str | None:
-        if identity.get("role") != "student" or not all(identity.get(k) for k in ("accountId", "bindingId", "boundAt")):
+        if not all(identity.get(k) for k in (
+            "moyinUserId", "moyinUserGeneration", "bindingId", "boundAt", "bindingGeneration",
+        )):
             return None
         if not self._available:
             self.report_error("认知序列未持久化：本地队列不可用。")
@@ -205,7 +207,7 @@ class SequenceArchive:
         envelope = {
             "sender": {"userId": sender.user_id, "channelId": sender.channel_id},
             "identity": {k: identity.get(k) for k in (
-                "accountId", "moyinUserId", "moyinUserGeneration", "subjectKey",
+                "moyinUserId", "moyinUserGeneration", "subjectKey",
                 "bindingId", "boundAt", "bindingGeneration",
             )},
             "createdAt": now(), "events": [event],
@@ -347,7 +349,7 @@ class ChatSequenceObserver:
             return False
         self.before_preprocess(event)
         receipt_at = event._moyin_archive_received_at
-        resolved = await self.plugin._student(event)
+        resolved = await self.plugin._bound_user(event)
         if resolved is None:
             # Do not retry identity later: a later bind could belong to a
             # different student. No unbound user's content is persisted.

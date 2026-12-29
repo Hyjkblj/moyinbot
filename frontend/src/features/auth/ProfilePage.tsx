@@ -18,10 +18,11 @@ function ProfileIcon({ name }: { name: IconName }) {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-export function ProfilePage({ identity, accountType, systemRole = "user", onBack, onLogout, onPasswordChanged }: {
+export function ProfilePage({ identity, accountType, systemRole = "user", canConfigureModels, onBack, onLogout, onPasswordChanged }: {
   identity: AuthIdentity;
   accountType: AuthRole;
   systemRole?: SystemRole;
+  canConfigureModels?: boolean;
   onBack: () => void;
   onLogout: () => Promise<void>;
   onPasswordChanged: () => void;
@@ -31,14 +32,16 @@ export function ProfilePage({ identity, accountType, systemRole = "user", onBack
   const [error, setError] = useState("");
   const isTeacher = accountType === "teacher";
   const admin = systemRole === "system_admin" || identity.role === "super_admin";
-  const roleName = admin ? "系统管理员" : isTeacher ? "教师" : "学生";
-  const accountLabel = isTeacher ? "工号" : "学号";
-  const accountValue = isTeacher ? identity.employeeNo ?? "—" : identity.studentNo ?? "—";
+  const roleName = admin ? "系统管理员" : "用户";
+  const accountLabel = "用户编号";
+  const accountValue = identity.employeeNo ?? identity.studentNo ?? "—";
   const initial = Array.from(identity.name.trim())[0] ?? "用";
   const items: { id: Section; label: string; description: string; icon: IconName }[] = [
     { id: "personal", label: "账户概览", description: "查看账号身份与基础信息。", icon: "personal" },
     { id: "security", label: "账户安全", description: "管理安全手机号与登录密码。", icon: "security" },
-    ...(isTeacher ? [{ id: "models" as const, label: "大模型配置", description: "配置本人使用的模型连接与密钥。", icon: "models" as const }] : []),
+    ...(canConfigureModels ?? isTeacher
+      ? [{ id: "models" as const, label: "大模型配置", description: "配置本人使用的模型连接与密钥。", icon: "models" as const }]
+      : []),
   ];
   const selected = items.find(item => item.id === section) ?? items[0];
   const logout = async () => {
@@ -87,7 +90,7 @@ export function ProfilePage({ identity, accountType, systemRole = "user", onBack
           <dl className="profile-facts">
             <div><dt>姓名</dt><dd>{identity.name}</dd></div>
             <div><dt>{accountLabel}</dt><dd>{accountValue}</dd></div>
-            <div><dt>账号类型</dt><dd>{isTeacher ? "教师账号" : "学生账号"}</dd></div>
+            <div><dt>身份</dt><dd>{roleName}</dd></div>
             <div><dt>登录状态</dt><dd><span className="profile-status"><span className="profile-status-dot" aria-hidden="true" />已登录</span></dd></div>
           </dl>
         </article>
@@ -109,7 +112,7 @@ export function ProfilePage({ identity, accountType, systemRole = "user", onBack
           <PasswordChangeButton role={accountType} onChanged={onPasswordChanged} />
         </section>
       </article>}
-      {section === "models" && isTeacher && <div className="profile-embedded">
+      {section === "models" && (canConfigureModels ?? isTeacher) && <div className="profile-embedded">
         <ModelCardsAdminPage identity={identity} onBack={() => setSection("personal")} embedded />
       </div>}
     </section>

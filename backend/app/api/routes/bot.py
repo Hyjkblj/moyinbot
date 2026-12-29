@@ -82,7 +82,6 @@ from app.services.bot_request_auth import verify_bot_request
 from app.services.personal_filling import validate_with_filling_preview
 from app.services.security import (
     get_current_super_admin,
-    get_current_teacher,
     get_teacher_management_access,
 )
 
@@ -303,6 +302,26 @@ def _student_id(identity: dict[str, object]) -> int:
     if not identity.get("phoneBound"):
         raise HTTPException(status_code=403, detail="请先在 Moyin 网页绑定手机号")
     return int(identity["accountId"])
+
+
+def _bot_user_pair(identity: dict[str, object]) -> tuple[str, str]:
+    """Return the bound canonical identity with its current account-generation fence."""
+    user_id = identity.get("moyinUserId")
+    generation = identity.get("moyinUserGeneration")
+    if not isinstance(user_id, str) or not user_id or not isinstance(generation, str) or not generation:
+        raise HTTPException(status_code=403, detail="当前机器人绑定缺少有效的统一用户代次")
+    role, account_id = str(identity.get("role") or ""), identity.get("accountId")
+    if role not in {"student", "teacher"} or type(account_id) is not int:
+        raise HTTPException(status_code=403, detail="当前机器人绑定主体无效")
+    table = "student_accounts" if role == "student" else "teacher_accounts"
+    with get_connection() as connection:
+        row = connection.execute(
+            f"SELECT user_id,user_generation FROM {table} WHERE id=? AND status='active'", (account_id,)
+        ).fetchone()
+    if (row is None or not row["user_id"] or not row["user_generation"]
+            or (str(row["user_id"]), str(row["user_generation"])) != (user_id, generation)):
+        raise HTTPException(status_code=403, detail="统一用户代次已失效，请重新绑定")
+    return user_id, generation
 
 
 def _active_account(role: str, account_id: int) -> bool:
@@ -1140,9 +1159,10 @@ def consume_sso(
 async def bot_sequence_events(request: Request,
     identity: Annotated[dict[str, object], Depends(_bot_identity)]):
     import json
+
     from app.core.extension_state import StateConflict
     from app.repositories.cognitive_sequence import ingest_chat
-    account_id = _student_id(identity)
+    user_id, user_generation = _bot_user_pair(identity)
     raw = await request.body()
     if len(raw) > 1024 * 1024:
         raise HTTPException(413, "事件批次超过1MiB")
@@ -1152,8 +1172,11 @@ async def bot_sequence_events(request: Request,
                 or body["expectedBoundAt"] != identity["boundAt"]
                 or body["bindingGeneration"] != identity.get("bindingGeneration")):
             raise HTTPException(409, "绑定代次变化，旧事件已隔离")
-        return ingest_chat(account_id, body["bindingId"], body["expectedBoundAt"],
-            body["bindingGeneration"], body["events"], _authorization=identity)
+        # The queue carries the canonical subject. The repository resolves the
+        # legacy storage adapter only after checking both user ID and generation.
+        return ingest_chat(None, body["bindingId"], body["expectedBoundAt"],
+            body["bindingGeneration"], body["events"], user_id=user_id,
+            user_generation=user_generation)
     except StateConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except (ValueError, TypeError, KeyError) as exc:

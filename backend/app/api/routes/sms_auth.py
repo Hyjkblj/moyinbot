@@ -1,10 +1,11 @@
 from typing import Literal
 
-from fastapi import APIRouter, Cookie, Depends, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core.database import get_connection
-from app.services.security import get_authenticated_student, get_current_teacher
+from app.core.extension_state import StateConflict, StateUnavailable, subject_key
+from app.services.user_identity import ensure_account_mapping, read_user_session
 from app.services import sms_recovery
 
 router = APIRouter()
@@ -42,16 +43,30 @@ class ChangePassword(BaseModel):
     newPassword: str = Field(min_length=8, max_length=128)
 
 
-def identity(role: Role, oa_session: str | None = Cookie(default=None),
-             teacher_session: str | None = Cookie(default=None)) -> dict:
-    return get_authenticated_student(oa_session) if role == "student" else get_current_teacher(teacher_session)
+def current_identity(moyin_user_session: str | None = Cookie(default=None)) -> dict:
+    if not moyin_user_session:
+        raise HTTPException(401, "请重新登录", headers={"Cache-Control": "no-store"})
+    return read_user_session(moyin_user_session)[1]
+
+
+def identity(role: Role, user: dict = Depends(current_identity)) -> dict:
+    # `role` remains in the URL for compatibility with existing clients. It
+    # only selects the legacy storage adapter after the session has resolved
+    # its immutable canonical user pair. A caller cannot use it to switch
+    # identities or gain another account's permissions.
+    if role != user.get("accountType") or not user.get("userId") or not user.get("userGeneration"):
+        raise HTTPException(404, "账号不可用", headers={"Cache-Control": "no-store"})
+    return user
 
 
 @router.get("/{role}/phone")
 def phone_status(role: Role, user: dict = Depends(identity)) -> dict:
     table, _ = sms_recovery.TABLES[role]
     with get_connection() as connection:
-        row = connection.execute(f"SELECT phone FROM {table} WHERE id = ?", (user["id"],)).fetchone()
+        row = connection.execute(
+            f"SELECT phone FROM {table} WHERE id = ? AND user_id = ? AND user_generation = ?",
+            (user["accountId"], user["userId"], user["userGeneration"]),
+        ).fetchone()
     phone = row["phone"] if row else None
     return {"phone": phone[:3] + "****" + phone[-4:] if phone else None}
 
@@ -59,29 +74,47 @@ def phone_status(role: Role, user: dict = Depends(identity)) -> dict:
 @router.post("/{role}/phone/code")
 def binding_code(role: Role, payload: SendBinding, request: Request, user: dict = Depends(identity)) -> dict:
     return sms_recovery.send_code(role, "bind", payload.phone,
-        request.client.host if request.client else "unknown", account_id=int(user["id"]), password=payload.password)
+        request.client.host if request.client else "unknown", account_id=int(user["accountId"]), password=payload.password)
 
 
 @router.post("/{role}/phone/verify")
 def bind_phone(role: Role, payload: Verify, user: dict = Depends(identity)) -> dict:
-    sms_recovery.complete(role, "bind", payload.challengeId, payload.code, account_id=int(user["id"]))
+    sms_recovery.complete(role, "bind", payload.challengeId, payload.code, account_id=int(user["accountId"]))
     return {"message": "手机号已绑定，可用于找回密码"}
 
 
 @router.post("/{role}/password-change/code")
 def password_change_code(role: Role, request: Request, user: dict = Depends(identity)) -> dict:
-    return sms_recovery.send_change_code(role, int(user["id"]),
+    return sms_recovery.send_change_code(role, int(user["accountId"]),
         request.client.host if request.client else "unknown")
 
 
 @router.post("/{role}/password-change/confirm")
 def change_password(role: Role, payload: ChangePassword, user: dict = Depends(identity)) -> dict:
     return sms_recovery.complete(role, "change", payload.challengeId, payload.code,
-        account_id=int(user["id"]), new_password=payload.newPassword)
+        account_id=int(user["accountId"]), new_password=payload.newPassword)
 
 
 @router.post("/{role}/password-reset/identify")
 def identify_account(role: Role, payload: Identify, request: Request) -> dict:
+    # Recovery is public, so the submitted identifier is a lookup key rather
+    # than an authorization claim. Establish a server-owned canonical pair
+    # before the recovery service snapshots it into its one-time records.
+    table, number_column = sms_recovery.TABLES[role]
+    with get_connection() as connection:
+        account = connection.execute(
+            f"SELECT id, user_id, user_generation, account_kind FROM {table} "
+            f"WHERE {number_column} = ? AND name = ? AND status = 'active'",
+            (payload.identifier.strip(), payload.name.strip()),
+        ).fetchone()
+    if (account is not None and (role != "student" or account["account_kind"] == "normal")
+            and (not account["user_id"] or not account["user_generation"])):
+        try:
+            with get_connection() as connection:
+                subject = subject_key(role, int(account["id"]), connection)
+            ensure_account_mapping(role, int(account["id"]), subject)
+        except (StateConflict, StateUnavailable, ValueError) as exc:
+            raise HTTPException(503, "用户身份暂不可用", headers={"Cache-Control": "no-store"}) from exc
     return sms_recovery.identify_account(role, payload.name, payload.identifier,
         request.client.host if request.client else "unknown")
 

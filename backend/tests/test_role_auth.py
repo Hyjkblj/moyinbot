@@ -12,8 +12,10 @@ from tests.teacher_auth_helpers import login_teacher, provision_teacher
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     settings.database_path = str(tmp_path / "test.db")
+    monkeypatch.setattr(settings, "unified_identity_read", True)
+    monkeypatch.setattr(settings, "unified_identity_write", True)
     with TestClient(app) as test_client:
         yield test_client
 

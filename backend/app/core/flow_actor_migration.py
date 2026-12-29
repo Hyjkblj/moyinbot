@@ -97,7 +97,7 @@ def migrate_flow_group_owner_generation() -> None:
                        SELECT t.user_generation FROM teacher_accounts t
                        WHERE t.user_id=flow_groups.owner_user_id
                          AND t.status='active' AND t.user_generation IS NOT NULL
-                       ORDER BY t.id LIMIT 1)
+                       HAVING COUNT(DISTINCT t.user_generation)=1)
                  WHERE owner_user_id IS NOT NULL AND owner_user_generation IS NULL""",
             )
             db.execute("DROP INDEX IF EXISTS idx_flow_groups_user_name")

@@ -37,8 +37,9 @@ class ChatLimits:
         self.busy: set[tuple] = set()
 
     @contextmanager
-    def reserve(self, audience: str, account_id: int):
-        key = (audience, account_id)
+    def reserve(self, audience: str, account_id: int, *, user_id: str | None = None,
+                user_generation: str | None = None):
+        key = ("user", user_id, user_generation) if user_id and user_generation else (audience, account_id)
         now = time.monotonic()
         with self.lock:
             for old in list(self.calls):

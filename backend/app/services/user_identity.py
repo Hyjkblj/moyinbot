@@ -95,7 +95,7 @@ def _context(record: dict, account_type: str, row) -> UserContext:
     restricted = []
     if row["must_change_password"]:
         restricted.append("change_password_required")
-    if account_type == "student" and not row["phone"]:
+    if not row["phone"]:
         restricted.append("phone_binding_required")
     return {
         "userId": record["userId"],
@@ -169,6 +169,17 @@ def _bound_credential(connection, record: dict):
 def _require_unrestricted(context: dict) -> None:
     if context["restrictedActions"]:
         raise identity_error(403, "ACCOUNT_RESTRICTED", "请先完成账号设置")
+
+
+def require_management_capability(context: dict, capability: str) -> dict:
+    """Authorize an administrative operation from the server-issued capability set."""
+    capabilities = context.get("capabilities")
+    if not isinstance(capabilities, list) or capability not in capabilities:
+        raise identity_error(403, "CAPABILITY_REQUIRED", "当前用户无权执行此管理操作",
+                             capability=capability)
+    if not context.get("userId") or not context.get("userGeneration"):
+        raise identity_error(401, "SESSION_REQUIRED", "请重新登录")
+    return context
 
 
 def recheck_user_session(connection, record: dict) -> UserContext:

@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
 
@@ -13,10 +13,20 @@ from app.repositories.database_admin import (
     reset_student_password,
     update_admin_row,
 )
-from app.services.security import get_current_super_admin
+from app.core.database import get_connection
+from app.services.user_identity import read_user_session, require_management_capability
 
 
-router = APIRouter(dependencies=[Depends(get_current_super_admin)])
+def database_manager(
+    response: Response,
+    moyin_user_session: str | None = Cookie(default=None),
+) -> dict:
+    user = read_user_session(moyin_user_session)[1]
+    response.headers["Cache-Control"] = "no-store"
+    return require_management_capability(user, "database.manage")
+
+
+router = APIRouter(dependencies=[Depends(database_manager)])
 
 
 @router.get("/extensions/status")
@@ -76,7 +86,7 @@ def table_rows(
 def patch_table_row(
     table: str,
     payload: UpdateRowRequest,
-    admin: dict[str, object] = Depends(get_current_super_admin),
+    admin: dict[str, object] = Depends(database_manager),
 ) -> dict[str, object]:
     try:
         return update_admin_row(
@@ -84,7 +94,7 @@ def patch_table_row(
             payload.key,
             payload.changes,
             payload.reason,
-            int(admin["id"]),
+            str(admin["userId"]),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="数据表或记录不存在") from exc
@@ -96,14 +106,14 @@ def patch_table_row(
 def delete_table_row(
     table: str,
     payload: DeleteRowRequest,
-    admin: dict[str, object] = Depends(get_current_super_admin),
+    admin: dict[str, object] = Depends(database_manager),
 ) -> dict[str, object]:
     try:
         return delete_admin_row(
             table,
             payload.key,
             payload.reason,
-            int(admin["id"]),
+            str(admin["userId"]),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="数据表或记录不存在") from exc
@@ -115,13 +125,25 @@ def delete_table_row(
 def reset_password(
     student_id: int,
     payload: ResetStudentPasswordRequest,
-    admin: dict[str, object] = Depends(get_current_super_admin),
+    admin: dict[str, object] = Depends(database_manager),
 ) -> dict[str, object]:
     try:
+        # Resolve the target account to its canonical identity in the same
+        # request before invoking the legacy numeric-storage adapter.
+        with get_connection() as connection:
+            account = connection.execute(
+                "SELECT user_id, user_generation FROM student_accounts "
+                "WHERE id = ? AND status = 'active' AND account_kind = 'normal'",
+                (student_id,),
+            ).fetchone()
+        if account is None or not account["user_id"] or not account["user_generation"]:
+            raise KeyError(student_id)
         return reset_student_password(
             student_id=student_id,
             reason=payload.reason,
-            actor_id=int(admin["id"]),
+            actor_id=str(admin["userId"]),
+            expected_user_id=account["user_id"],
+            expected_user_generation=account["user_generation"],
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="学生账号不存在") from exc

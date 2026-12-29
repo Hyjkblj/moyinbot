@@ -96,7 +96,7 @@ def create_teacher_invitation(
     name: str,
     employee_no: str,
     expires_at: str,
-    actor_id: int,
+    actor_id: str,
 ) -> dict[str, object]:
     normalized_name = name.strip()
     normalized_employee_no = employee_no.strip()
@@ -306,7 +306,7 @@ def accept_teacher_invitation(*, token: str, password: str) -> dict[str, object]
 def revoke_teacher_invitation(
     *,
     invitation_id: str,
-    actor_id: int,
+    actor_id: str,
 ) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:

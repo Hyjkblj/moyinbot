@@ -351,9 +351,7 @@ export function App() {
     }
   }, [authReady, screen, studentIdentity]);
 
-  const workspaceRestricted = isUnifiedWorkspace && (accountSession?.accountType === "student"
-    ? !studentIdentity?.phoneBound || Boolean(studentIdentity.mustChangePassword)
-    : Boolean(teacherIdentity?.mustChangePassword));
+  const workspaceRestricted = isUnifiedWorkspace && Boolean(accountSession?.restrictedActions.length);
   const flowActor = isUnifiedWorkspace ? accountSession : teacherIdentity;
   const flowActorKey = flowActor && !workspaceRestricted && (isUnifiedWorkspace || !flowActor.mustChangePassword)
     ? (isUnifiedWorkspace && accountSession
@@ -860,14 +858,21 @@ export function App() {
     const profileIdentity = accountSession ?? teacherIdentity ?? studentIdentity;
     const profileRole: AuthRole = accountSession?.accountType ?? (teacherIdentity ? "teacher" : "student");
     if (!profileIdentity) return <main className="auth-loading-page"><strong>{workspaceError || "正在恢复账户中心…"}</strong></main>;
-    if (profileRole === "teacher" && (profileIdentity.mustChangePassword || accountSession?.restrictedActions.includes("change_password_required"))) {
-      return <main className="role-auth-page"><StudentPasswordChangeForm identity={teacherIdentity ?? profileIdentity} onChanged={setTeacherIdentity} onLogout={() => logoutRole("teacher")} /></main>;
+    if (accountSession?.restrictedActions.includes("change_password_required")) {
+      return <main className="role-auth-page"><StudentPasswordChangeForm identity={profileIdentity} onChanged={() => completePasswordChange(profileRole)} onLogout={() => logoutRole(profileRole)} /></main>;
+    }
+    if (accountSession?.restrictedActions.includes("phone_binding_required")) {
+      return <ProfilePage key={`${profileRole}:${profileIdentity.id}`} identity={profileIdentity} accountType={profileRole}
+        systemRole={accountSession.systemRole} canConfigureModels={Boolean(accountSession.userId && accountSession.userGeneration)}
+        onBack={() => navigateFlowView("created")} onLogout={() => logoutRole(profileRole)}
+        onPasswordChanged={() => completePasswordChange(profileRole)} />;
     }
     return <ProfilePage
       key={`${profileRole}:${profileIdentity.id}`}
       identity={profileIdentity}
       accountType={profileRole}
       systemRole={accountSession?.systemRole ?? (teacherIdentity?.role === "super_admin" ? "system_admin" : "user")}
+      canConfigureModels={Boolean(accountSession?.userId && accountSession.userGeneration)}
       onBack={() => navigateFlowView(profileRole === "student" ? "received" : "created")}
       onLogout={() => logoutRole(profileRole)}
       onPasswordChanged={() => completePasswordChange(profileRole)}

@@ -43,15 +43,19 @@ def _scope(service, adapter_id, group_id):
 
 @teacher_router.get("/group-flow-grants")
 def list_group_flow_grants(teacher: dict = Depends(get_current_teacher)):
-    return {"grants": tasks.list_grants(int(teacher["id"]))}
+    return {"grants": tasks.list_grants(int(teacher.get("accountId", teacher["id"])),
+                                         user_id=teacher.get("userId"),
+                                         user_generation=teacher.get("userGeneration"))}
 
 
 @teacher_router.put("/group-flow-grants")
 def set_group_flow_grant(payload: TeacherGrant, teacher: dict = Depends(get_current_teacher)):
     values = payload.model_dump()
     try:
-        return tasks.set_grant(int(teacher["id"]), {k: values[k] for k in tasks.SCOPE_FIELDS},
-                               payload.classNames, payload.enabled)
+        return tasks.set_grant(int(teacher.get("accountId", teacher["id"])),
+                               {k: values[k] for k in tasks.SCOPE_FIELDS}, payload.classNames,
+                               payload.enabled, user_id=teacher.get("userId"),
+                               user_generation=teacher.get("userGeneration"))
     except tasks.GroupFlowError as exc:
         raise HTTPException(403, str(exc)) from exc
 

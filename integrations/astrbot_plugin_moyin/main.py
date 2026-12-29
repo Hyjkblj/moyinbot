@@ -361,17 +361,14 @@ class Main(star.Star):
         identity = await self.client.me(SenderContext(user_id, self.client.channel_id))
         if (
             not isinstance(identity, dict)
-            or identity.get("role") != "student"
-            or event.get("accountRole") != "student"
-            or str(identity.get("accountId")) != str(event.get("accountId"))
-            or (event.get("moyinUserId") is not None
-                and str(identity.get("moyinUserId")) != str(event.get("moyinUserId")))
-            or (event.get("moyinUserGeneration") is not None
-                and str(identity.get("moyinUserGeneration")) != str(event.get("moyinUserGeneration")))
+            or not identity.get("moyinUserId") or not identity.get("moyinUserGeneration")
+            or not event.get("moyinUserId") or not event.get("moyinUserGeneration")
+            or str(identity.get("moyinUserId")) != str(event.get("moyinUserId"))
+            or str(identity.get("moyinUserGeneration")) != str(event.get("moyinUserGeneration"))
             or not event.get("bindingId")
             or str(identity.get("bindingId")) != str(event["bindingId"])
         ):
-            raise NotificationDeliveryError("通知的学生身份或绑定已变更，已停止投递。", retryable=False)
+            raise NotificationDeliveryError("通知的用户代次或绑定已变更，已停止投递。", retryable=False)
         sender = SenderContext(user_id, self.client.channel_id)
         require_notification_opt_in(await self.client.notification_preferences(sender), self.client.platform)
         return await self._deliver_with_notification_archive(event, text, sender, identity,
@@ -435,6 +432,30 @@ class Main(star.Star):
         except (MoyinApiError, ValueError):
             return None
         if not isinstance(identity, dict) or identity.get("role") != "student":
+            return None
+        return sender, identity
+
+    @staticmethod
+    def _local_user_key(identity: dict[str, Any]) -> str:
+        user_id = str(identity.get("moyinUserId") or "").strip()
+        generation = str(identity.get("moyinUserGeneration") or "").strip()
+        if not user_id or not generation:
+            raise ValueError("当前账号缺少统一用户代次")
+        return hashlib.sha256((user_id + "\0" + generation).encode("utf-8")).hexdigest()
+
+    async def _bound_user(self, event: AstrMessageEvent) -> tuple[SenderContext, dict[str, Any]] | None:
+        """Resolve a bound canonical user for private sequence capture."""
+        try:
+            sender = self._sender(event)
+            identity = await self.client.me(sender)
+        except (MoyinApiError, ValueError):
+            return None
+        if (not isinstance(identity, dict)
+                or not isinstance(identity.get("moyinUserId"), str)
+                or not identity.get("moyinUserId")
+                or not isinstance(identity.get("moyinUserGeneration"), str)
+                or not identity.get("moyinUserGeneration")
+                or not all(identity.get(key) for key in ("bindingId", "boundAt", "bindingGeneration"))):
             return None
         return sender, identity
 
@@ -743,8 +764,9 @@ class Main(star.Star):
             ).mark_as_temp()
             event._moyin_stubuddy_context = part
             req.extra_user_content_parts.append(part)
-        student_id = str(identity.get("accountId", "")).strip()
-        if not student_id:
+        try:
+            student_id = self._local_user_key(identity)
+        except ValueError:
             return
         file_context = extract_file_context(event)
         if file_context:
@@ -1324,7 +1346,7 @@ class Main(star.Star):
                     and str(item.get("content", "")).strip()
                 ]
             else:
-                memories = self.state.list_memories(str(identity["accountId"]))
+                memories = self.state.list_memories(self._local_user_key(identity))
             event.stop_event()
             if not memories:
                 yield event.plain_result("目前还没有保存的个人记忆。正常私聊会自动整理可长期使用的偏好和背景。")
@@ -1396,8 +1418,8 @@ class Main(star.Star):
                     yield event.plain_result("用法：/moyin notify <管理员发来的配对码>")
                     return
                 identity = identity or await self.client.me(sender)
-                if not isinstance(identity, dict) or identity.get("role") != "student":
-                    yield event.plain_result("只有已绑定的学生账号可以开启主动通知。")
+                if not isinstance(identity, dict) or not identity.get("moyinUserId") or not identity.get("moyinUserGeneration"):
+                    yield event.plain_result("当前绑定缺少有效统一用户代次，无法开启主动通知。")
                     return
                 account_id = str(identity.get("accountId", "")).strip()
                 if not account_id:
@@ -1477,7 +1499,7 @@ class Main(star.Star):
                     )
                     return
                 identity = identity or await self.client.me(sender)
-                account_id = str(identity.get("accountId", "")) if isinstance(identity, dict) else ""
+                account_id = self._local_user_key(identity) if isinstance(identity, dict) else ""
                 if natural:
                     await self.client.unbind(
                         sender, request_id=self._request_id(event, "unbind"),
@@ -1507,7 +1529,7 @@ class Main(star.Star):
                 previous_id = ""
                 if natural:
                     previous = identity
-                    previous_id = str(previous.get("accountId", "")) if previous else ""
+                    previous_id = self._local_user_key(previous) if previous else ""
                     await self.client.bind(
                         sender, args[1], request_id=self._request_id(event, "bind"),
                         binding_id=str(previous["bindingId"]) if previous else None,
@@ -1518,7 +1540,7 @@ class Main(star.Star):
                     try:
                         previous = await self.client.me(sender)
                         if isinstance(previous, dict):
-                            previous_id = str(previous.get("accountId", ""))
+                            previous_id = self._local_user_key(previous)
                     except MoyinApiError:
                         pass
                     await self.client.bind(sender, args[1])

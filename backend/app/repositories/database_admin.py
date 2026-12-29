@@ -156,7 +156,7 @@ def update_admin_row(
     key: dict[str, Any],
     changes: dict[str, Any],
     reason: str,
-    actor_id: int,
+    actor_id: int | str,
 ) -> dict[str, object]:
     with get_connection() as connection:
         policy = _policy(connection, table)
@@ -223,7 +223,7 @@ def delete_admin_row(
     table: str,
     key: dict[str, Any],
     reason: str,
-    actor_id: int,
+    actor_id: int | str,
 ) -> dict[str, object]:
     if table in {"student_accounts", "teacher_accounts"}:
         raise DatabaseAdminError("请在用户管理中预览并确认删除账号")
@@ -292,7 +292,10 @@ def delete_admin_row(
 def reset_student_password(
     student_id: int,
     reason: str,
-    actor_id: int,
+    actor_id: int | str,
+    *,
+    expected_user_id: str | None = None,
+    expected_user_generation: str | None = None,
 ) -> dict[str, object]:
     if not reason.strip():
         raise DatabaseAdminError("请填写重置原因")
@@ -313,6 +316,11 @@ def reset_student_password(
             raise KeyError(student_id)
         if account["account_kind"] != "normal":
             raise DatabaseAdminError("预览学生账号不能重置密码")
+        if expected_user_id is not None or expected_user_generation is not None:
+            if (account["user_id"], account["user_generation"]) != (
+                expected_user_id, expected_user_generation,
+            ):
+                raise KeyError(student_id)
 
         session_count = int(
             connection.execute(

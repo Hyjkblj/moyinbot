@@ -80,6 +80,16 @@ def _teacher_pair(teacher_id: int, connection=None) -> tuple[str | None, str | N
             connection.close()
 
 
+def _canonical_teacher(teacher_id: int, user_id=None, user_generation=None, connection=None):
+    current_id, current_generation = _teacher_pair(teacher_id, connection)
+    if not current_id or not current_generation:
+        raise GroupFlowError("经办用户尚未完成统一身份映射")
+    if ((user_id is not None or user_generation is not None)
+            and (str(user_id or ""), str(user_generation or "")) != (str(current_id), str(current_generation))):
+        raise GroupFlowError("经办用户代次已变化")
+    return str(current_id), str(current_generation)
+
+
 def _grant(scope, class_name: str | None = None, *, expected_revision=None, connection=None):
     scope = _scope(scope)
     grant = current_state().get(GRANTS + _hash(scope))
@@ -88,9 +98,9 @@ def _grant(scope, class_name: str | None = None, *, expected_revision=None, conn
     if expected_revision is not None and grant["revision"] != expected_revision:
         raise GroupFlowError("群创建授权已变更，请重新发起")
     _teacher(grant["teacherId"], grant["teacherSubject"], connection)
-    if not grant.get("teacherUserId") or not grant.get("teacherUserGeneration"):
-        user_id, generation = _teacher_pair(grant["teacherId"], connection)
-        grant = {**grant, "teacherUserId": user_id, "teacherUserGeneration": generation}
+    user_id, generation = _canonical_teacher(grant["teacherId"], connection=connection)
+    if (grant.get("teacherUserId"), grant.get("teacherUserGeneration")) != (user_id, generation):
+        raise GroupFlowError("群任务授权主体或用户代次已变化，请重新配置")
     if class_name is not None and class_name not in grant["classNames"]:
         raise GroupFlowError("该班级不在当前发送者的授权范围内")
     return grant
@@ -108,9 +118,12 @@ def _public(task):
 
 
 @command
-def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], enabled: bool = True):
+def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], enabled: bool = True,
+              *, user_id: str | None = None, user_generation: str | None = None):
     scope = _scope(scope)
     subject = _teacher(teacher_id)
+    canonical_id, canonical_generation = _canonical_teacher(
+        teacher_id, user_id=user_id, user_generation=user_generation)
     if not isinstance(class_names, list) or not 1 <= len(class_names) <= 100:
         raise GroupFlowError("授权需包含 1–100 个明确班级")
     if any(not isinstance(name, str) or not name.strip() or len(name) > 128 for name in class_names):
@@ -126,9 +139,11 @@ def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], en
         if not set(classes).issubset(available):
             raise GroupFlowError("所选班级没有当前有效已注册学生，请先核对系统名单")
     with get_connection() as connection:
-        teacher_user_id, teacher_generation = _teacher_pair(teacher_id, connection)
-    result = {**scope, "teacherId": int(teacher_id), "teacherUserId": teacher_user_id,
-              "teacherUserGeneration": teacher_generation,
+        current_id, current_generation = _canonical_teacher(teacher_id, connection=connection)
+        if (current_id, current_generation) != (canonical_id, canonical_generation):
+            raise GroupFlowError("经办用户代次已变化")
+    result = {**scope, "teacherId": int(teacher_id), "teacherUserId": canonical_id,
+              "teacherUserGeneration": canonical_generation,
               "teacherSubject": subject, "subjectKey": subject,
               "classNames": classes, "enabled": bool(enabled), "revision": uuid.uuid4().hex,
               "updatedAt": utc_now_iso()}
@@ -142,10 +157,14 @@ def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], en
 
 
 @command
-def list_grants(teacher_id: int):
+def list_grants(teacher_id: int, *, user_id: str | None = None, user_generation: str | None = None):
     subject = _teacher(teacher_id)
+    canonical_id, canonical_generation = _canonical_teacher(
+        teacher_id, user_id=user_id, user_generation=user_generation)
     return [{k: v for k, v in grant.items() if k not in {"teacherSubject", "subjectKey"}}
-            for _, grant in current_state().scan(GRANTS) if grant["teacherSubject"] == subject]
+            for _, grant in current_state().scan(GRANTS)
+            if (grant.get("teacherUserId"), grant.get("teacherUserGeneration"))
+            == (canonical_id, canonical_generation) and grant.get("teacherSubject") == subject]
 
 
 @command
@@ -338,13 +357,25 @@ def commit_draft(task_id: str, token: str, text: str):
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _grant(task, task["className"], expected_revision=task["grantRevision"], connection=connection)
-        previous = connection.execute("SELECT id, owner_id FROM flows WHERE id=?", (flow_id,)).fetchone()
+        flow_columns = {row["name"] for row in connection.execute("PRAGMA table_info(flows)")}
+        has_publisher_identity = {"publisher_user_id", "publisher_user_generation"} <= flow_columns
+        if has_publisher_identity:
+            previous = connection.execute(
+                "SELECT id, owner_id, publisher_user_id, publisher_user_generation FROM flows WHERE id=?",
+                (flow_id,),
+            ).fetchone()
+        else:
+            previous = connection.execute("SELECT id, owner_id FROM flows WHERE id=?", (flow_id,)).fetchone()
         audit = connection.execute(
             "SELECT after_data FROM audit_logs WHERE entity_type='flow' AND entity_id=? AND action='group_flow_draft_created'",
             (flow_id,),
         ).fetchone()
         if previous:
-            if (str(previous["owner_id"]) != str(teacher_id) or audit is None
+            if (not has_publisher_identity
+                    or str(previous["owner_id"]) != str(teacher_id)
+                    or previous["publisher_user_id"] != task.get("teacherUserId")
+                    or previous["publisher_user_generation"] != task.get("teacherUserGeneration")
+                    or audit is None
                     or json.loads(audit[0]).get("requestHash") != task["requestHash"]):
                 raise GroupFlowError("草稿标识发生冲突，未覆盖已有流程")
             # A lost JSON acknowledgement must not rewrite an edited SQL draft.
@@ -356,8 +387,7 @@ def commit_draft(task_id: str, token: str, text: str):
             title = f"{PurePosixPath(task['fileName']).stem[:65]}（{task['className'][:30]}）-{task_id[:8]}"
             description = ("群文档生成草稿，待教师核对后发布。截止时间未自动设置；文件格式 PDF/DOCX、5 MiB 为待核对默认值。"
                            "完整群内创建要求保留在阅读通知节点末尾，须由教师逐项核对。")
-            flow_columns = {row["name"] for row in connection.execute("PRAGMA table_info(flows)")}
-            if {"publisher_user_id", "publisher_user_generation"} <= flow_columns:
+            if has_publisher_identity:
                 connection.execute(
                     """INSERT INTO flows
                        (id,name,description,owner_id,publisher_user_id,publisher_user_generation,

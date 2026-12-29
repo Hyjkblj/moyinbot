@@ -178,6 +178,15 @@ def test_worker_backoff_preserves_newer_dirty_updates(monkeypatch):
     subject = "student:42:generation-one"
     graph._queue_graph_projection_dirty(tx, subject, _revision())
     assert len(graph.list_graph_projection_dirty.__wrapped__()) == 1
+
+
+def test_teacher_graph_dirty_marker_can_be_acknowledged(monkeypatch):
+    tx = Transaction(SimpleNamespace(data={}, key_index=[]))
+    monkeypatch.setattr(graph, "current_state", lambda: tx)
+    subject = "teacher:7:generation-one"
+    graph._queue_graph_projection_dirty(tx, subject, _revision())
+
+    assert graph.acknowledge_graph_projection_dirty.__wrapped__(subject, 1, 0) is True
     graph.defer_graph_projection_dirty.__wrapped__(subject)
     assert graph.list_graph_projection_dirty.__wrapped__() == []
     graph._queue_graph_projection_dirty(tx, subject, _revision(2))
