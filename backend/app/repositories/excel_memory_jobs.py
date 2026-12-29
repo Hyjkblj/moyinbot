@@ -48,7 +48,8 @@ def _later(seconds):
 def _target(connection, account_id, version_id, node, version=None):
     if version is None:
         version = connection.execute(
-            """SELECT v.flow_id,f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+            """SELECT v.flow_id,f.owner_id,f.publisher_user_id,f.publisher_user_generation
+               FROM flow_versions v JOIN flows f ON f.id=v.flow_id
                WHERE v.id=? AND v.status='published' AND f.status='published' AND f.kind='normal'""",
             (version_id,),
         ).fetchone()
@@ -92,7 +93,9 @@ def _target(connection, account_id, version_id, node, version=None):
         "artifactNodeId": instance["id"] if instance else artifact_scope,
         "flowInstanceId": instance["flow_instance_id"] if instance else artifact_scope,
         "nodeStatus": instance["status"] if instance else "",
-        "flowId": version["flow_id"], "ownerId": version["owner_id"], "node": node,
+        "flowId": version["flow_id"], "ownerId": version["owner_id"],
+        "publisherUserId": version["publisher_user_id"],
+        "publisherUserGeneration": version["publisher_user_generation"], "node": node,
         "template": {"fileId": asset["id"], "fileName": asset["original_name"],
                      "sizeBytes": asset["size_bytes"], "sha256": row["sha256"], "storageKey": asset["storage_key"]},
         "templateFingerprint": digest([template, node.get("memoryFill")]),
@@ -116,6 +119,8 @@ def _collection(connection, target):
         scope = {
             "student_account_id": None, "receiver_user_id": target["userId"],
             "receiver_user_generation": target["userGeneration"], "owner_id": target["ownerId"],
+            "publisher_user_id": target.get("publisherUserId"),
+            "publisher_user_generation": target.get("publisherUserGeneration"),
             "flow_id": target["flowId"], "flow_title": target["node"].get("title", ""),
             "node_instance_id": target["instanceNodeId"], "submission_id": "",
             "assignment_revision": target.get("assignmentRevision"),
@@ -229,7 +234,8 @@ def discover_jobs(limit=32):
     with closing(get_connection()) as connection, connection:
         connection.execute("BEGIN")
         rows = connection.execute(
-            f"""SELECT DISTINCT a.id AS account_id,v.id AS version_id,v.flow_id,f.owner_id
+            f"""SELECT DISTINCT a.id AS account_id,v.id AS version_id,v.flow_id,f.owner_id,
+                                  f.publisher_user_id,f.publisher_user_generation
                FROM flow_versions v JOIN flows f ON f.id=v.flow_id
                JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
                JOIN student_accounts a ON {student_roster_match_sql()}
@@ -396,7 +402,8 @@ def _receiver_target_from_connection(connection, node_id, user_id, user_generati
     if not automatic_excel(config, node):
         raise KeyError(record["node_key"])
     published = connection.execute(
-        "SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=?",
+        """SELECT f.owner_id, f.publisher_user_id, f.publisher_user_generation
+           FROM flow_versions v JOIN flows f ON f.id=v.flow_id WHERE v.id=?""",
         (record["flow_version_id"],),
     ).fetchone()
     template = node.get("templateAsset")
@@ -427,7 +434,10 @@ def _receiver_target_from_connection(connection, node_id, user_id, user_generati
         "assignmentRevision": assignment["assignment_revision"] if assignment else None,
         "instanceNodeId": record["id"], "artifactNodeId": record["id"],
         "flowInstanceId": record["flow_instance_id"], "nodeStatus": record["status"],
-        "flowId": record["flow_id"], "ownerId": published["owner_id"] if published else "", "node": node,
+        "flowId": record["flow_id"], "ownerId": published["owner_id"] if published else "",
+        "publisherUserId": published["publisher_user_id"] if published else None,
+        "publisherUserGeneration": published["publisher_user_generation"] if published else None,
+        "node": node,
         "template": {"fileId": asset["id"], "fileName": asset["original_name"],
                      "sizeBytes": asset["size_bytes"], "sha256": row["sha256"],
                      "storageKey": asset["storage_key"]},
