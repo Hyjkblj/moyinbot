@@ -99,6 +99,49 @@ def test_accepted_use_requires_current_submission_attempt_hash_and_memory_revisi
     connection.close()
 
 
+def test_accepted_use_validates_canonical_receiver_submission_without_student_fk():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript("""
+        CREATE TABLE node_submissions (
+            id TEXT, node_instance_id TEXT, status TEXT, payload_snapshot TEXT,
+            memory_fill_json TEXT, attempt_no INTEGER
+        );
+        CREATE TABLE node_instances (
+            id TEXT, attempt_no INTEGER, attempt_reset_no INTEGER, flow_instance_id TEXT
+        );
+        CREATE TABLE flow_instances (
+            id TEXT, student_account_id INTEGER, receiver_user_id TEXT,
+            receiver_user_generation TEXT
+        );
+    """)
+    memory = {"memory-one": {"version": 3, "status": "active"}}
+    value_hash = _draft_value_hash("软件工程")
+    fill = {"major": {"memoryRef": "memory-one", "memoryRevision": 3,
+                      "valueHash": value_hash, "sourceRefs": ["source-session"],
+                      "answerKey": "major"}}
+    connection.execute("INSERT INTO flow_instances VALUES ('flow-instance', NULL, 'u_receiver', 'g-receiver')")
+    connection.execute("INSERT INTO node_instances VALUES ('node-instance', 2, 1, 'flow-instance')")
+    connection.execute("""INSERT INTO node_submissions VALUES
+        ('submission', 'node-instance', 'approved', ?, ?, 2)""",
+                       (json.dumps({"major": "软件工程"}), json.dumps(fill)))
+    item = {"event": {"payload": {"target": {"submissionId": "submission",
+                                               "nodeInstanceId": "node-instance",
+                                               "flowInstanceId": "flow-instance", "attemptNo": 2},
+                               "fields": [{"fieldId": "major", "memoryRef": "memory-one",
+                                           "memoryRevision": 3, "valueHash": value_hash,
+                                           "sourceSessionRef": "source-session"}]}},
+            "memoryRefs": ["memory-one"], "sourceSessionRefs": ["source-session"], "fields": [
+                {"fieldId": "major", "memoryRef": "memory-one", "memoryRevision": 3,
+                 "valueHash": value_hash, "sourceSessionRef": "source-session"}]}
+
+    assert graph._accepted_is_valid(
+        item, memory, connection, account_id=None,
+        user_id="u_receiver", user_generation="g-receiver",
+    )
+    connection.close()
+
+
 def test_layout_replay_is_deterministic_and_uses_recent_distinct_days():
     now = datetime(2026, 12, 16, tzinfo=UTC)
     event = lambda day, ref: {"recordedAt": (now - timedelta(days=day)).isoformat(),
@@ -113,3 +156,46 @@ def test_layout_replay_is_deterministic_and_uses_recent_distinct_days():
     assert graph._replay_layout(repeated, now, "complete") == "approaching"
     assert graph._replay_layout(repeated_groups, now, "complete") == "colliding"
     assert graph._replay_layout(repeated_groups, now, "partial") == "unknown"
+
+
+def test_load_sessions_discovers_canonical_receiver_without_student_fk(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript("""
+        CREATE TABLE flow_instances (
+            id TEXT, flow_version_id TEXT, student_account_id INTEGER,
+            assignment_id INTEGER, receiver_user_id TEXT, receiver_user_generation TEXT,
+            started_at TEXT
+        );
+        CREATE TABLE flow_versions (id TEXT, flow_id TEXT);
+        CREATE TABLE flows (id TEXT, name TEXT);
+        CREATE TABLE flow_roster_entries (
+            id INTEGER, flow_id TEXT, status TEXT, binding_state TEXT,
+            receiver_user_id TEXT, receiver_user_generation TEXT
+        );
+        INSERT INTO flow_versions VALUES ('version', 'flow');
+        INSERT INTO flows VALUES ('flow', 'Canonical flow');
+        INSERT INTO flow_instances VALUES
+            ('instance', 'version', NULL, 11, 'u_receiver', 'g-receiver', '2026-12-29T00:00:00Z');
+        INSERT INTO flow_roster_entries VALUES
+            (11, 'flow', 'active', 'bound', 'u_receiver', 'g-receiver');
+    """)
+    monkeypatch.setattr(
+        graph, "_session_meta",
+        lambda *_args, **kwargs: {"sessionRef": "session-ref", "status": "active",
+                                  "coverage": "complete", "watermark": 1,
+                                  "events": [], "flow": {}, "meta": {},
+                                  "identity": "teacher:1:g", "flowName": _args[3]},
+    )
+
+    sessions = graph._load_sessions(
+        None, "teacher:1:g", [], connection,
+        user_id="u_receiver", user_generation="g-receiver",
+    )
+
+    assert sessions["session-ref"]["flowName"] == "Canonical flow"
+    connection.execute("UPDATE flow_roster_entries SET status='revoked' WHERE id=11")
+    assert graph._load_sessions(
+        None, "teacher:1:g", [], connection,
+        user_id="u_receiver", user_generation="g-receiver",
+    ) == {}

@@ -16,7 +16,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.database import get_connection
-from app.core.extension_state import StateConflict, _auth_key, command, current_state, state_root, subject_key
+from app.core.extension_state import (
+    StateConflict,
+    _auth_key,
+    command,
+    current_state,
+    state_root,
+    subject_key,
+)
 from app.domain.memory_entity_graph import taxonomy_snapshot
 from app.repositories import memory_agent_queries, memory_flow_sessions, unified_memory_sources
 from app.repositories.flow_instances import _draft_value_hash
@@ -113,18 +120,30 @@ def _memory_ref_from_key(key: str) -> str:
     return key.rsplit("/", 1)[-1]
 
 
-def _session_meta(account_id: int, connection, session_id: str, flow_name: str | None = None):
-    scope = memory_flow_sessions._session_scope(connection, account_id, session_id)
+def _session_meta(
+    account_id: int | None,
+    connection,
+    session_id: str,
+    flow_name: str | None = None,
+    *,
+    user_id: str | None = None,
+    user_generation: str | None = None,
+):
+    scope = memory_flow_sessions._session_scope(
+        connection, account_id, session_id,
+        user_id=user_id, user_generation=user_generation,
+    )
     if scope is None:
         return None
     subject, flow, identity = scope
     session_ref, path = memory_flow_sessions._session_path(flow, subject)
     expected = memory_flow_sessions._meta(session_ref, subject, flow)
-    from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
-    try:
-        assert_student_roster_access(connection, flow["flowId"], account_id)
-    except RosterAccessError:
-        return None
+    if user_id is None and user_generation is None:
+        from app.repositories.flow_roster import RosterAccessError, assert_student_roster_access
+        try:
+            assert_student_roster_access(connection, flow["flowId"], account_id)
+        except RosterAccessError:
+            return None
     version_ids = memory_flow_sessions._flow_version_ids(connection, flow)
     try:
         records, partial_tail = memory_flow_sessions._load_ledger(path, expected, version_ids=version_ids)
@@ -161,31 +180,77 @@ def _session_meta(account_id: int, connection, session_id: str, flow_name: str |
     }
 
 
-def _load_sessions(account_id: int, identity: str, memory_rows: list[dict[str, Any]], connection):
+def _load_sessions(
+    account_id: int | None,
+    identity: str,
+    memory_rows: list[dict[str, Any]],
+    connection,
+    *,
+    user_id: str | None = None,
+    user_generation: str | None = None,
+):
     sessions: dict[str, dict[str, Any]] = {}
-    rows = connection.execute(
-        """SELECT i.id, f.name FROM flow_instances i
-           JOIN flow_versions v ON v.id=i.flow_version_id
-           JOIN flows f ON f.id=v.flow_id
-           WHERE i.student_account_id=? ORDER BY i.started_at, i.id""", (account_id,),
-    ).fetchall()
+    if user_id is not None or user_generation is not None:
+        rows = connection.execute(
+            """SELECT i.id, f.name FROM flow_instances i
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN flows f ON f.id=v.flow_id
+               WHERE (
+                   (
+                       i.student_account_id=?
+                       AND (
+                           i.assignment_id IS NULL
+                           OR EXISTS (
+                               SELECT 1 FROM flow_roster_entries r
+                               WHERE r.id=i.assignment_id AND r.flow_id=v.flow_id
+                                 AND r.status='active' AND r.binding_state='bound'
+                                 AND r.receiver_user_id=? AND r.receiver_user_generation=?
+                           )
+                       )
+                   ) OR (
+                       i.student_account_id IS NULL
+                       AND i.receiver_user_id=? AND i.receiver_user_generation=?
+                       AND EXISTS (
+                           SELECT 1 FROM flow_roster_entries r
+                           WHERE r.id=i.assignment_id AND r.flow_id=v.flow_id
+                             AND r.status='active' AND r.binding_state='bound'
+                             AND r.receiver_user_id=i.receiver_user_id
+                             AND r.receiver_user_generation=i.receiver_user_generation
+                       )
+                   )
+               ) ORDER BY i.started_at, i.id""",
+            (account_id, user_id, user_generation, user_id, user_generation),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            """SELECT i.id, f.name FROM flow_instances i
+               JOIN flow_versions v ON v.id=i.flow_version_id
+               JOIN flows f ON f.id=v.flow_id
+               WHERE i.student_account_id=? ORDER BY i.started_at, i.id""", (account_id,),
+        ).fetchall()
     for row in rows:
-        item = _session_meta(account_id, connection, str(row["id"]), row["name"])
+        item = _session_meta(
+            account_id, connection, str(row["id"]), row["name"],
+            user_id=user_id, user_generation=user_generation,
+        )
         if item:
             sessions[item["sessionRef"]] = item
     # Web conversations are stored by the StuBuddy owner, rather than in the
     # flow ledger. Resolve only sources referenced by this student's memories.
     for ref in sorted({ref for row in memory_rows for ref in row.get("sourceSessionRefs", [])
                        if _ref(ref) and ref.startswith("stubuddy-")}):
-        if account_id is None:
+        if account_id is None and (user_id is None or user_generation is None):
             break
         try:
             from app.repositories import stubuddy
             meta, raw_events, partial = stubuddy.source_records(identity, ref)
+            person = ({"userId": user_id, "accountGeneration": user_generation}
+                      if user_id is not None and user_generation is not None else
+                      {"userId": str(account_id), "accountGeneration": identity.rsplit(":", 1)[-1]})
             taxonomy = taxonomy_snapshot()
             scope = {"taskId": "student-graph-read", "operationId": "student-graph-read",
                      "taskKind": "extract", "purpose": "memory_extraction",
-                     "subject": {"userId": str(account_id), "accountGeneration": identity.rsplit(":", 1)[-1]},
+                     "subject": person,
                      "authorizedSessionRefs": [ref], "sourceWatermarks": {ref: len(raw_events)},
                      "taxonomyVersion": taxonomy["taxonomyVersion"], "taxonomyHash": taxonomy["taxonomyHash"],
                      "callBudget": {"maxCalls": 1, "maxReferences": 64, "maxResultBytes": 32768}}
@@ -292,7 +357,9 @@ def _graph_evidence(record: dict[str, Any], account_id: int | None, identity: st
                     sessions: dict[str, dict[str, Any]], *, connection=None,
                     verified_cache: dict[tuple, dict[str, dict[str, Any]] | None] | None = None,
                     source_read_cache: dict | None = None,
-                    verify_memory_digests: bool = True):
+                    verify_memory_digests: bool = True,
+                    user_id: str | None = None,
+                    user_generation: str | None = None):
     graph = record.get("entityGraph")
     if not isinstance(graph, dict) or not isinstance(graph.get("evidenceSpans"), list) or not graph["evidenceSpans"]:
         return None
@@ -307,6 +374,9 @@ def _graph_evidence(record: dict[str, Any], account_id: int | None, identity: st
         person = sessions[source_sessions[0]]["meta"]["subject"]
     elif account_id is not None and subject_key("student", account_id, connection) == identity:
         person = {"userId": str(account_id), "accountGeneration": identity.rsplit(":", 1)[-1]}
+    elif (isinstance(user_id, str) and user_id and isinstance(user_generation, str)
+          and user_generation):
+        person = {"userId": user_id, "accountGeneration": user_generation}
     else:
         return None
     scope_watermarks = {ref: watermarks.get(ref, sessions[ref]["watermark"]) for ref in source_sessions}
@@ -594,7 +664,8 @@ def _context_refs(sessions: dict[str, dict[str, Any]], memories: dict[str, dict[
 
 
 def _accepted_is_valid(item: dict[str, Any], memories: dict[str, dict[str, Any]], connection,
-                       account_id: int) -> bool:
+                       account_id: int | None, *, user_id: str | None = None,
+                       user_generation: str | None = None) -> bool:
     event = item["event"]
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     target = payload.get("target") if isinstance(payload.get("target"), dict) else {}
@@ -602,15 +673,24 @@ def _accepted_is_valid(item: dict[str, Any], memories: dict[str, dict[str, Any]]
     node_id = target.get("nodeInstanceId")
     if not _ref(submission_id) or not _ref(node_id):
         return False
+    if account_id is None:
+        if (not isinstance(user_id, str) or not user_id
+                or not isinstance(user_generation, str) or not user_generation):
+            return False
+        owner_predicate = "i.student_account_id IS NULL AND i.receiver_user_id=? AND i.receiver_user_generation=?"
+        owner_params = (user_id, user_generation)
+    else:
+        owner_predicate = "i.student_account_id=?"
+        owner_params = (int(account_id),)
     row = connection.execute(
-        """SELECT s.payload_snapshot, s.memory_fill_json, s.status, s.attempt_no,
+        f"""SELECT s.payload_snapshot, s.memory_fill_json, s.status, s.attempt_no,
                   n.attempt_no AS current_attempt_no, n.attempt_reset_no,
                   i.id AS flow_instance_id
            FROM node_submissions s
            JOIN node_instances n ON n.id=s.node_instance_id
            JOIN flow_instances i ON i.id=n.flow_instance_id
-           WHERE s.id=? AND n.id=? AND i.student_account_id=?""",
-        (submission_id, node_id, int(account_id)),
+           WHERE s.id=? AND n.id=? AND {owner_predicate}""",
+        (submission_id, node_id, *owner_params),
     ).fetchone()
     if (row is None or row["status"] in {"rejected", "deleted", "cancelled", "superseded"}
             or row["attempt_no"] != row["current_attempt_no"]
@@ -634,11 +714,19 @@ def _accepted_is_valid(item: dict[str, Any], memories: dict[str, dict[str, Any]]
         if (not isinstance(target.get("fileSha256"), str)
                 or target.get("fileSha256") != file_metadata.get("fileSha256")):
             return False
-        uploaded_file = connection.execute(
-            """SELECT sha256 FROM student_uploaded_files
-               WHERE submission_id=? AND node_instance_id=? AND student_account_id=?""",
-            (submission_id, node_id, int(account_id)),
-        ).fetchone()
+        if account_id is None:
+            uploaded_file = connection.execute(
+                """SELECT sha256 FROM receiver_uploaded_files
+                   WHERE submission_id=? AND node_instance_id=?
+                     AND receiver_user_id=? AND receiver_user_generation=?""",
+                (submission_id, node_id, user_id, user_generation),
+            ).fetchone()
+        else:
+            uploaded_file = connection.execute(
+                """SELECT sha256 FROM student_uploaded_files
+                   WHERE submission_id=? AND node_instance_id=? AND student_account_id=?""",
+                (submission_id, node_id, int(account_id)),
+            ).fetchone()
         if uploaded_file is None or uploaded_file["sha256"] != target.get("fileSha256"):
             return False
 
@@ -770,7 +858,8 @@ def _replay_layout(groups: list[dict[str, Any]], evaluated: datetime, coverage: 
 
 def _relatedness(sessions: dict[str, dict[str, Any]], nodes: dict[str, dict[str, Any]], accepted_events: list[dict[str, Any]],
                  memories: dict[str, dict[str, Any]], event_index: dict[str, dict[str, Any]], connection,
-                 account_id: int, evaluated: datetime):
+                 account_id: int | None, evaluated: datetime, *, user_id: str | None = None,
+                 user_generation: str | None = None):
     canonical_by_session: dict[str, set[str]] = {ref: set() for ref in sessions}
     weights: dict[str, float] = {}
     taxonomy = taxonomy_snapshot()
@@ -807,7 +896,9 @@ def _relatedness(sessions: dict[str, dict[str, Any]], nodes: dict[str, dict[str,
                 if isinstance(event_ref, str):
                     accepted_event_statuses[event_ref] = "pending"
                 continue
-            if not _accepted_is_valid(item, memories, connection, account_id=account_id):
+            if not _accepted_is_valid(
+                    item, memories, connection, account_id=account_id,
+                    user_id=user_id, user_generation=user_generation):
                 invalid_pairs.add((first, second))
                 if isinstance(event_ref, str):
                     accepted_event_statuses[event_ref] = "unverified"
@@ -933,6 +1024,8 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
             account_id = unified_session["accountId"] if unified_session["accountType"] == "student" else None
         else:
             identity = subject_key("student", account_id, connection)
+        canonical_user_id = unified_session.get("userId") if unified_session is not None else None
+        canonical_user_generation = unified_session.get("userGeneration") if unified_session is not None else None
         if tx.get(f"subjects/{identity}/profile", {}).get("enabled", True) is False:
             raise GraphProjectionError("memory_disabled", 403)
         prefix = f"subjects/{identity}/memories/"
@@ -948,7 +1041,10 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
             row["memoryRef"] = ref
             memories[ref] = row
             memory_rows.append(row)
-        sessions = _load_sessions(account_id, identity, memory_rows, connection)
+        sessions = _load_sessions(
+            account_id, identity, memory_rows, connection,
+            user_id=canonical_user_id, user_generation=canonical_user_generation,
+        )
         for ref, row in tuple(memories.items()):
             if (row.get("sourceType") == "unified_task_extraction"
                     and not set(row.get("sourceSessionRefs", ())) <= sessions.keys()):
@@ -971,8 +1067,11 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
             graph = row.get("entityGraph")
             if content.get("category") not in {"entity", "fact"} or not isinstance(graph, dict):
                 continue
-            verified = _graph_evidence(row, account_id, identity, sessions, connection=connection,
-                                       verified_cache=verified_evidence, source_read_cache=source_read_cache)
+            verified = _graph_evidence(
+                row, account_id, identity, sessions, connection=connection,
+                verified_cache=verified_evidence, source_read_cache=source_read_cache,
+                user_id=canonical_user_id, user_generation=canonical_user_generation,
+            )
             if verified is None:
                 graph_coverage_partial = True
                 graph_partial_sessions.update(_source_sessions(row))
@@ -1019,9 +1118,11 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
                 continue
             relation_record = {**relation, "sourceSessionRefs": relation_graph.get("sourceSessionRefs", []),
                                "entityGraph": relation_graph}
-            if _graph_evidence(relation_record, account_id, identity, sessions, connection=connection,
-                               verified_cache=verified_evidence, source_read_cache=source_read_cache,
-                               verify_memory_digests=False) is None:
+            if _graph_evidence(
+                    relation_record, account_id, identity, sessions, connection=connection,
+                    verified_cache=verified_evidence, source_read_cache=source_read_cache,
+                    verify_memory_digests=False, user_id=canonical_user_id,
+                    user_generation=canonical_user_generation) is None:
                 graph_coverage_partial = True
                 graph_partial_sessions.update(_source_sessions(relation_record))
                 continue
@@ -1041,13 +1142,21 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
         for refs in evidence_refs_by_event.values():
             refs.sort()
         contexts, accepted = _context_refs(sessions, memories, nodes_by_memory, relations, event_index)
-        sql_pending = connection.execute(
-            """SELECT event_id, flow_instance_id, event_type, occurred_at, created_at, payload_json
-               FROM memory_flow_event_outbox WHERE student_account_id=? AND status='pending'""",
-            (account_id,),
-        ).fetchall()
+        if canonical_user_id is not None and canonical_user_generation is not None:
+            sql_pending = connection.execute(
+                """SELECT event_id, flow_instance_id, event_type, occurred_at, created_at, payload_json
+                   FROM memory_flow_event_outbox
+                   WHERE status='pending' AND user_id=? AND user_generation=?""",
+                (canonical_user_id, canonical_user_generation),
+            ).fetchall()
+        else:
+            sql_pending = connection.execute(
+                """SELECT event_id, flow_instance_id, event_type, occurred_at, created_at, payload_json
+                   FROM memory_flow_event_outbox WHERE student_account_id=? AND status='pending'""",
+                (account_id,),
+            ).fetchall()
         pending_flow_ids = {row["flow_instance_id"] for row in sql_pending}
-        sql_graph_revision = connection.execute(
+        sql_graph_revision = None if canonical_user_id is not None else connection.execute(
             "SELECT graph_revision FROM student_memory_graph_revisions WHERE student_account_id=?",
             (account_id,),
         ).fetchone()
@@ -1149,7 +1258,8 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
             graph["projectionRevision"] = _hash({key: graph[key] for key in ("entityRefs", "candidateRefs", "relationRefs", "contextRefs")})
         node_values = sorted(nodes_by_ref.values(), key=lambda item: (item["kind"], item.get("entityRef") or item.get("candidateRef")))
         session_relations, accepted_event_statuses = _relatedness(
-            sessions, nodes_by_ref, accepted, memories, event_index, connection, account_id, evaluated)
+            sessions, nodes_by_ref, accepted, memories, event_index, connection, account_id, evaluated,
+            user_id=canonical_user_id, user_generation=canonical_user_generation)
         stats = _empty_stats()
         stats["sessionCount"] = len(session_graphs)
         stats["entityCount"] = sum(1 for node in node_values if node["kind"] == "entity")
@@ -1159,14 +1269,24 @@ def _build_projection(account_id: int | None, *, as_of: datetime | None = None, 
         stats["contextReferenceCount"] = sum(len(items) for items in contexts.values())
         coverage_status = "partial" if (sql_pending or owner_graph_pending or graph_coverage_partial
                           or any(item["coverage"] != "complete" for item in sessions.values())) else "complete"
-        submission_rows = connection.execute(
-            """SELECT s.id,s.status,s.attempt_no,s.payload_snapshot,s.memory_fill_json,s.submitted_at,
-                      n.attempt_no AS current_attempt_no,n.attempt_reset_no,i.id AS flow_instance_id
-               FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
-               JOIN flow_instances i ON i.id=n.flow_instance_id
-               WHERE i.student_account_id=? ORDER BY s.id""",
-            (account_id,),
-        ).fetchall()
+        if canonical_user_id is not None and canonical_user_generation is not None:
+            submission_rows = connection.execute(
+                """SELECT s.id,s.status,s.attempt_no,s.payload_snapshot,s.memory_fill_json,s.submitted_at,
+                          n.attempt_no AS current_attempt_no,n.attempt_reset_no,i.id AS flow_instance_id
+                   FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
+                   JOIN flow_instances i ON i.id=n.flow_instance_id
+                   WHERE i.receiver_user_id=? AND i.receiver_user_generation=? ORDER BY s.id""",
+                (canonical_user_id, canonical_user_generation),
+            ).fetchall()
+        else:
+            submission_rows = connection.execute(
+                """SELECT s.id,s.status,s.attempt_no,s.payload_snapshot,s.memory_fill_json,s.submitted_at,
+                          n.attempt_no AS current_attempt_no,n.attempt_reset_no,i.id AS flow_instance_id
+                   FROM node_submissions s JOIN node_instances n ON n.id=s.node_instance_id
+                   JOIN flow_instances i ON i.id=n.flow_instance_id
+                   WHERE i.student_account_id=? ORDER BY s.id""",
+                (account_id,),
+            ).fetchall()
         source_state = {
             "identity": identity, "taxonomyHash": taxonomy_snapshot()["taxonomyHash"],
             "policyVersion": POLICY_VERSION,

@@ -278,6 +278,12 @@ Excel 记忆填写的 canonical 接收者目标现在同时保存流程发布者
 
 新增隔离 SQLite 回归覆盖 canonical 来源允许、跨代次拒绝、历史版本集合、一致性 scope 主体传递和撤权后的 Session 拒绝，6 项通过。修改模块 `py_compile` 与 `git diff --check` 通过。V3 一致性广测仍有 10 项在既有测试夹具的 `candidate_epoch/save_progress` 初始化处失败，未将其记为本切片回归；真实模型、worker、浏览器和部署链路仍未验收。
 
+## 26. 2026-12-29 图谱 Session 的 canonical 接收者发现
+
+图谱投影在接收者没有历史学生外键时，现在按 `receiver_user_id + receiver_user_generation` 查询 active bound assignment，并把规范用户对传入 Session、证据和提交回执校验。已有学生外键的统一主体也会在图谱 Session 读取时复核绑定状态；名单撤权后不再沿旧 FK 枚举或确认已接受的提交。待处理 outbox 与提交摘要在 canonical 用户路径按规范用户对读取，旧学生图谱修订表继续作为兼容路径。
+
+图谱投影新增 7 项定向回归，包含 canonical Session 枚举、撤权阻断和无旧 FK 的 accepted-use 提交校验，连同图谱缓存组共 21 项通过。修改模块 `py_compile` 与 `git diff --check` 通过，现有 `FURB162` 时间解析提示未改变。未启动图谱 worker、模型或服务器。
+
 ## 24. 2026-12-29 剩余实现工作与验收边界
 
 当前工作已经拆成两类。仍需编码的范围包括流程名单和分组的规范发布者授权、助手/观察/前端能力上下文、通知与 AstrBot 主体、账号安全和管理边界，以及历史记忆来源、Session 回填和图谱闭环。具体文件、接口边界和逐项交付条件见 [统一用户剩余实现计划](superpowers/plans/2026-12-29-unified-user-implementation-backlog.md)。
