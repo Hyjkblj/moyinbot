@@ -61,7 +61,7 @@ def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: 
         try:
             _, owner_id = subject_identity(rules_owner["subjectKey"])
         except (KeyError, TypeError, ValueError):
-            owner_id = context["targetIdentity"].get("owner_id")
+            owner_id = (context.get("targetIdentity") or {}).get("owner_id")
     expected_user = (rules_owner.get("ownerUserId"), rules_owner.get("ownerUserGeneration"))
     start, end = _day(rule["periodStart"]), _day(rule["periodEnd"])
     records = []
