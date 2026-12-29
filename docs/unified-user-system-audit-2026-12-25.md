@@ -269,3 +269,5 @@
 工作流管理中的手工审核批准现在传递完整流程 actor，并在同一 SQL 快照中按 `publisher_user_id + publisher_user_generation` 校验流程发布者。旧 owner 字段只保留未迁移流程的兼容回退，审核审计记录使用规范 `userId`。一致性审核、动态内容和表单预填的历史来源查询也携带发布者规范用户对，跨发布者来源在未明确允许时会被拒绝。上述代码切片通过修改模块 `py_compile` 与 `git diff --check`，未运行产品测试、模型、浏览器或部署验收。
 
 Excel 记忆填写的 canonical 接收者目标现在同时保存流程发布者规范用户对，并将其传递到工作簿预填来源授权，避免 canonical 任务只能读取尚未迁移的旧 owner 来源。该补丁通过 `py_compile` 与 `git diff --check`，真实工作簿、浏览器下载和 worker 重试仍待验收。
+
+教师材料库、版本材料下载和节点材料下载现在同时读取 `student_uploaded_files` 与 `receiver_uploaded_files`，并复用当前流程发布者及有效接收名单授权。统一接收者没有历史学生外键时，其已提交文件仍可进入同一材料结果。代码通过 `py_compile` 与 `git diff --check`，真实存储和浏览器链路仍待验收。

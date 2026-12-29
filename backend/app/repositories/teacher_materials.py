@@ -152,16 +152,42 @@ def list_teacher_material_library(
                  AND {student_roster_match_sql()}
                  AND r.status = 'active'
                 WHERE v.id IN ({placeholders})
-                  AND v.status = 'published'
-                  AND f.status = 'published'
-                  AND {owner_predicate}
-                  AND a.account_kind = 'normal'
+                  AND v.status = 'published' AND f.status = 'published'
+                  AND {owner_predicate} AND a.account_kind = 'normal'
                   AND s.attempt_no = n.attempt_no
                   AND s.status IN (?, ?, ?, ?)
-                ORDER BY v.id, n.node_key, a.student_no,
-                         u.display_order, u.created_at, u.id
+                UNION ALL
+                SELECT v.id AS version_id, n.node_key,
+                       r.id AS roster_entry_id,
+                       COALESCE(t.employee_no, '') AS student_no, r.name,
+                       u.id AS file_id, u.original_name, u.content_type,
+                       u.size_bytes, u.created_at, u.display_order,
+                       s.submitted_at, s.status AS submission_status
+                FROM receiver_uploaded_files u
+                JOIN node_submissions s ON s.id = u.submission_id
+                JOIN node_instances n ON n.id = s.node_instance_id
+                JOIN flow_instances i ON i.id = n.flow_instance_id
+                JOIN flow_versions v ON v.id = i.flow_version_id
+                JOIN flows f ON f.id = v.flow_id
+                JOIN flow_roster_entries r
+                  ON r.id = i.assignment_id AND r.flow_id = f.id
+                 AND r.status = 'active' AND r.binding_state = 'bound'
+                 AND r.receiver_user_id = i.receiver_user_id
+                 AND r.receiver_user_generation = i.receiver_user_generation
+                LEFT JOIN teacher_accounts t
+                  ON t.user_id = i.receiver_user_id
+                 AND t.user_generation = i.receiver_user_generation
+                 AND t.status = 'active'
+                WHERE v.id IN ({placeholders})
+                  AND v.status = 'published' AND f.status = 'published'
+                  AND {owner_predicate} AND i.student_account_id IS NULL
+                  AND s.attempt_no = n.attempt_no
+                  AND s.status IN (?, ?, ?, ?)
+                ORDER BY version_id, node_key, student_no,
+                         display_order, created_at, file_id
                 """,
-                (*version_ids, *owner_args, *CURRENT_MATERIAL_STATUSES),
+                (*version_ids, *owner_args, *CURRENT_MATERIAL_STATUSES,
+                 *version_ids, *owner_args, *CURRENT_MATERIAL_STATUSES),
             ).fetchall()
 
         from app.repositories.effective_files import effective_files
@@ -260,15 +286,31 @@ def get_teacher_material_library_file(
               ON r.flow_id = f.id
              AND {student_roster_match_sql()}
              AND r.status = 'active'
-            WHERE u.id = ?
-              AND {owner_predicate}
-              AND f.status = 'published'
-              AND v.status = 'published'
-              AND a.account_kind = 'normal'
-              AND s.attempt_no = n.attempt_no
+            WHERE u.id = ? AND {owner_predicate}
+              AND f.status = 'published' AND v.status = 'published'
+              AND a.account_kind = 'normal' AND s.attempt_no = n.attempt_no
+              AND s.status IN (?, ?, ?, ?)
+            UNION ALL
+            SELECT u.id AS file_id, u.original_name, u.storage_key,
+                   n.node_key, v.config_snapshot
+            FROM receiver_uploaded_files u
+            JOIN node_submissions s ON s.id = u.submission_id
+            JOIN node_instances n ON n.id = s.node_instance_id
+            JOIN flow_instances i ON i.id = n.flow_instance_id
+            JOIN flow_versions v ON v.id = i.flow_version_id
+            JOIN flows f ON f.id = v.flow_id
+            JOIN flow_roster_entries r
+              ON r.id = i.assignment_id AND r.flow_id = f.id
+             AND r.status = 'active' AND r.binding_state = 'bound'
+             AND r.receiver_user_id = i.receiver_user_id
+             AND r.receiver_user_generation = i.receiver_user_generation
+            WHERE u.id = ? AND {owner_predicate}
+              AND f.status = 'published' AND v.status = 'published'
+              AND i.student_account_id IS NULL AND s.attempt_no = n.attempt_no
               AND s.status IN (?, ?, ?, ?)
             """,
-            (file_id, *owner_args, *CURRENT_MATERIAL_STATUSES),
+            (file_id, *owner_args, *CURRENT_MATERIAL_STATUSES,
+             file_id, *owner_args, *CURRENT_MATERIAL_STATUSES),
         ).fetchone()
         if row is not None:
             from app.repositories.effective_files import effective_files
@@ -335,12 +377,32 @@ def get_version_materials(
             JOIN node_instances n ON n.id = s.node_instance_id
             JOIN flow_instances i ON i.id = n.flow_instance_id
             JOIN student_accounts a ON a.id = i.student_account_id
-            WHERE i.flow_version_id = ?
+            WHERE i.flow_version_id = ? AND s.attempt_no = n.attempt_no
+              AND s.status IN (?, ?, ?, ?) {node_filter}
+            UNION ALL
+            SELECT u.id AS file_id, u.original_name, u.storage_key,
+                   u.display_order, u.created_at, n.node_key,
+                   COALESCE(t.employee_no, '') AS student_no, r.name AS student_name
+            FROM receiver_uploaded_files u
+            JOIN node_submissions s ON s.id = u.submission_id
+            JOIN node_instances n ON n.id = s.node_instance_id
+            JOIN flow_instances i ON i.id = n.flow_instance_id
+            JOIN flow_versions v ON v.id = i.flow_version_id
+            JOIN flow_roster_entries r
+              ON r.id = i.assignment_id AND r.flow_id = v.flow_id
+             AND r.status = 'active' AND r.binding_state = 'bound'
+             AND r.receiver_user_id = i.receiver_user_id
+             AND r.receiver_user_generation = i.receiver_user_generation
+            LEFT JOIN teacher_accounts t
+              ON t.user_id = i.receiver_user_id
+             AND t.user_generation = i.receiver_user_generation
+             AND t.status = 'active'
+            WHERE i.flow_version_id = ? AND i.student_account_id IS NULL
               AND s.attempt_no = n.attempt_no
-              AND s.status IN (?, ?, ?, ?)
-              {node_filter}
+              AND s.status IN (?, ?, ?, ?) {node_filter}
             """,
-            tuple(parameters),
+            (*parameters, version_id, *CURRENT_MATERIAL_STATUSES,
+             *(([node_key] if node_key is not None else []))),
         ).fetchall()
 
         from app.repositories.effective_files import effective_files
@@ -389,14 +451,26 @@ def get_node_instance_materials(
         owner_predicate, owner_args = _publisher_scope(teacher_id)
         context = connection.execute(
             f"""
-            SELECT n.node_key, n.attempt_no, a.student_no, a.name AS student_name,
+            SELECT n.node_key, n.attempt_no,
+                   COALESCE(a.student_no, t.employee_no, '') AS student_no,
+                   COALESCE(a.name, t.name, r.name) AS student_name,
                    v.id AS version_id, v.config_snapshot, f.name AS flow_name
             FROM node_instances n
             JOIN flow_instances i ON i.id = n.flow_instance_id
-            JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             JOIN flows f ON f.id = v.flow_id
+            LEFT JOIN student_accounts a ON a.id = i.student_account_id
+            LEFT JOIN teacher_accounts t
+              ON t.user_id = i.receiver_user_id
+             AND t.user_generation = i.receiver_user_generation
+             AND t.status = 'active'
+            LEFT JOIN flow_roster_entries r
+              ON r.id = i.assignment_id AND r.flow_id = f.id
+             AND r.status = 'active' AND r.binding_state = 'bound'
+             AND r.receiver_user_id = i.receiver_user_id
+             AND r.receiver_user_generation = i.receiver_user_generation
             WHERE n.id = ? AND v.status = 'published' AND ({owner_predicate})
+              AND (a.id IS NOT NULL OR r.id IS NOT NULL)
             """,
             (node_instance_id, *owner_args),
         ).fetchone()
@@ -414,9 +488,17 @@ def get_node_instance_materials(
             JOIN student_uploaded_files u ON u.submission_id = s.id
             WHERE s.node_instance_id = ? AND s.attempt_no = ?
               AND s.status IN (?, ?, ?, ?)
-            ORDER BY u.display_order, u.created_at, u.id
+            UNION ALL
+            SELECT u.id AS file_id, u.original_name, u.storage_key,
+                   u.display_order, u.created_at
+            FROM node_submissions s
+            JOIN receiver_uploaded_files u ON u.submission_id = s.id
+            WHERE s.node_instance_id = ? AND s.attempt_no = ?
+              AND s.status IN (?, ?, ?, ?)
+            ORDER BY display_order, created_at, file_id
             """,
-            (node_instance_id, int(context["attempt_no"]), *CURRENT_MATERIAL_STATUSES),
+            (node_instance_id, int(context["attempt_no"]), *CURRENT_MATERIAL_STATUSES,
+             node_instance_id, int(context["attempt_no"]), *CURRENT_MATERIAL_STATUSES),
         ).fetchall()
 
         from app.repositories.effective_files import effective_files
