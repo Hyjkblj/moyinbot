@@ -12,6 +12,24 @@ from app.domain.memory_consistency import private_submission
 CURRENT_MATERIAL_STATUSES = ("reviewing", "approved", "rejected", "audit_error")
 
 
+def _publisher_scope(owner: int | str | dict[str, object]) -> tuple[str, tuple[object, ...]]:
+    """Scope flow reads by publisher pair, with only a typed teacher fallback."""
+    if isinstance(owner, dict):
+        user_id = owner.get("userId")
+        generation = owner.get("userGeneration")
+        if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
+            account_id = owner.get("accountId")
+            if owner.get("accountType") == "teacher" and account_id is not None:
+                return (
+                    "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+                    "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+                    (user_id, generation, str(account_id)),
+                )
+            return "f.publisher_user_id=? AND f.publisher_user_generation=?", (user_id, generation)
+        return "1=0", ()
+    return "f.publisher_user_id IS NULL AND f.owner_id=?", (str(owner),)
+
+
 class TeacherMaterialSelectionError(ValueError):
     pass
 
@@ -95,19 +113,20 @@ def _material_nodes(config: dict[str, object]) -> list[dict[str, object]]:
 
 
 def list_teacher_material_library(
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
 ) -> tuple[TeacherMaterialLibraryFlow, ...]:
     with get_connection() as connection:
+        owner_predicate, owner_args = _publisher_scope(teacher_id)
         version_rows = connection.execute(
-            """
+            f"""
             SELECT f.id AS flow_id, f.name, f.created_at,
                    v.id AS version_id, v.config_snapshot
             FROM flows f
             JOIN flow_versions v ON v.flow_id = f.id AND v.status = 'published'
-            WHERE f.owner_id = ? AND f.status = 'published'
+            WHERE {owner_predicate} AND f.status = 'published'
             ORDER BY f.created_at DESC
             """,
-            (str(teacher_id),),
+            owner_args,
         ).fetchall()
         version_ids = [str(row["version_id"]) for row in version_rows]
         configurations = {key: version_config(connection, key) for key in version_ids}
@@ -135,14 +154,14 @@ def list_teacher_material_library(
                 WHERE v.id IN ({placeholders})
                   AND v.status = 'published'
                   AND f.status = 'published'
-                  AND f.owner_id = ?
+                  AND {owner_predicate}
                   AND a.account_kind = 'normal'
                   AND s.attempt_no = n.attempt_no
                   AND s.status IN (?, ?, ?, ?)
                 ORDER BY v.id, n.node_key, a.student_no,
                          u.display_order, u.created_at, u.id
                 """,
-                (*version_ids, str(teacher_id), *CURRENT_MATERIAL_STATUSES),
+                (*version_ids, *owner_args, *CURRENT_MATERIAL_STATUSES),
             ).fetchall()
 
         from app.repositories.effective_files import effective_files
@@ -222,9 +241,10 @@ def list_teacher_material_library(
 
 def get_teacher_material_library_file(
     file_id: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
 ) -> TeacherMaterialLibraryDownload:
     with get_connection() as connection:
+        owner_predicate, owner_args = _publisher_scope(teacher_id)
         row = connection.execute(
             f"""
             SELECT u.id AS file_id, u.original_name, u.storage_key,
@@ -241,14 +261,14 @@ def get_teacher_material_library_file(
              AND {student_roster_match_sql()}
              AND r.status = 'active'
             WHERE u.id = ?
-              AND f.owner_id = ?
+              AND {owner_predicate}
               AND f.status = 'published'
               AND v.status = 'published'
               AND a.account_kind = 'normal'
               AND s.attempt_no = n.attempt_no
               AND s.status IN (?, ?, ?, ?)
             """,
-            (file_id, str(teacher_id), *CURRENT_MATERIAL_STATUSES),
+            (file_id, *owner_args, *CURRENT_MATERIAL_STATUSES),
         ).fetchone()
         if row is not None:
             from app.repositories.effective_files import effective_files
@@ -271,18 +291,19 @@ def get_teacher_material_library_file(
 
 def get_version_materials(
     version_id: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
     node_key: str | None = None,
 ) -> TeacherMaterialSelection:
     with get_connection() as connection:
+        owner_predicate, owner_args = _publisher_scope(teacher_id)
         version = connection.execute(
-            """
+            f"""
             SELECT v.config_snapshot, f.name
             FROM flow_versions v
             JOIN flows f ON f.id = v.flow_id
-            WHERE v.id = ? AND v.status = 'published' AND f.owner_id = ?
+            WHERE v.id = ? AND v.status = 'published' AND ({owner_predicate})
             """,
-            (version_id, str(teacher_id)),
+            (version_id, *owner_args),
         ).fetchone()
         if version is None:
             raise KeyError(version_id)
@@ -362,11 +383,12 @@ def get_version_materials(
 
 def get_node_instance_materials(
     node_instance_id: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
 ) -> TeacherMaterialSelection:
     with get_connection() as connection:
+        owner_predicate, owner_args = _publisher_scope(teacher_id)
         context = connection.execute(
-            """
+            f"""
             SELECT n.node_key, n.attempt_no, a.student_no, a.name AS student_name,
                    v.id AS version_id, v.config_snapshot, f.name AS flow_name
             FROM node_instances n
@@ -374,9 +396,9 @@ def get_node_instance_materials(
             JOIN student_accounts a ON a.id = i.student_account_id
             JOIN flow_versions v ON v.id = i.flow_version_id
             JOIN flows f ON f.id = v.flow_id
-            WHERE n.id = ? AND v.status = 'published' AND f.owner_id = ?
+            WHERE n.id = ? AND v.status = 'published' AND ({owner_predicate})
             """,
-            (node_instance_id, str(teacher_id)),
+            (node_instance_id, *owner_args),
         ).fetchone()
         if context is None:
             raise KeyError(node_instance_id)

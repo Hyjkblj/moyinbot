@@ -15,6 +15,30 @@ class NodeParametersConflict(ValueError):
     pass
 
 
+def _publisher_scope(owner):
+    """Scope published-node access by publisher pair and typed legacy owner."""
+    if isinstance(owner, dict):
+        user_id = owner.get("userId")
+        generation = owner.get("userGeneration")
+        if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
+            account_id = owner.get("accountId")
+            if owner.get("accountType") == "teacher" and account_id is not None:
+                return (
+                    "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+                    "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+                    (user_id, generation, str(account_id)),
+                )
+            return "f.publisher_user_id=? AND f.publisher_user_generation=?", (user_id, generation)
+        return "1=0", ()
+    return "f.publisher_user_id IS NULL AND f.owner_id=?", (str(owner),)
+
+
+def _actor_id(owner):
+    if isinstance(owner, dict):
+        return str(owner.get("userId") or owner.get("accountId") or owner.get("id") or "unknown")
+    return str(owner)
+
+
 def apply_node_parameters(connection, flow_id, config, *, version_id=None, preview=False):
     if preview:
         return
@@ -44,9 +68,10 @@ def stored_draft(connection, flow_id, config):
 
 def published_node(connection, flow_id, node_key, teacher_id, kind):
     from app.repositories.flow_runtime_state import version_config
-    version = connection.execute('''SELECT v.id FROM flow_versions v JOIN flows f ON f.id = v.flow_id
-        WHERE f.id = ? AND f.owner_id = ? AND f.kind = 'normal' AND f.status != 'archived' AND v.status = 'published'
-        ORDER BY v.version_no DESC LIMIT 1''', (flow_id, str(teacher_id))).fetchone()
+    owner_predicate, owner_args = _publisher_scope(teacher_id)
+    version = connection.execute(f'''SELECT v.id FROM flow_versions v JOIN flows f ON f.id = v.flow_id
+        WHERE f.id = ? AND ({owner_predicate}) AND f.kind = 'normal' AND f.status != 'archived' AND v.status = 'published'
+        ORDER BY v.version_no DESC LIMIT 1''', (flow_id, *owner_args)).fetchone()
     if version:
         config = version_config(connection, version['id'])
         for node in config['nodes']:
@@ -100,12 +125,12 @@ def update_node_parameters(flow_id, node_key, teacher_id, expected_generation, p
             validate_content_assets(connection, flow_id, config)
             validate_announcement_files(connection, flow_id, config)
         after = {'generation': before['generation'] + 1, 'params': params}
-        save_node(connection, flow_id, node_key, params, 'parameters', teacher_id,
+        save_node(connection, flow_id, node_key, params, 'parameters', _actor_id(teacher_id),
                   after['generation'], now=now)
         connection.execute('''INSERT INTO audit_logs
             (actor_id, action, entity_type, entity_id, before_data, after_data, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)''',
-            (str(teacher_id), 'form_parameters_updated' if kind == 'form' else 'node_parameters_updated',
+            (_actor_id(teacher_id), 'form_parameters_updated' if kind == 'form' else 'node_parameters_updated',
              'node_form_parameters' if kind == 'form' else 'flow_node',
              f'{flow_id}:{node_key}', json.dumps(before, ensure_ascii=False),
              json.dumps(after, ensure_ascii=False), now))
