@@ -90,7 +90,7 @@
 
 本轮已把旧兼容 subject 与历史 `user:{uid}:{generation}` 纳入统一别名解析、extension purge/deletion summary，并将 canonical memory 队列、apply、outbox 纳入 SQL 删除图。旧物理表继续作为兼容适配器，不改变规范用户和代次的授权语义。
 
-仍需服务器级真实删除、恢复、OSS 清理和跨代次故障注入验证，才能关闭本项。
+服务器级临时数据库验收已覆盖真实 JSON owner、删除预览/启动、SQL 行删除后墓碑别名清理，以及旧代次恢复禁用和新代次隔离。仍需真实 OSS 清理、含文件和在途作业的完整删除/恢复链路验证，才能关闭本项。
 
 ### P2-01：创建、模型连接、选人与预览存在旧身份前提
 
@@ -215,3 +215,9 @@
 本轮补齐主体命名空间和删除覆盖：统一主体解析器返回旧兼容 subject 与历史 `user:{userId}:{userGeneration}` 别名；extension deletion summary、purge projection 和恢复清理同时匹配两种 key，避免旧 Excel job/receipt 在 `user:` 命名空间残留。SQL 删除 scope 增加 canonical memory prefill、fill operation、apply job、memory outbox，并继续通过 node instance → flow instance → assignment 的 owner 图删除 receiver 文件和模板回执。
 
 私有任务、统一云盘、记忆操作相关 47 项测试通过；新增 SQL 删除后墓碑别名、投影清理和维护扫描回归 3 项通过，恢复围栏及 gateway 相关用例在隔离重跑中通过。修改模块 `py_compile`/`git diff --check` 通过。真实删除、恢复、OSS 清理和跨代次故障注入仍需服务器级验收，P1-05 不标记全量关闭。
+
+## 14. 2026-12-29 P1-05 服务器级删除屏障复演
+
+在临时 SQLite 数据库和单个 JSON owner 进程中复演了删除流程：旧 `user:{userId}:{userGeneration}` 记录进入 deletion preview，删除启动后 SQL 账号行被移除；owner 重启时仍凭墓碑别名清理旧 subject 记录、回执，并保留 `purged` 删除屏障。随后恢复同一旧创建代次，`enforce_restore_fences` 将账号禁用；使用同一数字 ID 但新创建代次重新建立账号时，旧墓碑不影响新代次。
+
+该复演只使用本地临时数据，未连接生产 OSS，也未覆盖含真实文件、在途上传和失败重试的完整服务器链路。P1-05 继续保持未全量关闭。
