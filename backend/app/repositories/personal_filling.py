@@ -235,13 +235,11 @@ def put_filling_rules(flow_id: str, version_id: str, owner: Owner, payload: dict
 
 def notification_rules(connection, flow_id: str, version_id: str) -> dict:
     """Read rules inside an authenticated local JSON command."""
-    debug_file = open('/tmp/moyin-personal-debug', 'a', encoding='utf-8')
     row = connection.execute(
         "SELECT owner_id,publisher_user_id,publisher_user_generation FROM flows WHERE id=?",
         (flow_id,),
     ).fetchone()
     if row is None:
-        debug_file.write('no-row\\n'); debug_file.close()
         return {}
     subject = None
     if row["publisher_user_id"] and row["publisher_user_generation"]:
@@ -275,8 +273,6 @@ def notification_rules(connection, flow_id: str, version_id: str) -> dict:
         if version and version["version_no"] == draft.get("targetVersionNo"):
             document = draft
     document = document or {}
-    debug_file.write(repr((flow_id, version_id, subject, legacy_subject, document)) + '\\n')
-    debug_file.close()
     return document if document.get("flowId", flow_id) == flow_id else {}
 
 
