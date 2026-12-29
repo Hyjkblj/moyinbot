@@ -82,7 +82,8 @@ def prepare(context: dict, audience: str, account_id: int, question: str = "",
     if context["kind"] == "student_node" and snapshot["referencesAllowed"]:
         try:
             preview, source_fingerprint = student_filling_snapshot(
-                context["nodeInstanceId"], account_id, context.get("fieldIds") or None)
+                context["nodeInstanceId"], account_id, context.get("fieldIds") or None,
+                **({"user_id": user_id, "user_generation": user_generation} if user_id else {}))
             for item in preview["items"]:
                 snapshot["facts"].append({
                     "id": "ref-" + item["fieldId"], "label": item["fieldLabel"],
@@ -98,7 +99,9 @@ def prepare(context: dict, audience: str, account_id: int, question: str = "",
         except FillingFieldSelectionError as exc:
             raise AssistantContextConflict("当前字段已变化，请刷新后重试") from exc
     elif context["kind"] == "teacher_flow" and context["scope"] == "published_version":
-        summary = teacher_summary(context["versionId"], account_id, context.get("nodeKey"))
+        summary = teacher_summary(context["versionId"],
+                                  {"accountId": account_id, "userId": user_id, "userGeneration": user_generation}
+                                  if user_id else account_id, context.get("nodeKey"))
         labels = {"participantCount": "当前有效参与人数", "completedCount": "已完成人数",
                   "inProgressCount": "已进入未完成人数", "notEnteredCount": "未进入人数",
                   "manualReviewItemCount": "人工待审核项数", "manualReviewStudentCount": "人工待审核人数"}

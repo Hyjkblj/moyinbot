@@ -238,12 +238,20 @@ def _validate_chat_time(event, bound_at):
 def ingest_chat(account_id=None, binding_id=None, bound_at=None, generation=None, events=None, *,
                 user_id=None, user_generation=None):
     tx = current_state()
-    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
-    subject = subject_key("student", account_id)
+    if user_id is not None or user_generation is not None:
+        from app.repositories.users import resolve_user_subject
+        if not user_id or not user_generation:
+            raise ValueError("用户主体不完整")
+        subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+        if account_id is not None and int(subject.split(":", 2)[1]) != int(account_id):
+            raise StateConflict("账号映射已变化")
+    else:
+        account_id = _canonical_student_account(account_id)
+        subject = subject_key("student", account_id)
     binding = tx.get("bindings/" + binding_id)
     if (not binding or binding.get("subjectKey") != subject or binding.get("status") != "active"
             or binding.get("boundAt") != bound_at or binding.get("generation") != generation):
-        raise StateConflict("绑定代次已变化，旧事件不能归到当前学生")
+        raise StateConflict("绑定代次已变化，旧事件不能归到当前用户")
     if not isinstance(events, list) or not 1 <= len(events) <= 100 or len(encode(events)) > MAX_BATCH:
         raise ValueError("单批事件须在1MiB以内且最多100条")
     ordinary, fragments = [], []
@@ -330,7 +338,7 @@ def recent_wecom_student_messages(subject, binding, *, since, before, limit=4):
         source = event.get("source", {})
         source_metadata = event.get("sourceMetadata", {})
         if (event_type not in {"chat.received", "chat.preprocessed"}
-                or actor.get("role") != "student" or source.get("system") != "astrbot"
+                or actor.get("role") not in {"user", "student", "teacher"} or source.get("system") != "astrbot"
                 or source_metadata.get("platform") != "wecom_ai_bot"
                 or source_metadata.get("channelId") != binding.get("channelId")):
             continue

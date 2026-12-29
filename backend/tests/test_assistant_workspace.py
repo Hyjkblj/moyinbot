@@ -9,7 +9,7 @@ from test_student_filling_preview import _as_student, _target
 from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import status as json_status
-from app.services import assistant_chat, assistant_llm
+from app.services import assistant_chat, assistant_llm, student_memory_chat
 from app.services.security import create_teacher_session
 
 
@@ -23,6 +23,10 @@ def configured(monkeypatch):
         raise AssertionError("Status queries must not send business data to a model")
 
     monkeypatch.setattr(assistant_llm, "complete", forbidden)
+    async def memory_answer(account_id, payload, snapshot, **kwargs):
+        return await assistant_chat.generate(payload, snapshot), None
+    monkeypatch.setattr(student_memory_chat, "generate_reply", memory_answer)
+
 
 
 def ask(client, message, audience="student", context=None, history=None, key=None):
@@ -56,7 +60,7 @@ def test_teacher_homepage_answers_full_completion_and_excludes_empty_roster(clie
     _seed(client)
     _flow("empty", {"nodes": [], "edges": []}, students=())
     answer = answered(ask(client, "我想知道哪些流程是所有学生都已经完成了", "teacher"))
-    assert "1 个流程已由全部有效参与学生完成" in answer and "history" in answer
+    assert "1 个流程已由全部有效参与用户完成" in answer and "history" in answer
     assert "2/2 人" in answer and "target" not in answer and "empty" not in answer
 
 
@@ -181,15 +185,19 @@ def test_state_change_during_response_is_rejected_but_next_question_reuses_stabl
     _as_student(client)
     first = ask(client, "我还有哪些流程没完成")
     key = first.json()["contextKey"]
-    original = assistant_chat.generate
+    original = assistant_chat.prepare
+    calls = []
 
-    async def changed(payload, snapshot):
-        _instance("target", status="completed")
-        return await original(payload, snapshot)
+    def changed(*args, **kwargs):
+        snapshot = original(*args, **kwargs)
+        if not calls:
+            _instance("target", status="completed")
+        calls.append(True)
+        return snapshot
 
-    monkeypatch.setattr(assistant_chat, "generate", changed)
+    monkeypatch.setattr(assistant_chat, "prepare", changed)
     assert ask(client, "我还有哪些流程没完成", key=key).status_code == 409
-    monkeypatch.setattr(assistant_chat, "generate", original)
+    monkeypatch.setattr(assistant_chat, "prepare", original)
     assert "0 个未完成" in answered(ask(client, "我还有哪些流程没完成", key=key))
 
 

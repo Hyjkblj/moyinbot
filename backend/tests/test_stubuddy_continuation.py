@@ -1,10 +1,14 @@
+import secrets
+import time
+
+from test_bot_integration import TEST_BOT_KEY, _issue, _login, bot_client as _bot_client_fixture
+
+bot_client = _bot_client_fixture
+
 from app.core.extension_state import subject_key
 from app.repositories import stubuddy
 from app.services.bot_request_auth import create_bot_signature
 from app.services.security import create_session
-from test_bot_integration import TEST_BOT_KEY, _issue, _login, bot_client
-import secrets
-import time
 
 
 def _wecom_ai_request(client, method, path, payload=None, channel="wecom-main-01", sender="student-1"):
@@ -47,6 +51,8 @@ def test_web_continuation_requires_opt_in_for_the_current_wecom_binding(bot_clie
         {"requestId": "web-origin", "answer": "可以一起看看。", "historyMode": "ordinary"},
         "verification", {},
     )
+    bot_client.cookies.delete("oa_session")
+    bot_client.cookies.delete("moyin_user_session")
     code = _issue(bot_client)
     binding_response = _wecom_ai_request(
         bot_client, "POST", "/api/bot/bind/consume", {"code": code})

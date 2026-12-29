@@ -27,11 +27,9 @@ def model(monkeypatch, request):
                 "citationIds": ["task-material"], "actionIds": []}
     if not request.node.name.startswith("test_llm_transport"):
         monkeypatch.setattr(assistant_llm, "complete", answer)
-    if request.node.name == "test_student_chat_is_current_private_and_query_only":
-        async def memory_answer(_account_id, _payload, _snapshot):
-            return {"answer": "请查看下方本人的参考值，累计原值无需再次相加。",
-                    "citationIds": ["task-material"], "actionIds": []}, None
-        monkeypatch.setattr(student_memory_chat, "generate_reply", memory_answer)
+    async def memory_answer(_account_id, payload, snapshot, **kwargs):
+        return await assistant_chat.generate(payload, snapshot), None
+    monkeypatch.setattr(student_memory_chat, "generate_reply", memory_answer)
 
 
 def _set_student_session(client, student=1):

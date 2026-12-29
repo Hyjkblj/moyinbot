@@ -1,13 +1,20 @@
 """Student web conversations and Memory Session sources in the JSON owner."""
 from __future__ import annotations
 
+import logging
 import secrets
 import uuid
-import logging
 from datetime import UTC, datetime, timedelta
 
-from app.core.extension_state import StateConflict, StateUnavailable, command, current_state, subject_key
-from app.repositories import cognitive_sequence, memory_agent_queries as queries
+from app.core.extension_state import (
+    StateConflict,
+    StateUnavailable,
+    command,
+    current_state,
+    subject_key,
+)
+from app.repositories import cognitive_sequence
+from app.repositories import memory_agent_queries as queries
 from app.repositories.student_reflection import DIAGNOSTIC, SENSITIVE
 
 MAX_TURNS = 24
@@ -23,13 +30,21 @@ def _base(subject):
     return f"subjects/{subject}/stubuddy/"
 
 
-def _identity(account_id, expected=None):
+def _identity(account_id, expected=None, *, user_id=None, user_generation=None):
     try:
-        subject = subject_key("student", account_id)
-    except ValueError as exc:
-        raise StateConflict("学生账号已变化，请重新登录") from exc
+        if user_id is not None or user_generation is not None:
+            from app.repositories.users import resolve_user_subject
+            if not user_id or not user_generation:
+                raise ValueError("incomplete user identity")
+            subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+            if int(subject.split(":", 2)[1]) != int(account_id):
+                raise ValueError("account adapter changed")
+        else:
+            subject = subject_key("student", account_id)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise StateConflict("用户账号已变化，请重新登录") from exc
     if expected is not None and subject != expected:
-        raise StateConflict("学生账号已变化，请刷新后重试")
+        raise StateConflict("用户账号已变化，请刷新后重试")
     return subject
 
 
@@ -37,12 +52,14 @@ def _capture_allowed(subject):
     return bool(current_state().get(f"subjects/{subject}/profile", {}).get("enabled", True))
 
 
+@command(read_only=True)
+def personalization_allowed(account_id, *, user_id=None, user_generation=None):
+    return _capture_allowed(_identity(account_id, user_id=user_id, user_generation=user_generation))
+
+
 def _capture_enabled(subject):
-    # Capture is always on for a personalised subject. The per-student
-    # "captureEnabled" switch has no UI any more, so a stored False would be
-    # an unreachable state that silently stops memory capture forever.
-    # The personalisation gate (_capture_allowed) still governs.
-    return _capture_allowed(subject)
+    return (_capture_allowed(subject)
+            and current_state().get(_base(subject) + "settings", {}).get("captureEnabled", True) is not False)
 
 
 def _wecom_binding(subject):
@@ -72,8 +89,8 @@ def _continuation(subject):
 
 @command(read_only=True)
 def continuation_context(account_id, direction, expected_subject=None, expected_binding_id=None,
-                         before=None, expected_binding_generation=None):
-    subject = _identity(account_id, expected_subject)
+                         before=None, expected_binding_generation=None, *, user_id=None, user_generation=None):
+    subject = _identity(account_id, expected_subject, user_id=user_id, user_generation=user_generation)
     _, consent, binding = _continuation(subject)
     if not consent:
         return []
@@ -118,8 +135,9 @@ def continuation_context(account_id, direction, expected_subject=None, expected_
 
 
 @command(read_only=True)
-def continuation_status(account_id, expected_binding_id=None, expected_binding_generation=None):
-    subject = _identity(account_id)
+def continuation_status(account_id, expected_binding_id=None, expected_binding_generation=None, *,
+                        user_id=None, user_generation=None):
+    subject = _identity(account_id, user_id=user_id, user_generation=user_generation)
     _, consent, _ = _continuation(subject)
     return bool(consent and consent.get("bindingId") == expected_binding_id
                 and consent.get("bindingGeneration") == expected_binding_generation)
@@ -169,8 +187,8 @@ def _history(turns, context):
 
 
 @command
-def read_conversation(account_id):
-    subject = _identity(account_id)
+def read_conversation(account_id, *, user_id=None, user_generation=None):
+    subject = _identity(account_id, user_id=user_id, user_generation=user_generation)
     row = _conversation(subject)
     allowed, consent, _ = _continuation(subject)
     return {**row, "pending": None, "subjectKey": subject, "captureEnabled": _capture_enabled(subject),
@@ -179,8 +197,9 @@ def read_conversation(account_id):
 
 
 @command
-def begin_turn(account_id, conversation_id, revision, request_id, message, context, selected_text):
-    subject = _identity(account_id)
+def begin_turn(account_id, conversation_id, revision, request_id, message, context, selected_text, *,
+               user_id=None, user_generation=None):
+    subject = _identity(account_id, user_id=user_id, user_generation=user_generation)
     row = _conversation(subject)
     fingerprint = queries.digest([message, context, selected_text])
     prior = next((turn for turn in row["turns"] if turn["reply"]["requestId"] == request_id), None)
@@ -217,7 +236,7 @@ def _close_episode(subject, row):
         current_state().put(key, source)
 
 
-def _capture(subject, row, pending):
+def _capture(subject, row, pending, public_subject=None):
     if not _capture_enabled(subject) or SENSITIVE.search(pending["message"]) or DIAGNOSTIC.search(pending["message"]):
         return
     tx = current_state()
@@ -225,15 +244,18 @@ def _capture(subject, row, pending):
     source = tx.get(prefix + row["episodeId"]) if row.get("episodeId") else None
     at = pending["receivedAt"]
     idle = source and queries._time(at) - queries._time(source["events"][-1]["occurredAt"]) >= timedelta(seconds=IDLE_SECONDS)
-    if source is None or source["meta"]["chat"].get("closedAt") or idle:
+    if public_subject is None:
+        _, user, generation = subject.split(":", 2)
+        public_subject = {"userId": user, "accountGeneration": generation}
+    if (source is None or source["meta"]["chat"].get("closedAt") or idle
+            or source["meta"]["subject"] != public_subject):
         _close_episode(subject, row)
         if len(tx.scan(prefix, limit=MAX_EPISODES)) >= MAX_EPISODES:
             row["sourceCapacityReached"] = True
             return
         ref = "stubuddy-" + uuid.uuid4().hex
-        _, user, generation = subject.split(":", 2)
         source = {"meta": {"recordType": "session_meta", "schemaVersion": 1, "sessionId": ref,
-                    "sessionType": "stubuddy_chat", "subject": {"userId": user, "accountGeneration": generation},
+                    "sessionType": "stubuddy_chat", "subject": public_subject,
                     "purpose": "student_assistant", "status": "active", "createdAt": at,
                     "allowedUses": ["memory_extraction"], "chat": {"conversationId": row["conversationId"],
                     "boundary": "idle" if idle else "size" if source else "initial", "boundaryAt": at,
@@ -244,15 +266,16 @@ def _capture(subject, row, pending):
     ref = source["meta"]["sessionId"]
     turn_id = queries.digest([row["conversationId"], pending["requestId"]])
     user_event_id = "stubuddy-user-" + turn_id
+    user_actor = "user" if public_subject["userId"].startswith("u_") else "student"
     for actor, event_type, payload in (
-        ("student", "chat.user_message", {"text": pending["message"]}),
+        (user_actor, "chat.user_message", {"text": pending["message"]}),
         ("assistant", "chat.assistant_reply", {"replyToEventId": user_event_id, "deliveryStatus": "generated"}),
     ):
         events.append({"recordType": "session_event", "schemaVersion": 1, "sessionId": ref,
             "sessionType": "stubuddy_chat", "sessionSeq": len(events) + 1,
-            "eventId": user_event_id if actor == "student" else "stubuddy-reply-" + turn_id,
+            "eventId": user_event_id if actor == user_actor else "stubuddy-reply-" + turn_id,
             "eventType": event_type, "actor": actor, "occurredAt": at, "recordedAt": queries.now(),
-            "allowedUses": ["memory_extraction"] if actor == "student" else [],
+            "allowedUses": ["memory_extraction"] if actor == user_actor else [],
             "quality": {"sourceConfirmed": True, "time": "source"},
             "sourceRef": {"system": "moyin_stubuddy", "requestId": pending["requestId"],
                           "conversationId": row["conversationId"], "turnId": turn_id}, "payload": payload})
@@ -263,21 +286,24 @@ def _capture(subject, row, pending):
 
 @command
 def finish_turn(account_id, expected_subject, conversation_id, revision, lease, reply, verification_key, memories,
-                cross_channel=None):
-    subject = _identity(account_id, expected_subject)
+                cross_channel=None, *, user_id=None, user_generation=None):
+    subject = _identity(account_id, expected_subject, user_id=user_id, user_generation=user_generation)
     row = _conversation(subject)
     _check(row, conversation_id, revision)
     pending = row.get("pending")
     if pending is None or pending["lease"] != lease or pending["expiresAt"] <= queries.now():
         raise StateConflict("StuBuddy 请求已过期，请重新读取对话")
     if (cross_channel
-            and continuation_context(account_id, "web", subject, before=pending["receivedAt"]) != cross_channel):
+            and continuation_context(account_id, "web", subject, before=pending["receivedAt"],
+                                     user_id=user_id, user_generation=user_generation) != cross_channel):
         raise StateConflict("跨端对话来源已变化，请重新提问")
     if memories:
         from app.repositories.student_chat_memory import revalidate
-        if not _capture_allowed(subject) or not revalidate(account_id, subject, memories):
+        if not _capture_allowed(subject) or not revalidate(account_id, subject, memories,
+                                                                  user_id=user_id, user_generation=user_generation):
             raise StateConflict("个人记忆已变化，请重新提问")
-    _capture(subject, row, pending)
+    _capture(subject, row, pending, {"userId": user_id, "accountGeneration": user_generation}
+             if user_id is not None else None)
     row["revision"] += 1
     public = {**reply, "conversationId": conversation_id, "conversationRevision": row["revision"],
               "sourceCapacityReached": row["sourceCapacityReached"]}
@@ -294,8 +320,8 @@ def finish_turn(account_id, expected_subject, conversation_id, revision, lease, 
 
 
 @command
-def cancel_turn(account_id, expected_subject, conversation_id, lease):
-    subject = _identity(account_id, expected_subject)
+def cancel_turn(account_id, expected_subject, conversation_id, lease, *, user_id=None, user_generation=None):
+    subject = _identity(account_id, expected_subject, user_id=user_id, user_generation=user_generation)
     row = _conversation(subject)
     if row["conversationId"] == conversation_id and (row.get("pending") or {}).get("lease") == lease:
         row["pending"] = None
@@ -336,8 +362,9 @@ def _invalidate_sources(subject, references):
 
 
 @command
-def reset_conversation(account_id, conversation_id, revision, action, capture_enabled=None, continuation_enabled=None):
-    subject = _identity(account_id)
+def reset_conversation(account_id, conversation_id, revision, action, capture_enabled=None, continuation_enabled=None, *,
+                       user_id=None, user_generation=None):
+    subject = _identity(account_id, user_id=user_id, user_generation=user_generation)
     row = _conversation(subject)
     _check(row, conversation_id, revision)
     if action not in {"new", "clear", "capture", "continuation"}:
@@ -417,7 +444,7 @@ def can_confirm_memory(subject, memory):
 def source_candidates(started_after):
     tx = current_state()
     result = []
-    for key, value in tx.scan("subjects/student:", key_segment="/stubuddy/sessions/"):
+    for key, value in tx.scan("subjects/", key_segment="/stubuddy/sessions/"):
         if len(result) >= 4096:
             break
         meta, events = value["meta"], value["events"]
@@ -431,7 +458,7 @@ def source_candidates(started_after):
             meta["chat"]["closedAt"] = queries.now()
             tx.put(key, value)
         result.append({"sessionRef": meta["sessionId"], "sessionType": "stubuddy_chat",
-                       "meta": meta, "events": events, "subject": meta["subject"]})
+                       "meta": meta, "events": events, "subject": meta["subject"], "subjectKey": subject})
     return result
 
 

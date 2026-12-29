@@ -105,6 +105,17 @@ def get_workflow_receiver(
     return get_current_runtime_student(preview_token, oa_session, teacher_session)
 
 
+def get_private_workflow_receiver(
+    request: Request,
+    moyin_user_session: str | None = Cookie(default=None),
+    oa_session: str | None = Cookie(default=None),
+    teacher_session: str | None = Cookie(default=None),
+):
+    if "x-flow-preview-token" in request.headers:
+        raise HTTPException(403, "预览不提供个人历史参考", headers={"Cache-Control": "no-store"})
+    return get_workflow_receiver(moyin_user_session, oa_session, teacher_session, None)
+
+
 def legacy_student_account_id(actor: dict[str, object]) -> int:
     """Resolve the historical student FK for unified student sessions."""
     if actor.get("accountType") == "student" and actor.get("accountId") is not None:
@@ -314,18 +325,16 @@ def get_student_filling_preview(
     request: Request,
     response: Response,
     field_ids: Annotated[list[str] | None, Query(alias="fieldIds", max_length=20)] = None,
-    student: dict[str, object] = Depends(get_workflow_receiver),
+    student: dict[str, object] = Depends(get_private_workflow_receiver),
 ) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
     if "x-flow-preview-token" in request.headers:
         raise HTTPException(403, "教师预览不提供个人历史参考", headers={"Cache-Control": "no-store"})
-    account_id = (
-        student_account_for_actor(node_instance_id, student)
-        if is_unified_receiver(student)
-        else legacy_student_account_id(student)
-    )
+    canonical = is_unified_receiver(student)
+    account_id = int(student.get("accountId", student.get("id"))) if canonical else legacy_student_account_id(student)
+    identity = {"user_id": student["userId"], "user_generation": student["userGeneration"]} if canonical else {}
     try:
-        return student_filling_preview(node_instance_id, account_id, field_ids)
+        return student_filling_preview(node_instance_id, account_id, field_ids, **identity)
     except FillingAccessDenied as exc:
         raise HTTPException(403, "学生身份已失效，请重新登录", headers={"Cache-Control": "no-store"}) from exc
     except FillingRulesNotFound as exc:

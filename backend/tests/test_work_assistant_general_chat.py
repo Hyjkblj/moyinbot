@@ -11,7 +11,7 @@ from app.core.config import settings
 from app.core.database import get_connection
 from app.core.extension_state import status as json_status
 from app.repositories import assistant_context
-from app.services import assistant_chat, assistant_llm
+from app.services import assistant_chat, assistant_llm, student_memory_chat
 from app.services.security import create_teacher_session
 
 
@@ -25,6 +25,10 @@ def model(monkeypatch):
         return {"answer": "2 + 3 = 5，可以先练习这类加法。", "citationIds": [], "actionIds": []}
 
     monkeypatch.setattr(assistant_llm, "complete", answer)
+    async def memory_answer(account_id, payload, snapshot, **kwargs):
+        return await assistant_chat.generate(payload, snapshot), None
+    monkeypatch.setattr(student_memory_chat, "generate_reply", memory_answer)
+
 
 
 def _general(client, audience="student", **overrides):
@@ -84,7 +88,7 @@ def test_general_context_rejects_hidden_task_identifiers_and_cross_role_task(cli
     _seed(client)
     _as_student(client)
     assert _general(client, context={"kind": "general", "flowId": "history"}).status_code == 422
-    assert _general(client, context={"kind": "teacher_flow", "flowId": "history", "scope": "saved_draft"}).status_code == 422
+    assert _general(client, context={"kind": "teacher_flow", "flowId": "history", "scope": "saved_draft"}).status_code == 403
 
 
 @pytest.mark.parametrize("header", ["", "preview-token"])
@@ -168,7 +172,7 @@ def test_teacher_homepage_list_paginates_and_does_not_run_per_flow_summaries(cli
     monkeypatch.setattr(assistant_context, "readonly", traced)
     first = client.get("/api/workflow-admin/assistant-flows?limit=1").json()
     assert first["hasMore"] is True and len(first["items"]) == 1
-    assert len([sql for sql in statements if sql.strip().upper().startswith("SELECT")]) == 3
+    assert len([sql for sql in statements if sql.strip().upper().startswith(("SELECT", "WITH"))]) == 4
     second = client.get("/api/workflow-admin/assistant-flows?offset=1&limit=1").json()
     assert second["hasMore"] is False and first["items"][0]["versionId"] != second["items"][0]["versionId"]
 

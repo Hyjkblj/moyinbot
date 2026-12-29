@@ -295,7 +295,7 @@ def get_current_runtime_student(
     try:
         # Resolve the preview fence with the canonical teacher pair. Legacy
         # teacher cookies remain accepted through the flow actor adapter.
-        flow_teacher = get_current_flow_actor(teacher_session=teacher_session)
+        flow_teacher = get_current_flow_actor(moyin_user_session=None, teacher_session=teacher_session, oa_session=None)
         return resolve_preview_actor(preview_token, flow_teacher)
     except PreviewSessionError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc

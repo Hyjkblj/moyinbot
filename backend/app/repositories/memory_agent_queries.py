@@ -329,8 +329,8 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
                     or not _ref(event.get("eventId")) or not isinstance(source, dict)
                     or source.get("system") != "moyin_stubuddy"
                     or source.get("conversationId") != chat["conversationId"]
-                    or event.get("actor") not in {"student", "assistant"}
-                    or event.get("eventType") != ("chat.user_message" if event["actor"] == "student" else "chat.assistant_reply")
+                    or event.get("actor") not in {"user", "student", "assistant"}
+                    or event.get("eventType") != ("chat.user_message" if event["actor"] in {"user", "student"} else "chat.assistant_reply")
                     or not isinstance(event.get("payload"), dict)):
                 raise MemoryAccessError("unavailable")
     elif session_type == "astrbot_chat":
@@ -371,7 +371,7 @@ def load_session(scope, session_ref, *, connection=None, flow_only=False, retain
             from app.repositories.memory_document_sources import approved_event
             if not approved_event(event, connection=connection, retained_oa=retained_oa):
                 continue
-        if session_type == "stubuddy_chat" and (event["actor"] != "student" or not event.get("allowedUses")):
+        if session_type == "stubuddy_chat" and (event["actor"] not in {"user", "student"} or not event.get("allowedUses")):
             continue
         if scope["purpose"] not in event.get("allowedUses", []):
             partial = True

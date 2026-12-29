@@ -67,18 +67,10 @@ class AssistRequest(StrictModel):
 
     @model_validator(mode="after")
     def valid_conversation(self):
-        if ((self.conversationId is None) != (self.conversationRevision is None)
-                or self.conversationId is not None and self.audience != "student"):
+        if (self.conversationId is None) != (self.conversationRevision is None):
             raise ValueError("StuBuddy 会话参数无效")
         if not self.message.strip():
             raise ValueError("请输入问题")
-        if self.context.kind == "general" and (
-            (self.audience == "student" and self.context.currentFlowId is not None)
-            or (self.audience == "teacher" and self.context.currentInstanceId is not None)
-        ):
-            raise ValueError("当前页面提示与角色不一致")
-        if self.context.kind != "general" and ((self.context.kind == "student_node") != (self.audience == "student")):
-            raise ValueError("上下文与登录角色不一致")
         if sum(len(item.content) for item in self.history) > 8000:
             raise ValueError("历史对话过长，请清空后重试")
         if len(self.history) % 2 or any(

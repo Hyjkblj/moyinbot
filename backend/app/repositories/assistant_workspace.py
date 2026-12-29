@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import re
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.repositories.assistant_context import AssistantAccessError, _owned_flow, readonly
+from app.repositories.flow_roster import student_roster_match_sql
 from app.repositories.student_progress import _VISIBLE
 
 PAGE_SIZE = 20
@@ -57,12 +57,49 @@ def _relation(audience: str, account_id: int):
         """, (str(account_id),))
 
 
+def _canonical_relation(owner):
+    from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS, publisher_scope
+    predicate, publisher_params = publisher_scope(owner)
+    pair_key = f"user:{owner['userId']}:{owner['userGeneration']}"
+    return (MEMBERS + f""", published AS (
+        SELECT f.id AS flowId,f.name AS flowName,v.id AS versionId,v.published_at AS publishedAt
+        FROM flows f JOIN flow_versions v ON v.flow_id=f.id
+        WHERE {predicate} AND f.kind='normal' AND f.status!='archived' AND v.status='published'
+          AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv WHERE vv.flow_id=f.id AND vv.status='published')
+    ), counts AS (
+        SELECT p.versionId,COUNT(DISTINCT m.member_key) AS participantCount,
+          COUNT(DISTINCT CASE WHEN i.status='completed' THEN m.member_key END) AS completedCount,
+          COUNT(DISTINCT CASE WHEN i.status='in_progress' THEN m.member_key END) AS inProgressCount
+        FROM published p LEFT JOIN members m ON m.flow_id=p.flowId
+        LEFT JOIN flow_instances i ON i.flow_version_id=p.versionId AND {MEMBER_INSTANCE}
+          AND i.status IN ('in_progress','completed')
+          AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions x WHERE x.flow_instance_id=i.id)
+        GROUP BY p.versionId
+    ), scoped AS (
+        SELECT DISTINCT f.id AS flowId,f.name AS flowName,v.id AS versionId,v.published_at AS publishedAt,
+          COALESCE(i.status,'not_entered') AS status,'receiver' AS responsibility,i.id AS instanceId,
+          NULL AS participantCount,NULL AS completedCount,NULL AS inProgressCount
+        FROM members m JOIN flows f ON f.id=m.flow_id AND f.status='published' AND f.kind='normal'
+        JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+          AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv WHERE vv.flow_id=f.id AND vv.status='published')
+        LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND {MEMBER_INSTANCE}
+        WHERE m.member_key=? AND (i.id IS NULL OR i.status IN ('in_progress','completed'))
+          AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions x WHERE x.flow_instance_id=i.id)
+        UNION ALL
+        SELECT p.flowId,p.flowName,p.versionId,p.publishedAt,
+          CASE WHEN c.participantCount>0 AND c.participantCount=c.completedCount THEN 'completed' ELSE 'in_progress' END,
+          'publisher',NULL,c.participantCount,c.completedCount,c.inProgressCount
+        FROM published p JOIN counts c ON c.versionId=p.versionId
+    ) """, (*publisher_params, pair_key))
+
+
 def _name(row):
     return str(row["flowName"]).replace("\n", " ").replace("\r", " ")[:200]
 
 
 def _value(row, audience):
-    if audience == "student":
+    responsibility = dict(row).get("responsibility")
+    if responsibility == "receiver" or responsibility is None and audience == "student":
         return {"completed": "已完成", "in_progress": "尚未完成", "not_entered": "尚未进入，未完成"}[row["status"]]
     participants, completed, progress = row["participantCount"], row["completedCount"], row["inProgressCount"]
     if not participants:
@@ -74,17 +111,20 @@ def _value(row, audience):
 def workspace_snapshot(context: dict, audience: str, account_id: int, question: str,
                        history: list[dict], *, user_id: str | None = None,
                        user_generation: str | None = None) -> dict | None:
+    owner = None
     if user_id is not None or user_generation is not None:
-        if not user_id or not user_generation:
-            raise AssistantAccessError("账号主体已失效")
-        from app.repositories.users import resolve_account_id_for_user
-        account_id = resolve_account_id_for_user(user_id, user_generation, account_type=audience)
+        from app.repositories.assistant_scope import actor
+        with readonly() as (db, _deadline):
+            try:
+                owner = actor(db, account_id, user_id, user_generation)
+            except (ValueError, KeyError) as exc:
+                raise AssistantAccessError("账号主体已失效") from exc
     business_question = wants_flows(question)
     name_followup = len(question.strip()) <= 200 and any(
         item["role"] == "user" and wants_flows(item["content"]) for item in history[-4:])
     if not business_question and not name_followup and len(question.strip()) > 200:
         return None
-    relation, params = _relation(audience, account_id)
+    relation, params = _canonical_relation(owner) if owner else _relation(audience, account_id)
     with readonly() as (db, _deadline):
         exact_name = []
         if not business_question and not name_followup:
@@ -94,10 +134,16 @@ def workspace_snapshot(context: dict, audience: str, account_id: int, question: 
                 return None
         hint = None
         unpublished = None
-        if audience == "teacher" and context.get("currentFlowId"):
-            owned = _owned_flow(db, context["currentFlowId"], account_id)
+        if (owner or audience == "teacher") and context.get("currentFlowId"):
+            owned = _owned_flow(db, context["currentFlowId"], owner or account_id)
             hint = owned["id"]
             unpublished = owned["name"]
+        elif owner and context.get("currentInstanceId"):
+            current = db.execute(relation + "SELECT flowId FROM scoped WHERE instanceId=? AND responsibility='receiver' LIMIT 1",
+                                 (*params, context["currentInstanceId"])).fetchone()
+            if current is None:
+                raise AssistantAccessError("当前流程不存在或无权访问")
+            hint = current["flowId"]
         elif audience == "student" and context.get("currentInstanceId"):
             current = db.execute(relation + """SELECT s.flowId FROM scoped s JOIN flow_instances i
                 ON i.flow_version_id=s.versionId WHERE i.id=? AND i.student_account_id=?
@@ -125,7 +171,7 @@ def workspace_snapshot(context: dict, audience: str, account_id: int, question: 
         if not matches and deictic and hint:
             matches = db.execute(relation + "SELECT * FROM scoped WHERE flowId=? LIMIT 2", (*params, hint)).fetchall()
             if not matches and unpublished is not None:
-                return {"answer": f"“{str(unpublished)[:200]}”目前没有有效发布版本，尚无学生完成情况可统计。",
+                return {"answer": f"“{str(unpublished)[:200]}”目前没有有效发布版本，尚无用户完成情况可统计。",
                         "items": [], "total": 0, "selection": ["unpublished", hint]}
         if not matches and deictic and not hint:
             for item in reversed(history[-4:]):
@@ -133,6 +179,11 @@ def workspace_snapshot(context: dict, audience: str, account_id: int, question: 
                     matches = named(item["content"])
                     if matches:
                         break
+        if owner and len(matches) > 1 and len({row["flowId"] for row in matches}) == 1:
+            return {"answer": f"“{_name(matches[0])}”：\n" + "\n".join(
+                ("本人办理：" if row["responsibility"] == "receiver" else "本人发布：") + _value(row, "user")
+                for row in matches), "items": [dict(row) for row in matches], "total": len(matches),
+                "selection": ["flow", matches[0]["flowId"]]}
         if len(matches) > 1:
             return {"answer": "找到多个可见流程，请补充要查看的流程名称或在对应页面询问：\n"
                               + "\n".join("- " + _name(row) for row in matches),
@@ -151,18 +202,26 @@ def workspace_snapshot(context: dict, audience: str, account_id: int, question: 
         rows = db.execute(relation + "SELECT * FROM scoped WHERE " + condition
                           + " ORDER BY publishedAt DESC,flowId LIMIT ?", (*params, PAGE_SIZE)).fetchall()
         items = [dict(row) for row in rows]
-    if audience == "student":
+        roles = {row["responsibility"] for row in db.execute(
+            relation + "SELECT DISTINCT responsibility FROM scoped LIMIT 2", params)} if owner else set()
+    mixed = owner and len(roles) > 1
+    receiver_view = roles == {"receiver"} if owner and roles else audience == "student"
+    if mixed or receiver_view:
         title = "未完成" if incomplete else "已完成" if completed else "当前可见"
-        answer = f"你当前有 {total} 个{title}流程。"
+        answer = (f"你当前有 {total} 项{title}流程职责。" if mixed
+                  else f"你当前有 {total} 个{title}流程。")
     else:
         if incomplete:
             answer = f"你当前有 {total} 个流程尚未全员完成。"
         elif completed:
-            answer = f"你当前有 {total} 个流程已由全部有效参与学生完成。"
+            answer = f"你当前有 {total} 个流程已由全部有效参与用户完成。"
         else:
             answer = f"你当前有 {total} 个可见的已发布流程。"
     if items:
-        answer += "\n" + "\n".join(f"- {_name(row)}：{_value(row, audience)}。" for row in items)
+        answer += "\n" + "\n".join(
+            f"- {_name(row)}" + ("（本人办理）" if row.get("responsibility") == "receiver" else
+                                "（本人发布）" if row.get("responsibility") == "publisher" else "")
+            + f"：{_value(row, 'user' if owner else audience)}。" for row in items)
     if total > len(items):
         answer += f"\n以上显示前 {len(items)} 个；可继续告诉我具体流程名称查询，不代表其余流程不存在。"
     answer += "\n完成按当前有效流程状态统计，提交后待审核仍可能未完成。"

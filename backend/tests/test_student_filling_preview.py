@@ -209,7 +209,14 @@ def test_changes_during_computation_discard_private_result(client, monkeypatch, 
             if change == "source":
                 _change_payload("history-i1-e7", score="777")
             elif change == "rules":
-                assert _save_rules(client, [], generation=1).status_code == 200
+                from fastapi.testclient import TestClient
+                # A selected receiver session must not authorize publisher writes.
+                publisher = TestClient(client.app)
+                try:
+                    publisher.cookies.set("teacher_session", client.cookies.get("teacher_session"))
+                    assert _save_rules(publisher, [], generation=1).status_code == 200
+                finally:
+                    publisher.close()
             else:
                 with get_connection() as connection:
                     connection.execute("UPDATE student_accounts SET created_at='2026-11-16' WHERE id=1")

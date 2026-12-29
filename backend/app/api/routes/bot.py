@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.routes.auth import replace_browser_session
 from app.core.config import settings
 from app.core.database import get_connection
-from app.core.extension_state import StateConflict, StateUnavailable
+from app.core.extension_state import StateConflict, StateUnavailable, subject_key
 from app.domain.answer_sheet import AnswerSheetSubmissionError
 from app.domain.form_fields import FormAnswerValidationError
 from app.repositories import stubuddy
@@ -291,6 +291,23 @@ def _bot_identity(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     if not _active_account(str(identity["role"]), int(identity["accountId"])):
         raise HTTPException(status_code=403, detail="Moyin 账号已停用")
+    # Anchor legacy bindings outside the owner transaction used to resolve them.
+    role, account_id = str(identity["role"]), int(identity["accountId"])
+    if identity.get("moyinUserId") == f"{role}:{account_id}":
+        from app.services.user_identity import ensure_account_mapping
+
+        try:
+            subject = str(identity.get("subjectKey") or "")
+            if (subject_key(role, account_id) != subject
+                    or identity.get("moyinUserGeneration") != subject.rsplit(":", 1)[-1]):
+                raise StateConflict("旧绑定账号代次已变更")
+            mapping = ensure_account_mapping(role, account_id, subject)
+            identity = {**identity, "moyinUserId": mapping["userId"],
+                        "moyinUserGeneration": mapping["userGeneration"]}
+        except (StateConflict, ValueError) as exc:
+            raise HTTPException(403, "统一用户代次已失效，请重新绑定") from exc
+        except StateUnavailable as exc:
+            raise HTTPException(503, "统一用户身份暂不可用") from exc
     return identity
 
 
@@ -321,7 +338,27 @@ def _bot_user_pair(identity: dict[str, object]) -> tuple[str, str]:
     if (row is None or not row["user_id"] or not row["user_generation"]
             or (str(row["user_id"]), str(row["user_generation"])) != (user_id, generation)):
         raise HTTPException(status_code=403, detail="统一用户代次已失效，请重新绑定")
+    from app.repositories.users import resolve_user_subject
+
+    try:
+        subject = resolve_user_subject(user_id, generation)["subjectKey"]
+        if (subject != subject_key(role, account_id)
+                or (identity.get("subjectKey") is not None and identity["subjectKey"] != subject)):
+            raise StateConflict("绑定主体已变更")
+    except (StateConflict, ValueError) as exc:
+        raise HTTPException(403, "统一用户代次已失效，请重新绑定") from exc
+    except StateUnavailable as exc:
+        raise HTTPException(503, "统一用户身份暂不可用") from exc
     return user_id, generation
+
+
+def _continuation_identity(identity):
+    if identity.get("mustChangePassword"):
+        raise HTTPException(403, "请先在 Moyin 网页修改初始密码")
+    if not identity.get("phoneBound"):
+        raise HTTPException(403, "请先在 Moyin 网页绑定手机号")
+    user_id, generation = _bot_user_pair(identity)
+    return int(identity["accountId"]), {"user_id": user_id, "user_generation": generation}
 
 
 def _active_account(role: str, account_id: int) -> bool:
@@ -486,12 +523,13 @@ def revoke_account_bindings(
 def bot_me(identity: Annotated[dict[str, object], Depends(_bot_identity)]) -> dict[str, object]:
     result = dict(identity)
     result["stubuddyContinuationEnabled"] = False
-    if (identity.get("platform") == "wecom_ai_bot" and identity.get("role") == "student"
+    if (identity.get("platform") == "wecom_ai_bot"
             and not identity.get("mustChangePassword") and identity.get("phoneBound")):
         try:
+            account_id, scope = _continuation_identity(identity)
             result["stubuddyContinuationEnabled"] = stubuddy.continuation_status(
-                _student_id(identity), str(identity["bindingId"]), str(identity["bindingGeneration"]),
-                _authorization=identity,
+                account_id, str(identity["bindingId"]), str(identity["bindingGeneration"]),
+                _authorization=identity, **scope,
             )
         except (StateConflict, StateUnavailable):
             pass
@@ -504,21 +542,21 @@ def bot_student_stubuddy_context(
     binding_id: str = Query(min_length=1, max_length=100),
     binding_generation: str = Query(min_length=1, max_length=100),
 ) -> list[dict[str, str]]:
-    account_id = _student_id(identity)
+    account_id, scope = _continuation_identity(identity)
     if identity.get("platform") != "wecom_ai_bot":
         return []
     if (identity["bindingId"], identity["bindingGeneration"]) != (binding_id, binding_generation):
-        raise HTTPException(409, "学生绑定已变化，请重新获取身份")
+        raise HTTPException(409, "用户绑定已变化，请重新获取身份")
     try:
         return stubuddy.continuation_context(
             account_id, "wecom", expected_binding_id=binding_id,
             expected_binding_generation=binding_generation,
-            _authorization=identity,
+            _authorization=identity, **scope,
         )
     except StateUnavailable:
         raise HTTPException(503, "跨端对话上下文暂不可用") from None
     except StateConflict:
-        raise HTTPException(409, "学生绑定已变化，请重新获取身份") from None
+        raise HTTPException(409, "用户绑定已变化，请重新获取身份") from None
 
 
 @router.get("/student/flows")

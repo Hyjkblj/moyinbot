@@ -69,7 +69,9 @@ def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: 
     for source in rule["sources"]:
         if time.monotonic() > deadline:
             raise TimeoutError("填写参考计算超时")
-        record, signature = source_record(connection, account_id, source)
+        record, signature = source_record(connection, account_id, source,
+                                          **({"user_id": context["userId"], "user_generation": context["userGeneration"]}
+                                             if context.get("userId") else {}))
         signatures.append(signature)
         source_user = (signature.get("ownerUserId"), signature.get("ownerUserGeneration"))
         if all(isinstance(value, str) and value for value in expected_user):
@@ -211,21 +213,24 @@ def _student_preview_snapshot(context: dict, field_ids: list[str] | None, deadli
                             "rules": context.get("rules") or {}, "sources": signatures})
 
 
-def student_filling_preview(node_instance_id: str, account_id: int, field_ids: list[str] | None = None) -> dict:
+def student_filling_preview(node_instance_id: str, account_id: int, field_ids: list[str] | None = None, *,
+                            user_id=None, user_generation=None) -> dict:
     """Read current references without any Bot binding, notification or writes."""
-    return student_filling_snapshot(node_instance_id, account_id, field_ids)[0]
+    return student_filling_snapshot(node_instance_id, account_id, field_ids,
+                                    **({"user_id": user_id, "user_generation": user_generation} if user_id else {}))[0]
 
 
 def student_filling_snapshot(node_instance_id: str, account_id: int,
-                             field_ids: list[str] | None = None) -> tuple[dict, str]:
+                             field_ids: list[str] | None = None, *, user_id=None, user_generation=None) -> tuple[dict, str]:
     """Internal Chat revalidation token; never serialize source identities to browsers."""
-    context = student_filling_context(node_instance_id, account_id)
+    kwargs = {"user_id": user_id, "user_generation": user_generation} if user_id else {}
+    context = student_filling_context(node_instance_id, account_id, **kwargs)
     deadline = time.monotonic() + QUERY_SECONDS
     _, fingerprint = _student_preview_snapshot(context, field_ids, deadline)
     preview, current_fingerprint = _student_preview_snapshot(context, field_ids, deadline)
     if fingerprint != current_fingerprint:
         raise FillingTargetUnavailable("填写参考来源已变化，请刷新后重试")
-    if context != student_filling_context(node_instance_id, account_id):
+    if context != student_filling_context(node_instance_id, account_id, **kwargs):
         raise FillingTargetUnavailable("账号、节点或填写参考规则已变化，请刷新后重试")
     return preview, current_fingerprint
 

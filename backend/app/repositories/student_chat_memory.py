@@ -19,13 +19,18 @@ def _subject(account_id=None, expected=None, *, user_id=None, user_generation=No
     if user_id is not None or user_generation is not None:
         if not user_id or not user_generation:
             raise queries.MemoryAccessError("forbidden")
-        from app.repositories.users import resolve_account_id_for_user
+        from app.repositories.users import resolve_user_subject
         try:
-            account_id = resolve_account_id_for_user(user_id, user_generation)
-        except ValueError as exc:
+            subject = resolve_user_subject(user_id, user_generation)["subjectKey"]
+            if account_id is not None and int(subject.split(":", 2)[1]) != int(account_id):
+                raise ValueError("account adapter changed")
+        except (ValueError, KeyError) as exc:
             raise queries.MemoryAccessError("forbidden") from exc
-    subject = subject_key("student", account_id)
+    else:
+        subject = subject_key("student", account_id)
     if (expected is not None and subject != expected) or current_state().get(f"deletions/{subject}") is not None:
+        raise queries.MemoryAccessError("forbidden")
+    if current_state().get(f"subjects/{subject}/profile", {}).get("enabled") is False:
         raise queries.MemoryAccessError("forbidden")
     return subject
 
@@ -84,6 +89,7 @@ def _record(subject, ref, row, at, source_budget):
                 or not all(queries._ref(item) for item in sessions) or not isinstance(watermarks, dict)):
             return None
         binding = None
+        evidence_subject = None
         for session in sessions:
             if session.startswith("stubuddy-"):
                 from app.repositories.stubuddy import source_records
@@ -91,6 +97,21 @@ def _record(subject, ref, row, at, source_budget):
                 source_budget[session] = len(queries.canonical([meta, events]))
                 if sum(source_budget.values()) > MAX_SOURCE_BYTES:
                     raise queries.MemoryAccessError("limit_exceeded")
+                if evidence_subject is not None and evidence_subject != meta.get("subject"):
+                    return None
+                evidence_subject = meta.get("subject")
+                continue
+            if session.startswith("unified-task-"):
+                from app.repositories import unified_memory_sources
+                alias = current_state().get("userAliases/" + subject.replace(":", "/"), {})
+                pair = {"userId": alias.get("userId"), "accountGeneration": alias.get("userGeneration")}
+                meta, event = unified_memory_sources.source_records(subject, pair, session)
+                source_budget[session] = len(queries.canonical([meta, event]))
+                if sum(source_budget.values()) > MAX_SOURCE_BYTES:
+                    raise queries.MemoryAccessError("limit_exceeded")
+                if evidence_subject is not None and evidence_subject != meta.get("subject"):
+                    return None
+                evidence_subject = meta.get("subject")
                 continue
             path = state_root() / "sessions" / "flow" / (session + ".jsonl")
             chat = not path.is_file()
@@ -100,8 +121,11 @@ def _record(subject, ref, row, at, source_budget):
                 source_budget[path] = path.stat().st_size
             if sum(source_budget.values()) > MAX_SOURCE_BYTES:
                 raise queries.MemoryAccessError("limit_exceeded")
+            meta, _, _ = queries._read_records(path)
+            if evidence_subject is not None and evidence_subject != meta.get("subject"):
+                return None
+            evidence_subject = meta.get("subject")
             if chat:
-                meta, _, _ = queries._read_records(path)
                 origin = meta.get("chat") or {}
                 candidate = {key: origin.get(key) for key in ("bindingId", "bindingGeneration")}
                 if binding is not None and binding != candidate:
@@ -110,11 +134,13 @@ def _record(subject, ref, row, at, source_budget):
         _, user, generation = subject.split(":", 2)
         scope = {"taskId": "student-chat-evidence", "operationId": "student-chat-evidence",
                  "taskKind": "extract", "purpose": "memory_extraction",
-                 "subject": {"userId": user, "accountGeneration": generation},
+                 "subject": evidence_subject or {"userId": user, "accountGeneration": generation},
                  "authorizedSessionRefs": sessions, "sourceWatermarks": watermarks,
                  "callBudget": {"maxCalls": 1, "maxReferences": 64, "maxResultBytes": 32768}}
         if binding is not None:
             scope["bindingRef"] = binding
+        if queries.authorize_scope(scope) != subject:
+            raise queries.MemoryAccessError("forbidden")
         verified = queries.memory_record(scope, ref)
         if not verified or not verified["evidenceVerified"]:
             return None

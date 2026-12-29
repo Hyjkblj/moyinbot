@@ -13,7 +13,6 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.core.extension_state import command, current_state, subject_identity, subject_key
 from app.domain.flow_deadlines import resolve_deadlines
@@ -21,9 +20,9 @@ from app.domain.form_fields import normalize_form_answers, normalize_form_fields
 from app.domain.personal_filling import FillingRulesRequest
 from app.domain.workflow_runtime import incoming_nodes, pending_node_status
 from app.repositories.branch_state import resolve_routes
+from app.repositories.flow_roster import student_roster_match_sql
 from app.repositories.flow_runtime_state import version_config
 from app.repositories.node_configuration import current_config
-
 
 Owner = int | str | dict[str, object]
 
@@ -281,11 +280,37 @@ def notification_rules(connection, flow_id: str, version_id: str) -> dict:
     return document if document.get("flowId", flow_id) == flow_id else {}
 
 
-def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
+def _web_identity(connection, node_instance_id: str, account_id: int, *, user_id=None, user_generation=None) -> dict:
     """Small identity query shared by the JSON context and read-only snapshot."""
+    if user_id is not None or user_generation is not None:
+        from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS, actor
+        resolved = actor(connection, account_id, user_id, user_generation)
+        kind = resolved["accountType"]
+        account = connection.execute(f"SELECT must_change_password,phone FROM {kind}_accounts WHERE id=?",
+                                     (resolved["accountId"],)).fetchone()
+        if account["must_change_password"] or not account["phone"]:
+            raise FillingAccessDenied("请先完成用户账号验证")
+        row = connection.execute(MEMBERS + f""" SELECT DISTINCT f.id AS flow_id,f.owner_id,
+            f.publisher_user_id,f.publisher_user_generation,v.id AS version_id,
+            i.id AS instance_id,i.status AS instance_status,n.id AS node_instance_id,
+            n.node_key,n.status AS node_status,n.attempt_no,n.attempt_reset_no,r.assignment_revision
+            FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id
+            JOIN flow_versions v ON v.id=i.flow_version_id AND v.status='published'
+            JOIN flows f ON f.id=v.flow_id AND f.status='published' AND f.kind='normal'
+            JOIN members m ON m.flow_id=f.id AND {MEMBER_INSTANCE}
+            JOIN flow_roster_entries r ON r.id=m.member_id
+            WHERE n.id=? AND (m.member_key=? OR (m.student_account_id=? AND ?='student'))
+              AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                                WHERE vv.flow_id=f.id AND vv.status='published')
+              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+            (node_instance_id, f"user:{user_id}:{user_generation}", resolved["accountId"], kind),
+        ).fetchone()
+        if row is None:
+            raise FillingRulesNotFound("当前节点不存在或无权访问")
+        return dict(row)
     row = connection.execute(
         f"""SELECT f.id AS flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation,
-                  i.id AS instance_id, i.status AS instance_status,
+                  v.id AS version_id, i.id AS instance_id, i.status AS instance_status,
                   n.id AS node_instance_id, n.node_key, n.status AS node_status,
                   n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone,
                   (SELECT r.assignment_revision FROM flow_roster_entries r
@@ -312,7 +337,7 @@ def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
 
 
 @command
-def student_filling_context(node_instance_id: str, account_id: int) -> dict:
+def student_filling_context(node_instance_id: str, account_id: int, *, user_id=None, user_generation=None) -> dict:
     """Authenticated local JSON read; history computation stays outside its lock."""
     try:
         with get_connection() as connection:
@@ -320,16 +345,22 @@ def student_filling_context(node_instance_id: str, account_id: int) -> dict:
             connection.execute("PRAGMA busy_timeout=1000")
             connection.execute("BEGIN")
             try:
-                subject = subject_key("student", account_id, connection)
+                if user_id is not None or user_generation is not None:
+                    from app.repositories.assistant_scope import actor
+                    subject = actor(connection, account_id, user_id, user_generation)["subjectKey"]
+                else:
+                    subject = subject_key("student", account_id, connection)
             except ValueError as exc:
                 raise FillingAccessDenied("学生账号身份已变化") from exc
-            target = _web_identity(connection, node_instance_id, account_id)
+            target = _web_identity(connection, node_instance_id, account_id,
+                                   user_id=user_id, user_generation=user_generation)
             rules = notification_rules(connection, target["flow_id"], target["version_id"])
     except sqlite3.DatabaseError as exc:
         # Marshal a registered exception through the JSON service, never a raw
         # database error that the RPC client would turn into a plain ValueError.
         raise FillingHistoryUnavailable("个人参考暂不可用") from exc
-    return {"subjectKey": subject, "targetIdentity": target, "rules": rules}
+    return {"subjectKey": subject, "targetIdentity": target, "rules": rules,
+            **({"userId": user_id, "userGeneration": user_generation} if user_id else {})}
 
 
 def student_filling_target(connection, context: dict, field_ids: list[str] | None, *, now: datetime) -> dict:
@@ -343,10 +374,12 @@ def student_filling_target(connection, context: dict, field_ids: list[str] | Non
         current_subject = subject_key(role, account_id, connection)
     except ValueError as exc:
         raise FillingAccessDenied("学生账号身份已变化") from exc
-    if role != "student" or current_subject != context["subjectKey"]:
+    if (role != "student" and not context.get("userId")) or current_subject != context["subjectKey"]:
         raise FillingAccessDenied("学生账号代次已变化")
     expected = context["targetIdentity"]
-    current = _web_identity(connection, expected["node_instance_id"], account_id)
+    current = _web_identity(connection, expected["node_instance_id"], account_id,
+                            **({"user_id": context["userId"], "user_generation": context["userGeneration"]}
+                               if context.get("userId") else {}))
     if current != expected:
         raise FillingTargetUnavailable("当前填写节点已变化，请刷新后重试")
     if current["instance_status"] != "in_progress" or current["node_status"] not in WRITABLE_STATES:
@@ -491,33 +524,55 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
                                   "skipped": sorted(skipped), "deadlines": deadlines, "filledFields": filled})}
 
 
-def source_record(connection, account_id: int, source: dict) -> tuple[dict | None, dict]:
+def source_record(connection, account_id: int, source: dict, *, user_id=None, user_generation=None) -> tuple[dict | None, dict]:
     """One current attempt per explicitly mapped source; never count attempts."""
-    row = connection.execute(
-        f"""SELECT v.flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation
-           FROM flow_versions v JOIN flows f ON f.id=v.flow_id
-           JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
-           JOIN student_accounts a ON {student_roster_match_sql()}
-           WHERE v.id=? AND a.id=? AND a.status='active' AND a.account_kind='normal'
-             AND v.status='published' AND f.status='published' AND f.kind='normal'""",
-        (source["flowVersionId"], account_id),
-    ).fetchone()
+    canonical = user_id is not None or user_generation is not None
+    if canonical:
+        from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS, actor
+        actor(connection, account_id, user_id, user_generation)
+        row = connection.execute(MEMBERS + """ SELECT v.flow_id,f.owner_id,f.publisher_user_id,f.publisher_user_generation
+            FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+            JOIN members m ON m.flow_id=f.id AND m.member_key=?
+            WHERE v.id=? AND v.status='published' AND f.status='published' AND f.kind='normal'""",
+            (f"user:{user_id}:{user_generation}", source["flowVersionId"])).fetchone()
+    else:
+        row = connection.execute(
+            f"""SELECT v.flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation
+               FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+               JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
+               JOIN student_accounts a ON {student_roster_match_sql()}
+               WHERE v.id=? AND a.id=? AND a.status='active' AND a.account_kind='normal'
+                 AND v.status='published' AND f.status='published' AND f.kind='normal'""",
+            (source["flowVersionId"], account_id),
+        ).fetchone()
     if row is None:
         raise FillingHistoryUnavailable("填写参考来源已删除或权限已变化")
     config = version_config(connection, source["flowVersionId"])
     node = form_node(config, source["nodeKey"])
     if schema_hash(node) != source["schemaHash"]:
         raise FillingRulesConflict("来源字段定义已变化，请重新核对规则")
-    record = connection.execute(
-        """SELECT i.id AS instance_id,i.status AS instance_status,n.id AS node_instance_id,
-                  n.status AS node_status,n.attempt_no,n.attempt_reset_no,s.id AS submission_id,
-                  s.status,s.payload_snapshot,s.submitted_at
-           FROM flow_instances i JOIN node_instances n ON n.flow_instance_id=i.id AND n.node_key=?
-           LEFT JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
-           WHERE i.flow_version_id=? AND i.student_account_id=?
-             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
-        (source["nodeKey"], source["flowVersionId"], account_id),
-    ).fetchone()
+    if canonical:
+        record = connection.execute(MEMBERS + f""" SELECT DISTINCT i.id AS instance_id,i.status AS instance_status,
+            n.id AS node_instance_id,n.status AS node_status,n.attempt_no,n.attempt_reset_no,
+            s.id AS submission_id,s.status,s.payload_snapshot,s.submitted_at
+            FROM flow_instances i JOIN flow_versions v ON v.id=i.flow_version_id
+            JOIN members m ON m.flow_id=v.flow_id AND m.member_key=? AND {MEMBER_INSTANCE}
+            JOIN node_instances n ON n.flow_instance_id=i.id AND n.node_key=?
+            LEFT JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
+            WHERE i.flow_version_id=?
+              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+            (f"user:{user_id}:{user_generation}", source["nodeKey"], source["flowVersionId"])).fetchone()
+    else:
+        record = connection.execute(
+            """SELECT i.id AS instance_id,i.status AS instance_status,n.id AS node_instance_id,
+                      n.status AS node_status,n.attempt_no,n.attempt_reset_no,s.id AS submission_id,
+                      s.status,s.payload_snapshot,s.submitted_at
+               FROM flow_instances i JOIN node_instances n ON n.flow_instance_id=i.id AND n.node_key=?
+               LEFT JOIN node_submissions s ON s.node_instance_id=n.id AND s.attempt_no=n.attempt_no
+               WHERE i.flow_version_id=? AND i.student_account_id=?
+                 AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+            (source["nodeKey"], source["flowVersionId"], account_id),
+        ).fetchone()
     signature = {
         "source": source,
         "ownerId": row["owner_id"],

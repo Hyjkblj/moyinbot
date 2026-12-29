@@ -171,7 +171,7 @@ def _binding_response(binding_id, binding):
         "moyinUserGeneration": str(canonical_generation),
         "subjectKey": binding["subjectKey"],
         "mustChangePassword": bool(account["must_change_password"]),
-        "phoneBound": bool(account["phone"]) if role == "student" else None,
+        "phoneBound": bool(account["phone"]),
         "corpId": binding["channelId"], "platform": binding["platform"],
         "wecomUserId": binding["externalUserId"]}
 
@@ -249,7 +249,10 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
         # when restore-time projection cleanup has not run yet.
         tx.delete("bindCodes/" + code_hash)
         raise BotBindingError("绑定码签发人或目标账号已删除")
-    validate_subject(row["subjectKey"])
+    try:
+        validate_subject(row["subjectKey"])
+    except ValueError as exc:
+        raise BotBindingError("目标账号已停用或代次已变化") from exc
     if existing and existing["status"] == "active" and existing["subjectKey"] != row["subjectKey"]:
         raise BotBindingError("该聊天账号已绑定其他墨印账号")
     now = _iso(_now())
