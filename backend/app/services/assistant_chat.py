@@ -66,10 +66,12 @@ limits = ChatLimits()
 
 
 def prepare(context: dict, audience: str, account_id: int, question: str = "",
-            history: list[dict] | None = None) -> dict:
-    snapshot = task_snapshot(context, audience, account_id)
+            history: list[dict] | None = None, *, user_id: str | None = None,
+            user_generation: str | None = None) -> dict:
+    snapshot = task_snapshot(context, audience, account_id, user_id=user_id, user_generation=user_generation)
     if context["kind"] == "general":
-        workspace = workspace_snapshot(context, audience, account_id, question, history or [])
+        workspace = workspace_snapshot(context, audience, account_id, question, history or [],
+                                      user_id=user_id, user_generation=user_generation)
         if workspace is not None:
             snapshot["workspaceAnswer"] = workspace["answer"]
             snapshot["scope"]["workspace"] = workspace

@@ -293,8 +293,14 @@ def _node_material(node: dict) -> dict:
                        for field in normalize_form_fields(node.get("infoFields", []))[:20]]}
 
 
-def task_snapshot(context: dict, audience: str, account_id: int) -> dict:
+def task_snapshot(context: dict, audience: str, account_id: int, *, user_id: str | None = None,
+                  user_generation: str | None = None) -> dict:
     """Each call re-authorizes and supplies no arbitrary student/teacher identities."""
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise AssistantAccessError("账号主体已失效")
+        from app.repositories.users import resolve_account_id_for_user
+        account_id = resolve_account_id_for_user(user_id, user_generation, account_type=audience)
     with readonly() as (db, _deadline):
         table = "student_accounts" if audience == "student" else "teacher_accounts"
         account = db.execute(f"SELECT created_at FROM {table} WHERE id=? AND status='active'",

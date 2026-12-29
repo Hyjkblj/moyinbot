@@ -128,7 +128,9 @@ def list_model_connections(owner_id: int | dict[str, object]) -> dict[str, objec
         predicate, args, legacy, user_id, generation = _owner_scope(owner_id)
         cards = connection.execute(f"SELECT * FROM audit_model_cards WHERE ({predicate}) ORDER BY name, id", args).fetchall()
         from app.services.node_models import model_node_usages
-        usages = model_node_usages(connection, legacy or 0)
+        # Keep usage lookup on the same canonical owner pair used for card
+        # visibility. Legacy teacher IDs remain a fallback for old rows.
+        usages = model_node_usages(connection, owner_id)
     return {
         "cards": [{"id": row["id"], "vendor": row["vendor"], "name": row["name"],
                    "apiUrl": row["api_url"], "hasApiKey": bool(row["encrypted_api_key"]),

@@ -226,8 +226,10 @@ class Main(star.Star):
                 occurred_at = datetime.fromisoformat(source["occurredAt"].replace("Z", "+00:00"))
                 if occurred_at < bound_at:
                     return None
+            canonical_user_id = identity.get("moyinUserId") or str(account_id)
+            canonical_generation = identity.get("moyinUserGeneration") or identity["accountGeneration"]
             scope = {
-                "subject": {"userId": str(account_id), "accountGeneration": identity["accountGeneration"]},
+                "subject": {"userId": str(canonical_user_id), "accountGeneration": str(canonical_generation)},
                 "bindingId": identity["bindingId"],
                 "bindingGeneration": identity["bindingGeneration"],
             }
@@ -362,6 +364,10 @@ class Main(star.Star):
             or identity.get("role") != "student"
             or event.get("accountRole") != "student"
             or str(identity.get("accountId")) != str(event.get("accountId"))
+            or (event.get("moyinUserId") is not None
+                and str(identity.get("moyinUserId")) != str(event.get("moyinUserId")))
+            or (event.get("moyinUserGeneration") is not None
+                and str(identity.get("moyinUserGeneration")) != str(event.get("moyinUserGeneration")))
             or not event.get("bindingId")
             or str(identity.get("bindingId")) != str(event["bindingId"])
         ):

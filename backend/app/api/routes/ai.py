@@ -107,6 +107,8 @@ async def ai_assist(payload: AssistRequest, request: Request):
         raise HTTPException(503, "Chat 尚未配置或暂时关闭，请继续使用通知和原业务页面")
     context = payload.context.model_dump(exclude_none=True)
     account_id = int(identity["id"])
+    user_id = identity.get("userId")
+    user_generation = identity.get("userGeneration")
     history = [item.model_dump() for item in payload.history]
     lease = None
     stu_subject = None
@@ -137,7 +139,8 @@ async def ai_assist(payload: AssistRequest, request: Request):
                         before=started["continuationBefore"])
             query_history = [{"role": "user", "content": item["text"]} for item in cross_channel] + history
             snapshot = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                               payload.message, query_history)
+                                               payload.message, query_history, user_id=user_id,
+                                               user_generation=user_generation)
             if cross_channel:
                 snapshot["crossChannelContext"] = [item["text"] for item in cross_channel]
             if payload.contextKey and payload.contextKey != snapshot["contextKey"]:
@@ -151,14 +154,19 @@ async def ai_assist(payload: AssistRequest, request: Request):
                 generated = None
             elif payload.audience == "student" and personalization_allowed:
                 generated, memory = await _with_disconnect(
-                    request, student_memory_chat.generate_reply(account_id, payload, snapshot))
+                    request, student_memory_chat.generate_reply(account_id, payload, snapshot,
+                                                                user_id=user_id,
+                                                                user_generation=user_generation))
             else:
                 generated = await _with_disconnect(request, assistant_chat.generate(payload, snapshot))
             current_identity = await asyncio.to_thread(_identity, request, payload.audience)
-            if int(current_identity["id"]) != account_id:
+            if (int(current_identity["id"]) != account_id
+                    or current_identity.get("userId") != user_id
+                    or current_identity.get("userGeneration") != user_generation):
                 raise AssistantContextConflict("账号已变化")
             current = await asyncio.to_thread(assistant_chat.prepare, context, payload.audience, account_id,
-                                              payload.message, query_history)
+                                              payload.message, query_history, user_id=user_id,
+                                              user_generation=user_generation)
             if current["verificationKey"] != snapshot["verificationKey"]:
                 raise AssistantContextConflict("任务或来源已变化")
             if memory is not None:

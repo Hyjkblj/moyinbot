@@ -45,6 +45,8 @@ def _record(row: sqlite3.Row) -> dict[str, object]:
         "createdAt": row["created_at"],
         "usedAt": row["used_at"],
         "revokedAt": row["revoked_at"],
+        "userId": row["user_id"] if "user_id" in row.keys() else None,
+        "userGeneration": row["user_generation"] if "user_generation" in row.keys() else None,
     }
 
 
@@ -106,6 +108,8 @@ def create_teacher_invitation(
     now = utc_now_iso()
     invitation_id = str(uuid.uuid4())
     token = secrets.token_urlsafe(32)
+    user_id = "u_" + uuid.uuid4().hex
+    user_generation = "g_" + uuid.uuid4().hex
 
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -129,8 +133,8 @@ def create_teacher_invitation(
             """
             INSERT INTO teacher_invitations
                 (id, employee_no, name, token_hash, status,
-                 expires_at, created_by, created_at)
-            VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+                 expires_at, created_by, created_at, user_id, user_generation)
+            VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
             """,
             (
                 invitation_id,
@@ -140,6 +144,8 @@ def create_teacher_invitation(
                 normalized_expiry,
                 actor_id,
                 now,
+                user_id,
+                user_generation,
             ),
         )
         _write_audit(
@@ -153,6 +159,8 @@ def create_teacher_invitation(
                 "name": normalized_name,
                 "expiresAt": normalized_expiry,
                 "status": "active",
+                "userId": user_id,
+                "userGeneration": user_generation,
             },
         )
 
@@ -166,6 +174,8 @@ def create_teacher_invitation(
         "usedAt": None,
         "revokedAt": None,
         "token": token,
+        "userId": user_id,
+        "userGeneration": user_generation,
     }
 
 
@@ -175,7 +185,7 @@ def list_teacher_invitations() -> list[dict[str, object]]:
         rows = connection.execute(
             """
             SELECT id, employee_no, name, status, expires_at,
-                   created_at, used_at, revoked_at
+                   created_at, used_at, revoked_at, user_id, user_generation
             FROM teacher_invitations
             ORDER BY created_at DESC
             """
@@ -192,7 +202,7 @@ def get_teacher_invitation(token: str) -> dict[str, object]:
         row = connection.execute(
             """
             SELECT id, employee_no, name, status, expires_at,
-                   created_at, used_at, revoked_at
+                   created_at, used_at, revoked_at, user_id, user_generation
             FROM teacher_invitations
             WHERE token_hash = ? AND status = 'active' AND expires_at > ?
             """,
@@ -212,7 +222,7 @@ def accept_teacher_invitation(*, token: str, password: str) -> dict[str, object]
             invitation = connection.execute(
                 """
                 SELECT id, employee_no, name, status, expires_at,
-                       created_at, used_at, revoked_at
+                       created_at, used_at, revoked_at, user_id, user_generation
                 FROM teacher_invitations
                 WHERE token_hash = ? AND status = 'active' AND expires_at > ?
                 """,
@@ -226,20 +236,32 @@ def accept_teacher_invitation(*, token: str, password: str) -> dict[str, object]
             ).fetchone()
             if existing is not None:
                 raise TeacherInvitationError("该工号已注册，请联系管理员")
-            cursor = connection.execute(
-                """
-                INSERT INTO teacher_accounts
-                    (employee_no, name, password_hash, status, role, created_at, updated_at)
-                VALUES (?, ?, ?, 'active', 'teacher', ?, ?)
-                """,
-                (
-                    invitation["employee_no"],
-                    invitation["name"],
-                    hash_password(password),
-                    now,
-                    now,
-                ),
-            )
+            teacher_columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_accounts)")}
+            if {"user_id", "user_generation"} <= teacher_columns:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO teacher_accounts
+                        (employee_no, name, password_hash, status, role, created_at, updated_at,
+                         user_id, user_generation)
+                    VALUES (?, ?, ?, 'active', 'teacher', ?, ?, ?, ?)
+                    """,
+                    (
+                        invitation["employee_no"], invitation["name"], hash_password(password),
+                        now, now, invitation["user_id"], invitation["user_generation"],
+                    ),
+                )
+            else:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO teacher_accounts
+                        (employee_no, name, password_hash, status, role, created_at, updated_at)
+                    VALUES (?, ?, ?, 'active', 'teacher', ?, ?)
+                    """,
+                    (
+                        invitation["employee_no"], invitation["name"], hash_password(password),
+                        now, now,
+                    ),
+                )
             teacher_id = int(cursor.lastrowid)
             connection.execute(
                 """
@@ -264,6 +286,8 @@ def accept_teacher_invitation(*, token: str, password: str) -> dict[str, object]
                     "name": invitation["name"],
                     "status": "used",
                     "teacherId": teacher_id,
+                    "userId": invitation["user_id"],
+                    "userGeneration": invitation["user_generation"],
                 },
             )
     except sqlite3.IntegrityError as exc:
@@ -274,6 +298,8 @@ def accept_teacher_invitation(*, token: str, password: str) -> dict[str, object]
         "employeeNo": invitation["employee_no"],
         "name": invitation["name"],
         "role": "teacher",
+        "userId": invitation["user_id"],
+        "userGeneration": invitation["user_generation"],
     }
 
 

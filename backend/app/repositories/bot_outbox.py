@@ -36,8 +36,25 @@ def _event_key(subject, event_type, business_key):
 def _public(event_id, value):
     role, number = subject_identity(value["subjectKey"])
     lease = value.get("lease", {})
+    canonical = {}
+    try:
+        with get_connection() as connection:
+            row = connection.execute(
+                f"SELECT user_id,user_generation FROM {role}_accounts WHERE id=?",
+                (number,),
+            ).fetchone()
+        if row is not None and row["user_id"] and row["user_generation"]:
+            canonical = {
+                "moyin_user_id": str(row["user_id"]),
+                "moyin_user_generation": str(row["user_generation"]),
+            }
+    except Exception:
+        # JSON outbox reads must remain available during an older schema
+        # bootstrap. The subject key still carries the account-generation fence.
+        canonical = {}
     return {"id": event_id, "event_type": value["eventType"], "business_key": value["businessKey"],
         "account_role": role, "account_id": number, "payload": value["payload"], "status": value["status"],
+        "subject_key": value["subjectKey"], **canonical,
         "attempts": value["attempts"], "max_attempts": value.get("maxAttempts", 8),
         "next_attempt_at": value["nextAttemptAt"], "lease_owner": lease.get("workerId"),
         "lease_until": lease.get("until"), "sent_at": value.get("sentAt"), "last_error": value.get("lastError"),

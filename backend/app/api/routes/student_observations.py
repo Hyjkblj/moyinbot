@@ -52,13 +52,14 @@ def observations(request: Request, response: Response, student: CurrentStudent):
     if "x-flow-preview-token" in request.headers:
         raise HTTPException(403, "教师预览不提供个人观察", headers={"Cache-Control": "no-store"})
     account_id = int(student["id"])
+    identity = {"user_id": student.get("userId"), "user_generation": student.get("userGeneration")}
     preference = assessment_preference_projection(account_id)
     learning = collect_learning_analysis(account_id)["projection"] if preference["enabled"] else {
         "status": "disabled", "message": "开启个人学习评估后，可查看私人的学习表现分析。",
         "categories": [], "mastery": None, "practice": {}, "subsequentAttempts": {},
         "scoreSeries": [], "behaviorMetrics": []}
     model = release_status()
-    task = task_performance(account_id)
+    task = task_performance(account_id, **identity)
     if preference["enabled"]:
         learning["behaviorMetrics"] = behavior_metrics(task)
         learning["behaviorScope"] = "current_visible_task_snapshot"
@@ -70,7 +71,7 @@ def observations(request: Request, response: Response, student: CurrentStudent):
         "assessmentPreference": preference,
         "emotionObservation": emotion,
         "learningAnalysis": learning,
-        "personalTimeline": task_timeline(int(student["id"]))}
+        "personalTimeline": task_timeline(account_id, **identity)}
 
 
 @router.put("/observations/preferences")
@@ -114,7 +115,8 @@ def activity(request: Request, response: Response, student: CurrentStudent,
     if "x-flow-preview-token" in request.headers:
         raise HTTPException(403, "教师预览不提供个人活动", headers={"Cache-Control": "no-store"})
     try:
-        return submission_activity(int(student["id"]), month)
+        return submission_activity(int(student["id"]), month, **{
+            "user_id": student.get("userId"), "user_generation": student.get("userGeneration")})
     except (ValueError, TypeError, OverflowError) as exc:
         raise HTTPException(422, "活动月份无效", headers={"Cache-Control": "no-store"}) from exc
 
@@ -130,7 +132,8 @@ def business_timeline(request: Request, response: Response, student: CurrentStud
         raise HTTPException(403, "教师预览不提供个人时间线", headers={"Cache-Control": "no-store"})
     try:
         return insights_timeline(int(student["id"]), month=month, day=date, kind=kind,
-                                 before=json.loads(cursor) if cursor else None)
+                                 before=json.loads(cursor) if cursor else None,
+                                 user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except (ValueError, TypeError, OverflowError) as exc:
         raise HTTPException(422, "时间线筛选或分页参数无效", headers={"Cache-Control": "no-store"}) from exc
 
@@ -139,7 +142,8 @@ def business_timeline(request: Request, response: Response, student: CurrentStud
 def sequence_session(response: Response, student: CurrentStudent, instance_id: str = Query(min_length=1, max_length=100)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return subject_session(int(student["id"]), instance_id)
+        return subject_session(int(student["id"]), instance_id,
+                               user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except ValueError as exc:
         raise HTTPException(403, "流程实例不属于当前学生") from exc
 
@@ -152,7 +156,9 @@ async def client_events(request: Request, response: Response, student: CurrentSt
         raise HTTPException(413, "填写事件批次过大")
     try:
         body = json.loads(raw)
-        return ingest_client_events(int(student["id"]), body["subjectToken"], body["events"])
+        return ingest_client_events(int(student["id"]), body["subjectToken"], body["events"],
+                                    user_id=student.get("userId"),
+                                    user_generation=student.get("userGeneration"))
     except StateConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except (ValueError, TypeError, KeyError) as exc:

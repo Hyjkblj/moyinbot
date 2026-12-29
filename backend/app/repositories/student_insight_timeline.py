@@ -38,7 +38,19 @@ def _in_range(at, start, end, as_of):
     return bool(parsed and start <= parsed < end and parsed <= as_of)
 
 
-def submission_activity(account_id, month=None):
+def _canonical_account(account_id=None, *, user_id=None, user_generation=None):
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise ValueError("用户主体无效")
+        from app.repositories.users import resolve_account_id_for_user
+        return resolve_account_id_for_user(user_id, user_generation)
+    if account_id is None:
+        raise ValueError("缺少学生账号")
+    return int(account_id)
+
+
+def submission_activity(account_id=None, month=None, *, user_id=None, user_generation=None):
+    account_id = _canonical_account(account_id, user_id=user_id, user_generation=user_generation)
     as_of = _now()
     month, start, end = month_bounds(month, as_of)
     counts = {}
@@ -121,8 +133,10 @@ def _sql_events(connection, contexts, account_id, start, end, as_of):
 
 
 @command
-def archived_operation_projection(account_id, start_at, end_at, as_of_at):
+def archived_operation_projection(account_id=None, start_at=None, end_at=None, as_of_at=None, *,
+                                  user_id=None, user_generation=None):
     """Allowlisted operations only; canonical SQL owns submits and reviews."""
+    account_id = _canonical_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     start, end, as_of = _parse(start_at), _parse(end_at), _parse(as_of_at)
     with get_connection() as connection:
@@ -188,7 +202,9 @@ def archived_operation_projection(account_id, start_at, end_at, as_of_at):
     return {"items": items, "partial": partial}
 
 
-def insights_timeline(account_id, *, month=None, day=None, kind=None, before=None, limit=30):
+def insights_timeline(account_id=None, *, month=None, day=None, kind=None, before=None, limit=30,
+                      user_id=None, user_generation=None):
+    account_id = _canonical_account(account_id, user_id=user_id, user_generation=user_generation)
     as_of = _now()
     month, start, end = month_bounds(month, as_of)
     if day is not None:

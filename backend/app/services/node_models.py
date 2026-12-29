@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from app.core.database import get_connection
 from app.domain.workflow import FlowValidationError
-from app.services.audit_model_connections import SCRIPT_PROVIDERS
+from app.services.audit_model_connections import SCRIPT_PROVIDERS, _owner_scope
 
 
 def node_model_script(node: dict) -> str | None:
@@ -17,16 +17,17 @@ def node_model_script(node: dict) -> str | None:
     return node.get("auditScriptId")
 
 
-def validate_node_model(connection, owner_id: str, script_id: str | None, card_id: object) -> None:
+def validate_node_model(connection, owner_id: str | int | dict[str, object], script_id: str | None, card_id: object) -> None:
     if card_id is None or card_id == "":
         return
     if script_id not in SCRIPT_PROVIDERS:
         raise ValueError("该节点审核脚本不使用大模型")
     if not isinstance(card_id, str) or len(card_id) > 64:
         raise ValueError("模型卡编号无效")
+    owner_predicate, owner_args, _, _, _ = _owner_scope(owner_id)
     card = connection.execute(
-        "SELECT api_url, encrypted_api_key, model FROM audit_model_cards WHERE id = ? AND CAST(owner_teacher_id AS TEXT) = ?",
-        (card_id, str(owner_id)),
+        f"SELECT api_url, encrypted_api_key, model FROM audit_model_cards WHERE id = ? AND ({owner_predicate})",
+        (card_id, *owner_args),
     ).fetchone()
     if card is None or not all(card):
         raise ValueError("请选择流程发布者本人已完整配置的模型卡")
@@ -53,14 +54,26 @@ def apply_published_node_models(connection, flow_id: str, config: dict) -> None:
 
 
 def validate_flow_models(connection, flow_id: str, config: dict, *, require_configured: bool = False) -> None:
-    owner = connection.execute("SELECT owner_id FROM flows WHERE id = ?", (flow_id,)).fetchone()
+    owner = connection.execute(
+        "SELECT owner_id, publisher_user_id, publisher_user_generation FROM flows WHERE id = ?",
+        (flow_id,),
+    ).fetchone()
+    if owner is None:
+        raise FlowValidationError("流程不存在")
+    owner_identity: str | dict[str, object] = owner["owner_id"]
+    if owner["publisher_user_id"] and owner["publisher_user_generation"]:
+        owner_identity = {
+            "userId": owner["publisher_user_id"],
+            "userGeneration": owner["publisher_user_generation"],
+            "accountId": owner["owner_id"],
+        }
     published = published_node_models(connection, flow_id)
     from app.domain.file_review_steps import review_config_nodes
     for node in review_config_nodes(config):
         script_id = node_model_script(node)
         card_id = node.get("auditModelCardId")
         try:
-            validate_node_model(connection, owner["owner_id"], script_id, card_id)
+            validate_node_model(connection, owner_identity, script_id, card_id)
         except ValueError as exc:
             raise FlowValidationError(f"{node.get('title', node['id'])}：{exc}") from exc
         if require_configured and script_id in SCRIPT_PROVIDERS and not card_id and (node.get("_fileReviewStep") or node["id"] not in published):
@@ -69,9 +82,22 @@ def validate_flow_models(connection, flow_id: str, config: dict, *, require_conf
     apply_published_node_models(connection, flow_id, config)
 
 
-def model_node_usages(connection, owner_id: int) -> list[dict]:
+def model_node_usages(connection, owner_id: int | str | dict[str, object]) -> list[dict]:
+    flow_predicate = "f.publisher_user_id=? AND f.publisher_user_generation=?"
+    flow_args: tuple[object, ...]
+    if isinstance(owner_id, dict) and owner_id.get("userId") and owner_id.get("userGeneration"):
+        flow_args = (owner_id["userId"], owner_id["userGeneration"])
+        legacy = owner_id.get("accountId", owner_id.get("id"))
+        if isinstance(legacy, (int, str)) and str(legacy).isdigit():
+            flow_predicate = f"(({flow_predicate}) OR (f.publisher_user_id IS NULL AND f.owner_id=?))"
+            flow_args = (*flow_args, str(legacy))
+    else:
+        flow_predicate = "f.publisher_user_id IS NULL AND f.owner_id=?"
+        flow_args = (str(owner_id),)
     usages = {}
-    for flow in connection.execute("SELECT id, name, draft_config FROM flows WHERE owner_id = ?", (str(owner_id),)):
+    for flow in connection.execute(
+        f"SELECT id, name, draft_config FROM flows f WHERE {flow_predicate}", flow_args,
+    ):
         nodes = {node["id"]: node for node in json.loads(flow["draft_config"]).get("nodes", [])}
         references = [(key, node.get("auditModelCardId")) for key, node in nodes.items()]
         references.extend((key, step.get("auditModelCardId")) for key, node in nodes.items()

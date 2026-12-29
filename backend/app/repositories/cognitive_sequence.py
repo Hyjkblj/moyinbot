@@ -27,6 +27,17 @@ def prefix(subject):
     return "subjects/" + subject + "/sequence/"
 
 
+def _canonical_student_account(account_id=None, *, user_id=None, user_generation=None):
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise ValueError("用户主体无效")
+        from app.repositories.users import resolve_account_id_for_user
+        return resolve_account_id_for_user(user_id, user_generation)
+    if account_id is None:
+        raise ValueError("缺少学生账号")
+    return int(account_id)
+
+
 def archive_path(root: Path, subject: str, name: str) -> Path:
     if not re.fullmatch(r"[a-f0-9]{64}\.json", name):
         raise ValueError("归档文件名无效")
@@ -224,8 +235,10 @@ def _validate_chat_time(event, bound_at):
 
 
 @command
-def ingest_chat(account_id, binding_id, bound_at, generation, events):
+def ingest_chat(account_id=None, binding_id=None, bound_at=None, generation=None, events=None, *,
+                user_id=None, user_generation=None):
     tx = current_state()
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     binding = tx.get("bindings/" + binding_id)
     if (not binding or binding.get("subjectKey") != subject or binding.get("status") != "active"
@@ -248,12 +261,14 @@ def ingest_chat(account_id, binding_id, bound_at, generation, events):
 
 
 @command
-def append_task_events(account_id, events):
+def append_task_events(account_id=None, events=None, *, user_id=None, user_generation=None):
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     return _append(subject_key("student", account_id), events)
 
 
 @command
-def subject_session(account_id, instance_id=None):
+def subject_session(account_id=None, instance_id=None, *, user_id=None, user_generation=None):
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     if instance_id is not None:
         from app.core.database import get_connection
@@ -369,7 +384,8 @@ TASK_LABELS = {"task.flow.snapshot": "流程状态更新", "task.node.snapshot":
 
 
 @command
-def task_timeline(account_id, before=None, limit=30):
+def task_timeline(account_id=None, before=None, limit=30, *, user_id=None, user_generation=None):
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     base = prefix(subject) + "timeline/"
     after = base + before[0] + "/" + f'{before[1]:020d}' if before else None
@@ -595,7 +611,9 @@ def capture_extension_change(key, before, after):
 
 
 @command
-def export_index_page(account_id, cursor=None, watermark=None, limit=100, expected_subject=None, expected_revision=None):
+def export_index_page(account_id=None, cursor=None, watermark=None, limit=100, expected_subject=None,
+                      expected_revision=None, *, user_id=None, user_generation=None):
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     if expected_subject and subject != expected_subject:
         raise StateConflict("导出期间账号代次变化")
@@ -615,8 +633,10 @@ def export_index_page(account_id, cursor=None, watermark=None, limit=100, expect
 
 
 @command
-def export_event_slice(account_id, expected_subject, event_id, offset=0, size=256 * 1024):
+def export_event_slice(account_id=None, expected_subject=None, event_id=None, offset=0, size=256 * 1024, *,
+                       user_id=None, user_generation=None):
     import base64
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     if subject != expected_subject:
         raise StateConflict("导出期间账号代次变化")
@@ -632,7 +652,9 @@ def export_event_slice(account_id, expected_subject, event_id, offset=0, size=25
 
 
 @command
-def quality_report(account_id, expected_subject=None, expected_revision=None):
+def quality_report(account_id=None, expected_subject=None, expected_revision=None, *,
+                   user_id=None, user_generation=None):
+    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     if expected_subject and subject != expected_subject:
         raise StateConflict("账号代次变化")

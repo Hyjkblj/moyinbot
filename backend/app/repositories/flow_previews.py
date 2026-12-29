@@ -211,14 +211,17 @@ def create_preview(flow_id: str, teacher: int | dict[str, object]) -> tuple[dict
         connection.execute(
             """
             INSERT INTO flow_preview_sessions
-                (id, teacher_account_id, preview_student_account_id, flow_id,
+                (id, teacher_account_id, preview_owner_user_id, preview_owner_user_generation,
+                 preview_student_account_id, flow_id,
                  flow_version_id, flow_instance_id, token_hash, status,
                  expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
             """,
             (
                 session_id,
                 teacher_id,
+                user_id,
+                user_generation,
                 preview_student["id"],
                 flow_id,
                 version_id,
@@ -231,7 +234,10 @@ def create_preview(flow_id: str, teacher: int | dict[str, object]) -> tuple[dict
     return get_instance(instance_id, int(preview_student["id"])), raw_token
 
 
-def resolve_preview_actor(raw_token: str, teacher_id: int) -> dict[str, object]:
+def resolve_preview_actor(raw_token: str, teacher: int | dict[str, object]) -> dict[str, object]:
+    teacher_id = int(teacher.get("accountId", teacher.get("id"))) if isinstance(teacher, dict) else int(teacher)
+    user_id = teacher.get("userId") if isinstance(teacher, dict) else None
+    user_generation = teacher.get("userGeneration") if isinstance(teacher, dict) else None
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     with get_connection() as connection:
         row = connection.execute(
@@ -244,9 +250,16 @@ def resolve_preview_actor(raw_token: str, teacher_id: int) -> dict[str, object]:
               AND p.status = 'active' AND p.expires_at > ?
               AND a.account_kind = 'preview'
               AND a.preview_owner_teacher_id = p.teacher_account_id
-              AND f.owner_id = CAST(p.teacher_account_id AS TEXT)
+              AND (
+                  (p.preview_owner_user_id = ? AND p.preview_owner_user_generation = ?
+                   AND f.publisher_user_id = p.preview_owner_user_id
+                   AND f.publisher_user_generation = p.preview_owner_user_generation)
+                  OR
+                  (p.preview_owner_user_id IS NULL
+                   AND f.owner_id = CAST(p.teacher_account_id AS TEXT))
+              )
             """,
-            (token_hash, teacher_id, utc_now_iso()),
+            (token_hash, teacher_id, utc_now_iso(), user_id, user_generation),
         ).fetchone()
     if row is None:
         raise PreviewSessionError("预览会话已失效，请返回教师页面重新预览")

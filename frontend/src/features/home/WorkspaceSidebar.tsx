@@ -4,7 +4,7 @@ import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
 import { DriveNavIcon } from "./DriveNavIcon";
 import { SidebarActionIcon } from "./SidebarActionIcon";
 
-type SidebarScope = "student" | "teacher";
+type SidebarScope = string;
 type SidebarContextValue = {
   collapsed: boolean;
   mobileOpen: boolean;

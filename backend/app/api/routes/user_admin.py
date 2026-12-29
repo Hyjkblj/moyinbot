@@ -60,14 +60,21 @@ class Entries(BaseModel):
 @router.get('/users')
 def users(q: str = '', kind: Literal['all', 'student', 'teacher'] = 'all', page: int = Query(1, ge=1)):
     with get_connection() as db:
-        source = """SELECT id, 'student' kind, student_no account, name, 'student' role, status, created_at FROM student_accounts WHERE account_kind = 'normal'
-                    UNION ALL SELECT id, 'teacher' kind, employee_no account, name, role, status, created_at FROM teacher_accounts"""
+        source = """SELECT id, 'student' kind, student_no account, name, 'student' role, status,
+                           created_at, user_id, user_generation
+                    FROM student_accounts WHERE account_kind = 'normal'
+                    UNION ALL SELECT id, 'teacher' kind, employee_no account, name, role, status,
+                           created_at, user_id, user_generation
+                    FROM teacher_accounts"""
         where = " WHERE (? = 'all' OR kind = ?) AND (instr(account, ?) > 0 OR instr(name, ?) > 0)"
         args = (kind, kind, q.strip(), q.strip())
         total = db.execute('SELECT count(*) FROM (' + source + ')' + where, args).fetchone()[0]
         rows = db.execute('SELECT * FROM (' + source + ')' + where + ' ORDER BY created_at DESC, kind, id LIMIT 30 OFFSET ?', (*args, (page - 1) * 30)).fetchall()
         return {'items': [
-            {**dict(row), 'systemRole': 'system_admin' if row['role'] == 'super_admin' else 'user'}
+            {**dict(row), 'systemRole': 'system_admin' if row['role'] == 'super_admin' else 'user',
+             # accountType/accountId are compatibility selectors for the physical
+             # account table. New callers should retain the canonical pair below.
+             'accountType': row['kind'], 'accountId': row['id']}
             for row in rows
         ], 'total': total}
 
@@ -165,4 +172,10 @@ def reset_password(kind: Kind, account_id: int):
         password = secrets.token_urlsafe(15)
         db.execute(f'UPDATE {kind}_accounts SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?', (hash_password(password), utc_now_iso(), account_id))
         db.execute(f'DELETE FROM {kind}_sessions WHERE {kind}_account_id = ?', (account_id,))
-        return {'password': password}
+        return {
+            'password': password,
+            'accountType': kind,
+            'accountId': account_id,
+            'userId': row['user_id'] if 'user_id' in row.keys() else None,
+            'userGeneration': row['user_generation'] if 'user_generation' in row.keys() else None,
+        }

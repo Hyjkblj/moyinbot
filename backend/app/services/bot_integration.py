@@ -154,9 +154,22 @@ def _binding_response(binding_id, binding):
         raise BotBindingError(str(exc)) from exc
     with get_connection() as conn:
         account = _account(conn, role, account_id)
+    # Keep the legacy account id for storage adapters while exposing the
+    # canonical user pair to bot clients and plugin archives.  A deployment
+    # running before unified-user migration may not have these columns yet, so
+    # the subject key remains the last-resort source of the generation fence.
+    canonical_user_id = account["user_id"] if "user_id" in account.keys() else None
+    canonical_generation = account["user_generation"] if "user_generation" in account.keys() else None
+    if not canonical_user_id:
+        canonical_user_id = f"{role}:{account_id}"
+    if not canonical_generation:
+        canonical_generation = binding["subjectKey"].rsplit(":", 1)[1]
     return {"role": role, "accountId": account_id, "bindingId": binding_id,
         "boundAt": binding["boundAt"], "bindingGeneration": binding["generation"],
         "accountGeneration": binding["subjectKey"].rsplit(":", 1)[1],
+        "moyinUserId": str(canonical_user_id),
+        "moyinUserGeneration": str(canonical_generation),
+        "subjectKey": binding["subjectKey"],
         "mustChangePassword": bool(account["must_change_password"]),
         "phoneBound": bool(account["phone"]) if role == "student" else None,
         "corpId": binding["channelId"], "platform": binding["platform"],
@@ -303,6 +316,10 @@ def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[st
         "bindingId": binding_id,
         "boundAt": binding["boundAt"],
     }
+    if "user_id" in account.keys() and account["user_id"]:
+        result["moyinUserId"] = str(account["user_id"])
+    if "user_generation" in account.keys() and account["user_generation"]:
+        result["moyinUserGeneration"] = str(account["user_generation"])
     if "generation" in binding:
         generation = binding["generation"]
         if not isinstance(generation, str) or not generation.strip():

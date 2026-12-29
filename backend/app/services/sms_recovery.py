@@ -26,13 +26,14 @@ def initialize_sms_schema(connection: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS sms_challenges (
             id TEXT PRIMARY KEY, role TEXT NOT NULL, purpose TEXT NOT NULL,
             account_id INTEGER, phone TEXT NOT NULL, ip TEXT NOT NULL,
+            user_id TEXT, user_generation TEXT,
             password_version TEXT NOT NULL, created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
             state TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS password_recoveries (
             token_hash TEXT PRIMARY KEY, role TEXT NOT NULL, account_id INTEGER,
-            phone TEXT, password_version TEXT NOT NULL, ip TEXT NOT NULL,
+            user_id TEXT, user_generation TEXT, phone TEXT, password_version TEXT NOT NULL, ip TEXT NOT NULL,
             created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
             state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
             reset_token_hash TEXT UNIQUE
@@ -45,6 +46,51 @@ def initialize_sms_schema(connection: sqlite3.Connection) -> None:
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(sms_challenges)")}
     if "recovery_hash" not in columns:
         connection.execute("ALTER TABLE sms_challenges ADD COLUMN recovery_hash TEXT")
+    for column in ("user_id", "user_generation"):
+        if column not in columns:
+            connection.execute(f"ALTER TABLE sms_challenges ADD COLUMN {column} TEXT")
+    recovery_columns = {row["name"] for row in connection.execute("PRAGMA table_info(password_recoveries)")}
+    for column in ("user_id", "user_generation"):
+        if column not in recovery_columns:
+            connection.execute(f"ALTER TABLE password_recoveries ADD COLUMN {column} TEXT")
+
+
+def _user_pair(connection: sqlite3.Connection, role: str, account_id: int | None) -> tuple[str | None, str | None]:
+    """Read the current canonical user pair for a legacy account reference.
+
+    SMS rows created before unified identity migration have a null pair and remain
+    usable through the legacy account check. New rows always capture the pair so a
+    challenge cannot be replayed after the account is remapped to another user
+    generation.
+    """
+    if account_id is None or role not in TABLES:
+        return None, None
+    table, _ = TABLES[role]
+    columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if not {"user_id", "user_generation"} <= columns:
+        return None, None
+    row = connection.execute(
+        f"SELECT user_id,user_generation FROM {table} WHERE id = ?", (account_id,)
+    ).fetchone()
+    if row is None:
+        return None, None
+    return row["user_id"], row["user_generation"]
+
+
+def _pair_matches(connection: sqlite3.Connection, role: str, account_id: int | None,
+                  user_id: str | None, user_generation: str | None) -> bool:
+    if not user_id and not user_generation:
+        return True
+    current_id, current_generation = _user_pair(connection, role, account_id)
+    return (current_id, current_generation) == (user_id, user_generation)
+
+
+def _row_pair(row: sqlite3.Row) -> tuple[str | None, str | None]:
+    columns = row.keys()
+    return (
+        row["user_id"] if "user_id" in columns else None,
+        row["user_generation"] if "user_generation" in columns else None,
+    )
 
 
 def version(row: sqlite3.Row) -> str:
@@ -108,11 +154,12 @@ def send_code(role: str, purpose: str, phone: str, ip: str, recovery_token: str 
             recovery, row = recovery_account(connection, role, recovery_hash, "identified")
         connection.execute("UPDATE sms_challenges SET state = 'expired' WHERE phone = ? AND role = ? AND purpose = ? AND state != 'consumed'",
                            (phone, role, purpose))
+        user_id, user_generation = _user_pair(connection, role, row["id"] if row else None)
         connection.execute("""INSERT INTO sms_challenges
-            (id,role,purpose,account_id,phone,ip,password_version,created_at,expires_at,state,recovery_hash)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (id,role,purpose,account_id,phone,ip,user_id,user_generation,password_version,created_at,expires_at,state,recovery_hash)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (challenge_id, role, purpose, row["id"] if row else None, phone, ip,
-             version(row) if row else "", now, now + 300, "pending", recovery_hash))
+             user_id, user_generation, version(row) if row else "", now, now + 300, "pending", recovery_hash))
     if authorization_error:
         raise HTTPException(400, authorization_error, headers={"Retry-After": "60"})
     if row:
@@ -134,9 +181,11 @@ def complete(role: str, purpose: str, challenge_id: str, code: str,
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("SELECT * FROM sms_challenges WHERE id = ? AND role = ? AND purpose = ?",
                                  (challenge_id, role, purpose)).fetchone()
+        challenge_user_id, challenge_generation = _row_pair(row) if row else (None, None)
         if (not row or row["state"] != "ready" or row["expires_at"] <= now
                 or row["attempts"] >= 5
-                or (purpose in ("bind", "change") and row["account_id"] != account_id)):
+                or (purpose in ("bind", "change") and row["account_id"] != account_id)
+                or not _pair_matches(connection, role, row["account_id"], challenge_user_id, challenge_generation)):
             raise HTTPException(400, INVALID)
         connection.execute("UPDATE sms_challenges SET state = 'checking', attempts = attempts + 1 WHERE id = ?", (challenge_id,))
     try:
@@ -157,6 +206,7 @@ def complete(role: str, purpose: str, challenge_id: str, code: str,
             connection.execute("BEGIN IMMEDIATE")
             account = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (row["account_id"],)).fetchone()
             if (not active(account, role) or version(account) != row["password_version"]
+                    or not _pair_matches(connection, role, account["id"], challenge_user_id, challenge_generation)
                     or (purpose in ("reset", "change")
                         and (account["phone"] != row["phone"] or not account["phone_verified_at"]))
                     or (purpose == "change" and role == "student" and account["must_change_password"])):
@@ -226,10 +276,12 @@ def identify_account(role: str, name: str, identifier: str, ip: str) -> dict:
             error = "未找到匹配的注册用户，请检查姓名和账号"
         elif not account["phone"] or not account["phone_verified_at"]:
             error = "该账号尚未绑定手机号，请联系管理员恢复密码"
+        user_id, user_generation = _user_pair(connection, role, account["id"] if not error else None)
         connection.execute("""INSERT INTO password_recoveries
-            (token_hash,role,account_id,phone,password_version,ip,created_at,expires_at,state)
-            VALUES (?,?,?,?,?,?,?,?,?)""", (token_hash(token), role,
-            account["id"] if not error else None, account["phone"] if not error else None,
+            (token_hash,role,account_id,user_id,user_generation,phone,password_version,ip,created_at,expires_at,state)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (token_hash(token), role,
+            account["id"] if not error else None, user_id, user_generation,
+            account["phone"] if not error else None,
             version(account) if not error else "", ip, now, now + 900,
             "identified" if not error else "rejected"))
     if error:
@@ -245,6 +297,7 @@ def recovery_account(connection, role: str, recovery_hash: str, state: str):
     table, _ = TABLES[role]
     account = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (recovery["account_id"],)).fetchone()
     if (not active(account, role) or version(account) != recovery["password_version"]
+            or not _pair_matches(connection, role, account["id"], *_row_pair(recovery))
             or account["phone"] != recovery["phone"] or not account["phone_verified_at"]):
         raise HTTPException(400, "账号信息已变化，请重新确认身份")
     return recovery, account

@@ -239,7 +239,14 @@ def reconcile_task_sources(batch_size=40):
 
 
 @command
-def ingest_client_events(account_id, subject_token, events):
+def ingest_client_events(account_id=None, subject_token=None, events=None, *, user_id=None, user_generation=None):
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise ValueError("用户主体无效")
+        from app.repositories.users import resolve_account_id_for_user
+        account_id = resolve_account_id_for_user(user_id, user_generation)
+    if account_id is None:
+        raise ValueError("缺少学生账号")
     subject = subject_key("student", account_id)
     if subject_session(account_id)["subjectToken"] != subject_token:
         raise StateConflict("账号代次变化，客户端事件已隔离")

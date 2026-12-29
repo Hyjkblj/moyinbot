@@ -72,7 +72,13 @@ def _value(row, audience):
 
 
 def workspace_snapshot(context: dict, audience: str, account_id: int, question: str,
-                       history: list[dict]) -> dict | None:
+                       history: list[dict], *, user_id: str | None = None,
+                       user_generation: str | None = None) -> dict | None:
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise AssistantAccessError("账号主体已失效")
+        from app.repositories.users import resolve_account_id_for_user
+        account_id = resolve_account_id_for_user(user_id, user_generation, account_type=audience)
     business_question = wants_flows(question)
     name_followup = len(question.strip()) <= 200 and any(
         item["role"] == "user" and wants_flows(item["content"]) for item in history[-4:])

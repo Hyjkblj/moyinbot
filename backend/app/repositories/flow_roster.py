@@ -41,7 +41,14 @@ def assert_student_roster_access(
         JOIN flows f ON f.id = p.flow_id
         WHERE a.id = ? AND p.flow_id = ? AND a.account_kind = 'preview'
           AND a.preview_owner_teacher_id = p.teacher_account_id
-          AND f.owner_id = CAST(p.teacher_account_id AS TEXT)
+          AND (
+              (p.preview_owner_user_id IS NOT NULL
+               AND f.publisher_user_id = p.preview_owner_user_id
+               AND f.publisher_user_generation = p.preview_owner_user_generation)
+              OR
+              (p.preview_owner_user_id IS NULL
+               AND f.owner_id = CAST(p.teacher_account_id AS TEXT))
+          )
           AND p.status = 'active' AND p.expires_at > ?
         LIMIT 1
         """,

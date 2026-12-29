@@ -151,6 +151,10 @@ def credential_identity(account_type: AccountType, row: sqlite3.Row) -> dict[str
         "name": row["name"],
         "mustChangePassword": bool(row["must_change_password"]),
     }
+    # Keep the legacy numeric id for storage compatibility while exposing the
+    # canonical pair to services that need generation-safe ownership.
+    if "user_id" in row.keys() and "user_generation" in row.keys():
+        identity.update(userId=row["user_id"], userGeneration=row["user_generation"])
     if account_type == "student":
         return {**identity, "studentNo": row["student_no"], "phoneBound": bool(row["phone"])}
     return {**identity, "employeeNo": row["employee_no"], "role": row["role"]}
@@ -289,7 +293,10 @@ def get_current_runtime_student(
     from app.repositories.flow_previews import PreviewSessionError, resolve_preview_actor
 
     try:
-        return resolve_preview_actor(preview_token, int(teacher["id"]))
+        # Resolve the preview fence with the canonical teacher pair. Legacy
+        # teacher cookies remain accepted through the flow actor adapter.
+        flow_teacher = get_current_flow_actor(teacher_session=teacher_session)
+        return resolve_preview_actor(preview_token, flow_teacher)
     except PreviewSessionError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 

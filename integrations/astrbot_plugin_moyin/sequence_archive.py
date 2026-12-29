@@ -204,7 +204,10 @@ class SequenceArchive:
             return None
         envelope = {
             "sender": {"userId": sender.user_id, "channelId": sender.channel_id},
-            "identity": {k: identity.get(k) for k in ("accountId", "bindingId", "boundAt", "bindingGeneration")},
+            "identity": {k: identity.get(k) for k in (
+                "accountId", "moyinUserId", "moyinUserGeneration", "subjectKey",
+                "bindingId", "boundAt", "bindingGeneration",
+            )},
             "createdAt": now(), "events": [event],
         }
         try:

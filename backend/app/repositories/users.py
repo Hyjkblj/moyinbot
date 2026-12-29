@@ -25,6 +25,32 @@ def account_row(connection, account_type: str, account_id: int):
     ).fetchone()
 
 
+def resolve_account_id_for_user(user_id: str, user_generation: str, *, account_type: str = "student",
+                                connection=None) -> int:
+    """Resolve a canonical user pair to its current legacy account row.
+
+    The numeric account id remains a storage compatibility key. Callers that
+    have a unified identity must validate both anchors before using it.
+    """
+    if account_type not in ACCOUNT_TYPES or not isinstance(user_id, str) or not isinstance(user_generation, str):
+        raise ValueError("用户主体无效")
+    own = connection is None
+    db = connection or get_connection()
+    try:
+        row = db.execute(
+            f"SELECT id,status,account_kind FROM {account_type}_accounts "
+            "WHERE user_id=? AND user_generation=?",
+            (user_id, user_generation),
+        ).fetchone()
+        if row is None or row["status"] != "active" or (
+                account_type == "student" and row["account_kind"] != "normal"):
+            raise ValueError("用户主体已失效")
+        return int(row["id"])
+    finally:
+        if own:
+            db.close()
+
+
 @command
 def ensure_mapping(account_type: str, account_id: int, expected_subject: str) -> dict:
     with closing(get_connection()) as connection:

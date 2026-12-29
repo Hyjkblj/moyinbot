@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS teacher_invitations (
     used_by_teacher_id INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
     used_at TEXT,
     revoked_at TEXT
+    ,user_id TEXT
+    ,user_generation TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_teacher_invitations_active_employee
@@ -256,6 +258,8 @@ CREATE TABLE IF NOT EXISTS flow_instances (
 CREATE TABLE IF NOT EXISTS flow_preview_sessions (
     id TEXT PRIMARY KEY,
     teacher_account_id INTEGER NOT NULL UNIQUE REFERENCES teacher_accounts(id),
+    preview_owner_user_id TEXT,
+    preview_owner_user_generation TEXT,
     preview_student_account_id INTEGER NOT NULL REFERENCES student_accounts(id),
     flow_id TEXT NOT NULL REFERENCES flows(id),
     flow_version_id TEXT NOT NULL UNIQUE REFERENCES flow_versions(id),
@@ -1575,6 +1579,8 @@ def _apply_teacher_invitation_migration(connection: sqlite3.Connection) -> None:
             used_by_teacher_id INTEGER REFERENCES teacher_accounts(id) ON DELETE SET NULL,
             used_at TEXT,
             revoked_at TEXT
+            ,user_id TEXT
+            ,user_generation TEXT
         );
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_teacher_invitations_active_employee
@@ -1582,6 +1588,11 @@ def _apply_teacher_invitation_migration(connection: sqlite3.Connection) -> None:
         WHERE status = 'active';
         """
     )
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_invitations)")}
+    if "user_id" not in columns:
+        connection.execute("ALTER TABLE teacher_invitations ADD COLUMN user_id TEXT")
+    if "user_generation" not in columns:
+        connection.execute("ALTER TABLE teacher_invitations ADD COLUMN user_generation TEXT")
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
         (migration_id, datetime.now(UTC).isoformat()),
@@ -1710,6 +1721,14 @@ def _apply_flow_preview_migration(connection: sqlite3.Connection) -> None:
             ADD COLUMN preview_owner_teacher_id INTEGER REFERENCES teacher_accounts(id)
             """
         )
+    session_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(flow_preview_sessions)").fetchall()
+    }
+    if session_columns:
+        if "preview_owner_user_id" not in session_columns:
+            connection.execute("ALTER TABLE flow_preview_sessions ADD COLUMN preview_owner_user_id TEXT")
+        if "preview_owner_user_generation" not in session_columns:
+            connection.execute("ALTER TABLE flow_preview_sessions ADD COLUMN preview_owner_user_generation TEXT")
     connection.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS idx_student_accounts_preview_owner
@@ -1722,6 +1741,8 @@ def _apply_flow_preview_migration(connection: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS flow_preview_sessions (
             id TEXT PRIMARY KEY,
             teacher_account_id INTEGER NOT NULL UNIQUE REFERENCES teacher_accounts(id),
+            preview_owner_user_id TEXT,
+            preview_owner_user_generation TEXT,
             preview_student_account_id INTEGER NOT NULL REFERENCES student_accounts(id),
             flow_id TEXT NOT NULL REFERENCES flows(id),
             flow_version_id TEXT NOT NULL UNIQUE REFERENCES flow_versions(id),
@@ -1732,6 +1753,11 @@ def _apply_flow_preview_migration(connection: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         )
         """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_flow_preview_owner_user ON flow_preview_sessions"
+        "(preview_owner_user_id, preview_owner_user_generation)"
+        " WHERE preview_owner_user_id IS NOT NULL"
     )
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",

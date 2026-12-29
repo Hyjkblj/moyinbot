@@ -61,6 +61,25 @@ def _teacher(teacher_id: int, expected: str | None = None, connection=None) -> s
             connection.close()
 
 
+def _teacher_pair(teacher_id: int, connection=None) -> tuple[str | None, str | None]:
+    """Return the canonical owner pair for a legacy teacher grant."""
+    own = connection is None
+    connection = connection or get_connection()
+    try:
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_accounts)")}
+        if not {"user_id", "user_generation"} <= columns:
+            return None, None
+        row = connection.execute(
+            "SELECT user_id,user_generation FROM teacher_accounts WHERE id=?", (int(teacher_id),)
+        ).fetchone()
+        if row is None:
+            return None, None
+        return row["user_id"], row["user_generation"]
+    finally:
+        if own:
+            connection.close()
+
+
 def _grant(scope, class_name: str | None = None, *, expected_revision=None, connection=None):
     scope = _scope(scope)
     grant = current_state().get(GRANTS + _hash(scope))
@@ -69,6 +88,9 @@ def _grant(scope, class_name: str | None = None, *, expected_revision=None, conn
     if expected_revision is not None and grant["revision"] != expected_revision:
         raise GroupFlowError("群创建授权已变更，请重新发起")
     _teacher(grant["teacherId"], grant["teacherSubject"], connection)
+    if not grant.get("teacherUserId") or not grant.get("teacherUserGeneration"):
+        user_id, generation = _teacher_pair(grant["teacherId"], connection)
+        grant = {**grant, "teacherUserId": user_id, "teacherUserGeneration": generation}
     if class_name is not None and class_name not in grant["classNames"]:
         raise GroupFlowError("该班级不在当前发送者的授权范围内")
     return grant
@@ -103,7 +125,11 @@ def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], en
             available = {item["className"] for item in _roster_classes(connection)}
         if not set(classes).issubset(available):
             raise GroupFlowError("所选班级没有当前有效已注册学生，请先核对系统名单")
-    result = {**scope, "teacherId": int(teacher_id), "teacherSubject": subject, "subjectKey": subject,
+    with get_connection() as connection:
+        teacher_user_id, teacher_generation = _teacher_pair(teacher_id, connection)
+    result = {**scope, "teacherId": int(teacher_id), "teacherUserId": teacher_user_id,
+              "teacherUserGeneration": teacher_generation,
+              "teacherSubject": subject, "subjectKey": subject,
               "classNames": classes, "enabled": bool(enabled), "revision": uuid.uuid4().hex,
               "updatedAt": utc_now_iso()}
     current_state().put(key, result)
@@ -168,7 +194,9 @@ def prepare_task(scope: dict[str, str], message_id: str, filename: str,
     task = {**scope, "id": task_id, "messageId": message_id, "fileName": filename,
             "className": class_name, "instruction": instruction, "sha256": sha256, "sizeBytes": size_bytes,
             "storageKey": storage_key, "requestHash": request_hash, "grantRevision": grant["revision"],
-            "teacherId": grant["teacherId"], "teacherSubject": grant["teacherSubject"], "subjectKey": grant["teacherSubject"],
+            "teacherId": grant["teacherId"], "teacherUserId": grant.get("teacherUserId"),
+            "teacherUserGeneration": grant.get("teacherUserGeneration"),
+            "teacherSubject": grant["teacherSubject"], "subjectKey": grant["teacherSubject"],
             "status": "receiving", "createdAt": now, "updatedAt": now, "attempts": 0,
             "flowId": str(uuid.uuid5(uuid.NAMESPACE_URL, "moyin-group-draft:" + task_id))}
     current_state().put(PREFIX + task_id, task)
@@ -328,11 +356,22 @@ def commit_draft(task_id: str, token: str, text: str):
             title = f"{PurePosixPath(task['fileName']).stem[:65]}（{task['className'][:30]}）-{task_id[:8]}"
             description = ("群文档生成草稿，待教师核对后发布。截止时间未自动设置；文件格式 PDF/DOCX、5 MiB 为待核对默认值。"
                            "完整群内创建要求保留在阅读通知节点末尾，须由教师逐项核对。")
-            connection.execute(
-                """INSERT INTO flows (id,name,description,owner_id,status,kind,draft_config,created_at,updated_at)
-                   VALUES (?,?,?,?,'draft','normal',?,?,?)""",
-                (flow_id, title, description, str(teacher_id), json.dumps(config, ensure_ascii=False), now, now),
-            )
+            flow_columns = {row["name"] for row in connection.execute("PRAGMA table_info(flows)")}
+            if {"publisher_user_id", "publisher_user_generation"} <= flow_columns:
+                connection.execute(
+                    """INSERT INTO flows
+                       (id,name,description,owner_id,publisher_user_id,publisher_user_generation,
+                        status,kind,draft_config,created_at,updated_at)
+                       VALUES (?,?,?,?,?,?,'draft','normal',?,?,?)""",
+                    (flow_id, title, description, str(teacher_id), task.get("teacherUserId"),
+                     task.get("teacherUserGeneration"), json.dumps(config, ensure_ascii=False), now, now),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO flows (id,name,description,owner_id,status,kind,draft_config,created_at,updated_at)
+                       VALUES (?,?,?,?,'draft','normal',?,?,?)""",
+                    (flow_id, title, description, str(teacher_id), json.dumps(config, ensure_ascii=False), now, now),
+                )
             insert_asset(connection, "announcement", id=asset_id, flow_id=flow_id, node_key="read-notice",
                          storage_key=task["storageKey"], original_name=task["fileName"], content_type=task["mediaType"],
                          size_bytes=task["sizeBytes"], sha256=task["sha256"], etag=task["etag"],

@@ -21,9 +21,11 @@ MAX_CALLS = 5
 
 
 class Conversation:
-    def __init__(self, account_id, subject):
+    def __init__(self, account_id, subject, *, user_id=None, user_generation=None):
         self.account_id = account_id
         self.subject = subject
+        self.user_id = user_id
+        self.user_generation = user_generation
         self.calls = 0
         self.searches = 0
         self.partial = False
@@ -60,7 +62,9 @@ class Conversation:
             self.partial = True
             return {"status": "limit_exceeded"}
         try:
-            result = await asyncio.to_thread(student_chat_memory.search, self.account_id, self.subject, terms, kind)
+            result = await asyncio.to_thread(
+                student_chat_memory.search, self.account_id, self.subject, terms, kind,
+                user_id=self.user_id, user_generation=self.user_generation)
         except memory_agent_queries.MemoryAccessError as error:
             if error.status == "forbidden":
                 raise AssistantContextConflict("学生或记忆授权已变化") from None
@@ -107,7 +111,8 @@ class Conversation:
     async def verify(self):
         try:
             current = await asyncio.to_thread(student_chat_memory.revalidate,
-                                              self.account_id, self.subject, self.disclosed)
+                self.account_id, self.subject, self.disclosed,
+                user_id=self.user_id, user_generation=self.user_generation)
         except memory_agent_queries.MemoryAccessError:
             current = False
         if not current:
@@ -133,10 +138,11 @@ class Conversation:
         return dict(self.disclosed)
 
 
-async def generate(account_id, payload, snapshot, material):
+async def generate(account_id, payload, snapshot, material, *, user_id=None, user_generation=None):
     config = model_config()
-    subject = await asyncio.to_thread(student_chat_memory.identity, account_id)
-    conversation = Conversation(account_id, subject)
+    subject = await asyncio.to_thread(student_chat_memory.identity, account_id,
+                                      user_id=user_id, user_generation=user_generation)
+    conversation = Conversation(account_id, subject, user_id=user_id, user_generation=user_generation)
     runner = Path(__file__).resolve().parents[2] / "runtime" / "memory-agent" / "student-chat-runner.mts"
     if not runner.is_file():
         raise FileNotFoundError("Student chat runtime is unavailable")
@@ -197,10 +203,11 @@ async def generate(account_id, payload, snapshot, material):
         await process.wait()
 
 
-async def generate_reply(account_id, payload, snapshot):
+async def generate_reply(account_id, payload, snapshot, *, user_id=None, user_generation=None):
     material = json.loads(assistant_chat.messages(payload, snapshot)[-1]["content"])
     try:
-        return await generate(account_id, payload, snapshot, material)
+        return await generate(account_id, payload, snapshot, material,
+                              user_id=user_id, user_generation=user_generation)
     except memory_agent_queries.MemoryAccessError as error:
         if error.status == "forbidden":
             raise AssistantContextConflict("学生或记忆授权已变化") from None

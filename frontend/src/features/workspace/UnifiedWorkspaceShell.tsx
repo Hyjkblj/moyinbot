@@ -41,8 +41,9 @@ export function UnifiedWorkspaceShell({
   unifiedDrive: boolean;
 }) {
   const role = account.accountType;
+  const workspaceScope = [role, account.userId, account.userGeneration].filter(Boolean).join(":") || role;
 
-  return <WorkspaceSidebarProvider scope={role} className={role === "student" ? "home-page student-account-page student-workspace" : "home-page"}>
+  return <WorkspaceSidebarProvider scope={workspaceScope} className={role === "student" ? "home-page student-account-page student-workspace" : "home-page"}>
     <WorkspaceSidebar brandLabel="墨印" ariaLabel="统一工作台导航" className={role === "student" ? "student-account-sidebar" : ""}>
       <UnifiedWorkspaceSidebar active={active} flowView={flowView} onFlowViewChange={onFlowViewChange} onCreateFlow={onCreateFlow}
         onMyMemory={() => onNavigate("memory")}

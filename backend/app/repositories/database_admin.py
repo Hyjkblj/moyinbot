@@ -302,7 +302,8 @@ def reset_student_password(
         connection.execute("BEGIN IMMEDIATE")
         account = connection.execute(
             """
-            SELECT id, student_no, name, account_kind, must_change_password
+            SELECT id, student_no, name, account_kind, must_change_password,
+                   user_id, user_generation
             FROM student_accounts
             WHERE id = ?
             """,
@@ -364,7 +365,14 @@ def reset_student_password(
                 now,
             ),
         )
-    return {"reset": True, "backupCreated": True}
+    return {
+        "reset": True,
+        "backupCreated": True,
+        "accountType": "student",
+        "accountId": student_id,
+        "userId": account["user_id"] if "user_id" in account.keys() else None,
+        "userGeneration": account["user_generation"] if "user_generation" in account.keys() else None,
+    }
 
 
 def _table_names(connection: sqlite3.Connection) -> list[str]:

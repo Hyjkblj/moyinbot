@@ -15,7 +15,15 @@ CONTENT_FIELDS = {"name", "summary", "text", "value", "predicate", "entityType",
                   "qualifiers", "description", "fieldLabel", "label", "title", "preference"}
 
 
-def _subject(account_id, expected=None):
+def _subject(account_id=None, expected=None, *, user_id=None, user_generation=None):
+    if user_id is not None or user_generation is not None:
+        if not user_id or not user_generation:
+            raise queries.MemoryAccessError("forbidden")
+        from app.repositories.users import resolve_account_id_for_user
+        try:
+            account_id = resolve_account_id_for_user(user_id, user_generation)
+        except ValueError as exc:
+            raise queries.MemoryAccessError("forbidden") from exc
     subject = subject_key("student", account_id)
     if (expected is not None and subject != expected) or current_state().get(f"deletions/{subject}") is not None:
         raise queries.MemoryAccessError("forbidden")
@@ -153,8 +161,9 @@ def _score(terms, row, content):
 
 
 @command(read_only=True)
-def search(account_id: int, expected_subject: str, terms: list[str], memory_type: str | None):
-    subject = _subject(account_id, expected_subject)
+def search(account_id: int, expected_subject: str, terms: list[str], memory_type: str | None, *,
+           user_id: str | None = None, user_generation: str | None = None):
+    subject = _subject(account_id, expected_subject, user_id=user_id, user_generation=user_generation)
     at = queries._time(queries.now())
     terms = list(dict.fromkeys(_normalize(term.strip()) for term in terms if term.strip()))
     prefix = f"subjects/{subject}/memories/"
@@ -190,13 +199,15 @@ def search(account_id: int, expected_subject: str, terms: list[str], memory_type
 
 
 @command(read_only=True)
-def identity(account_id: int):
-    return _subject(account_id)
+def identity(account_id: int | None = None, *, user_id: str | None = None,
+             user_generation: str | None = None):
+    return _subject(account_id, user_id=user_id, user_generation=user_generation)
 
 
 @command(read_only=True)
-def revalidate(account_id: int, expected_subject: str, expected: dict[str, str]):
-    subject = _subject(account_id, expected_subject)
+def revalidate(account_id: int, expected_subject: str, expected: dict[str, str], *,
+               user_id: str | None = None, user_generation: str | None = None):
+    subject = _subject(account_id, expected_subject, user_id=user_id, user_generation=user_generation)
     at = queries._time(queries.now())
     source_budget: dict[Path | str, int] = {}
     for ref, fingerprint in expected.items():

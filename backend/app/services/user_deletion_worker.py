@@ -28,6 +28,16 @@ def cleanup_one():
                                            'task_file_snapshots'])
                 shared = shared or bool(db.execute("""SELECT 1 FROM flows f, json_each(f.source_documents_json) d
                     WHERE json_extract(d.value, '$.storageKey') = ? LIMIT 1""", (key,)).fetchone())
+                # A deleted subject may still have a leased file operation.  Its
+                # SQL row is intentionally retained as ``discarding`` until the
+                # operation lease finishes, so OSS cleanup must wait for that
+                # terminal transition instead of deleting the object underneath
+                # an in-flight upload/copy.
+                shared = shared or bool(db.execute(
+                    """SELECT 1 FROM user_file_operations
+                       WHERE storage_key=? AND status IN ('pending','discarding')
+                       LIMIT 1""", (key,),
+                ).fetchone())
             if not shared:
                 storage.delete_object(key)
             keys.pop(0)

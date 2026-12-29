@@ -1063,7 +1063,7 @@ export function App() {
         key={activeRuntimeInstanceId}
         initialInstance={runtimeInstance}
         instanceId={activeRuntimeInstanceId}
-        sequenceEnabled={accountSession?.accountType !== "teacher"}
+        sequenceEnabled={Boolean(accountSession?.userId && accountSession?.userGeneration)}
         preview={new URLSearchParams(window.location.search).get("preview") === "1"}
         onHome={() => {
           navigateFlowView(isRuntimePreview ? "created" : "received");
@@ -1172,7 +1172,7 @@ export function App() {
   })();
   return (
     <ExportTasksProvider
-      key={`${assistantStudent ? "student" : "teacher"}:${assistantIdentity?.id ?? "anonymous"}:${assistantPreview}`}
+      key={`${assistantStudent ? "student" : "teacher"}:${isUnifiedWorkspace ? (accountSession?.userId ?? accountSession?.id ?? "anonymous") : (assistantIdentity?.id ?? "anonymous")}:${isUnifiedWorkspace ? (accountSession?.userGeneration ?? "legacy") : "legacy"}:${assistantPreview}`}
       publisherKey={isUnifiedWorkspace ? flowActorKey : teacherIdentity?.id ?? null}
       audience={assistantStudent ? "student" : "teacher"}
       pageKey={`${screen}:${activeAcademicProcessId ?? ""}:${activeRuntimeInstanceId ?? ""}`}
