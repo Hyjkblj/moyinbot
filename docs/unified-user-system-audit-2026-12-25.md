@@ -108,9 +108,9 @@
 
 统一后应显示任务职责和实际权限，缓存以规范用户及代次隔离；空数据、未同意、无资源授权应分别表示，不能笼统降级为缺少某种身份。
 
-### P2-03：通知与插件导致真实业务覆盖继续分层
+### P2-03：通知与插件的全量统一仍待补齐
 
-[notification_events.py](../backend/app/services/notification_events.py:75) 的发布收件查询只关联旧名单，第 126 行审核通知也 INNER JOIN 旧主体；[bot_outbox.py](../backend/app/repositories/bot_outbox.py) 的部分提醒上下文仍固定旧 subject。
+[notification_events.py](../backend/app/services/notification_events.py:75) 现在同时为 canonical receiver user pair 和历史学生 FK 生成发布、审核和截止事件；[bot_outbox.py](../backend/app/repositories/bot_outbox.py) 增加了无旧外键的 `enqueue_event_for_user` 适配。通知来源、重试、回执和插件仍需全量运行时复核。
 
 [bot.py](../backend/app/api/routes/bot.py:298) 的 `_student_id` 直接拒绝另一类用户；[bot_group_flows.py](../backend/app/api/routes/bot_group_flows.py:45) 的发布授权仍依赖旧 owner。[sequence_archive.py](../integrations/astrbot_plugin_moyin/sequence_archive.py:185) 跳过另一来源，插件 `main.py` 的任务、订阅等入口也有相同限制。
 

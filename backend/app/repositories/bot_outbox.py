@@ -65,6 +65,33 @@ def enqueue_event(event_type, business_key, account_role, account_id, payload, *
         available_at=_iso(available_at) if available_at else None, max_attempts=max_attempts)
 
 
+def enqueue_event_for_user(event_type, business_key, user_id, user_generation, payload, *,
+                           available_at=None, max_attempts=8, connection=None):
+    """Enqueue a notification for a canonical user pair without a legacy FK."""
+    if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+        raise ValueError("统一用户代次无效")
+    if connection is None:
+        from app.core.database import get_connection
+        with get_connection() as db:
+            return enqueue_event_for_user(
+                event_type, business_key, user_id, user_generation, payload,
+                available_at=available_at, max_attempts=max_attempts, connection=db,
+            )
+    row = connection.execute(
+        """SELECT 'student' AS role,id FROM student_accounts
+           WHERE user_id=? AND user_generation=? AND status='active' AND account_kind='normal'
+           UNION ALL SELECT 'teacher' AS role,id FROM teacher_accounts
+           WHERE user_id=? AND user_generation=? AND status='active'""",
+        (user_id, user_generation, user_id, user_generation),
+    ).fetchall()
+    if len(row) != 1:
+        raise ValueError("统一用户不存在或代次不唯一")
+    return enqueue_event(
+        event_type, business_key, row[0]["role"], int(row[0]["id"]), payload,
+        available_at=available_at, max_attempts=max_attempts, connection=connection,
+    )
+
+
 def _insert(subject, event_type, business_key, payload, available_at=None, max_attempts=8, event_id=None):
     tx = current_state()
     validate_subject(subject)

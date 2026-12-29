@@ -15,7 +15,7 @@ from typing import Any
 
 from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
-from app.repositories.bot_outbox import enqueue_event
+from app.repositories.bot_outbox import enqueue_event, enqueue_event_for_user
 from app.repositories.flow_runtime_state import effective_deadline
 
 logger = logging.getLogger(__name__)
@@ -87,39 +87,37 @@ def enqueue_published_events(
     """
     rows = connection.execute(
         f"""
-        SELECT DISTINCT a.id AS account_id
+        SELECT DISTINCT a.id AS account_id, r.receiver_user_id, r.receiver_user_generation
         FROM flow_roster_entries r
-        JOIN student_accounts a
+        LEFT JOIN student_accounts a
           ON {student_roster_match_sql()}
          AND a.account_kind = 'normal' AND a.status = 'active'
         WHERE r.flow_id = ? AND r.status = 'active'
+          AND (a.id IS NOT NULL OR (r.binding_state='bound' AND r.receiver_user_id IS NOT NULL
+               AND r.receiver_user_generation IS NOT NULL))
         """,
         (flow_id,),
     ).fetchall()
     created = 0
     for row in rows:
-        account_id = int(row["account_id"])
-        event = enqueue_event(
-            "published",
-            f"published:{flow_version_id}:{account_id}",
-            "student",
-            account_id,
-            {
+        account_id = row["account_id"]
+        user_id, generation = row["receiver_user_id"], row["receiver_user_generation"]
+        payload = {
                 "flowId": flow_id,
                 "flowVersionId": flow_version_id,
                 "flowName": flow_name,
-            },
-            connection=connection,
-        )
+            }
+        if account_id is not None:
+            account_id = int(account_id)
+            event = enqueue_event("published", f"published:{flow_version_id}:{account_id}", "student", account_id, payload, connection=connection)
+        else:
+            event = enqueue_event_for_user("published", f"published:{flow_version_id}:{user_id}:{generation}", user_id, generation, payload, connection=connection)
         if event.get("created"):
             created += 1
-        _apply_affect_best_effort(
-            account_id,
-            event_type="published",
-            source_ref=f"published:{flow_version_id}:{account_id}",
-            reason={"flowId": flow_id, "flowVersionId": flow_version_id},
-            connection=connection,
-        )
+        if account_id is not None:
+            _apply_affect_best_effort(account_id, event_type="published",
+                source_ref=f"published:{flow_version_id}:{account_id}",
+                reason={"flowId": flow_id, "flowVersionId": flow_version_id}, connection=connection)
     return created
 
 
@@ -142,26 +140,22 @@ def enqueue_review_event(
                n.id AS node_instance_id, n.node_key,
                i.id AS flow_instance_id, i.student_account_id,
                v.id AS flow_version_id, v.flow_id, f.name AS flow_name,
-               a.status AS account_status, a.account_kind
+               a.status AS account_status, a.account_kind,
+               i.receiver_user_id, i.receiver_user_generation
         FROM node_submissions s
         JOIN node_instances n ON n.id = s.node_instance_id
         JOIN flow_instances i ON i.id = n.flow_instance_id
         JOIN flow_versions v ON v.id = i.flow_version_id
         JOIN flows f ON f.id = v.flow_id
-        JOIN student_accounts a ON a.id = i.student_account_id
+        LEFT JOIN student_accounts a ON a.id = i.student_account_id
         WHERE s.id = ? AND s.attempt_no = n.attempt_no
         """,
         (submission_id,),
     ).fetchone()
-    if row is None or row["account_kind"] != "normal":
+    if row is None or (row["student_account_id"] is not None and row["account_kind"] != "normal"):
         return False
     event_type = "review_approved" if status == "approved" else "review_rejected"
-    enqueue_event(
-        event_type,
-        f"{event_type}:{submission_id}:{int(row['attempt_no'])}",
-        "student",
-        int(row["student_account_id"]),
-        {
+    payload = {
             "flowId": row["flow_id"],
             "flowVersionId": row["flow_version_id"],
             "flowInstanceId": row["flow_instance_id"],
@@ -171,16 +165,13 @@ def enqueue_review_event(
             "submissionId": row["submission_id"],
             "attemptNo": int(row["attempt_no"]),
             "status": status,
-        },
-        connection=connection,
-    )
-    _apply_affect_best_effort(
-        int(row["student_account_id"]),
-        event_type="approved" if status == "approved" else "review_rejected",
-        source_ref=f"{event_type}:{submission_id}:{int(row['attempt_no'])}",
-        reason={"submissionId": submission_id, "status": status},
-        connection=connection,
-    )
+        }
+    business_key = f"{event_type}:{submission_id}:{int(row['attempt_no'])}"
+    if row["student_account_id"] is not None:
+        enqueue_event(event_type, business_key, "student", int(row["student_account_id"]), payload, connection=connection)
+        _apply_affect_best_effort(int(row["student_account_id"]), event_type="approved" if status == "approved" else "review_rejected", source_ref=business_key, reason={"submissionId": submission_id, "status": status}, connection=connection)
+    else:
+        enqueue_event_for_user(event_type, business_key, row["receiver_user_id"], row["receiver_user_generation"], payload, connection=connection)
     return True
 
 
@@ -201,16 +192,19 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             SELECT n.id AS node_instance_id, n.node_key, n.status AS node_status,
                    i.id AS flow_instance_id, i.student_account_id,
                    i.flow_version_id, v.flow_id, f.name AS flow_name,
-                   a.account_kind, a.status AS account_status
+                   a.account_kind, a.status AS account_status,
+                   i.receiver_user_id, i.receiver_user_generation
             FROM node_instances n
             JOIN flow_instances i ON i.id = n.flow_instance_id
             JOIN flow_versions v ON v.id = i.flow_version_id AND v.status = 'published'
             JOIN flows f ON f.id = v.flow_id AND f.status = 'published'
-            JOIN student_accounts a
+            LEFT JOIN student_accounts a
               ON a.id = i.student_account_id
              AND a.account_kind = 'normal' AND a.status = 'active'
             WHERE n.status IN ('available', 'draft', 'in_progress', 'rejected',
                                'audit_error', 'scheduled')
+              AND (a.id IS NOT NULL OR (i.student_account_id IS NULL
+                   AND i.receiver_user_id IS NOT NULL AND i.receiver_user_generation IS NOT NULL))
             """
         ).fetchall()
         for row in rows:
@@ -233,12 +227,7 @@ def generate_deadline_events(now: datetime | None = None) -> int:
             else:
                 continue
             event_type = "deadline_overdue" if window == "overdue" else "deadline_reminder"
-            event = enqueue_event(
-                event_type,
-                f"deadline:{row['node_instance_id']}:{deadline}:{window}",
-                "student",
-                int(row["student_account_id"]),
-                {
+            payload = {
                     "flowId": row["flow_id"],
                     "flowVersionId": row["flow_version_id"],
                     "flowInstanceId": row["flow_instance_id"],
@@ -248,19 +237,20 @@ def generate_deadline_events(now: datetime | None = None) -> int:
                     "deadlineAt": deadline,
                     "window": window,
                     "observedAt": now_iso,
-                },
-                connection=connection,
-            )
+                }
+            business_key = f"deadline:{row['node_instance_id']}:{deadline}:{window}"
+            if row["student_account_id"] is not None:
+                event = enqueue_event(event_type, business_key, "student", int(row["student_account_id"]), payload, connection=connection)
+            else:
+                event = enqueue_event_for_user(event_type, business_key, row["receiver_user_id"], row["receiver_user_generation"], payload, connection=connection)
             if event.get("created"):
                 created += 1
-            _apply_affect_best_effort(
-                int(row["student_account_id"]),
-                event_type="overdue" if window == "overdue" else "due_soon",
-                source_ref=f"deadline:{row['node_instance_id']}:{deadline}:{window}",
-                reason={"nodeInstanceId": row["node_instance_id"], "deadlineAt": deadline,
-                        "window": window, "overdueHours": max(0.0, -remaining / 3600.0)},
-                connection=connection,
-            )
+            if row["student_account_id"] is not None:
+                _apply_affect_best_effort(int(row["student_account_id"]),
+                    event_type="overdue" if window == "overdue" else "due_soon",
+                    source_ref=business_key,
+                    reason={"nodeInstanceId": row["node_instance_id"], "deadlineAt": deadline,
+                            "window": window, "overdueHours": max(0.0, -remaining / 3600.0)}, connection=connection)
     return created
 
 
