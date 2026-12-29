@@ -1532,6 +1532,32 @@ def read_graph_bootstrap(account_id: int, force_refresh: bool = False) -> dict[s
         raise GraphProjectionError("snapshot_refresh_required", 409)
 
 
+@command(read_only=True)
+def read_graph_bootstrap_user(user_id: str, user_generation: str) -> dict[str, Any]:
+    """Build a graph bootstrap for a canonical user without a legacy FK."""
+    if not isinstance(user_id, str) or not user_id or not isinstance(user_generation, str) or not user_generation:
+        raise GraphProjectionError("session_required", 409)
+    with get_connection() as connection:
+        rows = connection.execute(
+            """SELECT 'student' AS account_type,id FROM student_accounts
+               WHERE user_id=? AND user_generation=? AND status='active' AND account_kind='normal'
+               UNION ALL SELECT 'teacher' AS account_type,id FROM teacher_accounts
+               WHERE user_id=? AND user_generation=? AND status='active'""",
+            (user_id, user_generation, user_id, user_generation),
+        ).fetchall()
+    if len(rows) != 1:
+        raise GraphProjectionError("session_required", 409)
+    session = {
+        "userId": user_id, "userGeneration": user_generation,
+        "accountType": rows[0]["account_type"], "accountId": int(rows[0]["id"]),
+        "subjectKey": f"{rows[0]['account_type']}:{int(rows[0]['id'])}:placeholder",
+    }
+    with get_connection() as connection:
+        from app.core.extension_state import subject_key
+        session["subjectKey"] = subject_key(session["accountType"], session["accountId"], connection)
+    return read_graph_projection(None, "bootstrap", unified_session=session)
+
+
 @command
 def queue_graph_projection_refresh(account_id: int) -> bool:
     identity = subject_key("student", int(account_id))
@@ -1579,11 +1605,12 @@ def discover_graph_projection_subjects() -> int:
     from app.repositories.student_memory_graph_cache import read_snapshot, remove_snapshot
 
     subjects = set()
-    for key, row in tx.scan("subjects/student:"):
+    for key, row in tx.scan("subjects/"):
         if not isinstance(row, dict) or not isinstance(row.get("entityGraph"), dict):
             continue
         parts = key.split("/", 2)
-        if len(parts) == 3 and (parts[2].startswith("memories/") or parts[2].startswith("memoryAgent/relations/")):
+        if len(parts) == 3 and parts[1].startswith(("student:", "teacher:")) \
+                and (parts[2].startswith("memories/") or parts[2].startswith("memoryAgent/relations/")):
             subjects.add(parts[1])
     queued = 0
     with get_connection() as connection:

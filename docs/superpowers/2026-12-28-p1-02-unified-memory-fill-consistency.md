@@ -114,3 +114,7 @@ Follow `AGENTS.md`: business-logic audit during implementation, no tests while m
 ## Implementation record: canonical notification event owner path
 
 - Notification publication, review and deadline generation now handle receiver instances with no legacy student FK by resolving the active `(userId,userGeneration)` pair into the durable outbox. Legacy student events remain compatible, and affect-state projection only runs where a student storage subject exists.
+
+## Implementation record: canonical graph projection refresh
+
+- Graph projection discovery and worker refresh now recognize both `student:` and `teacher:` canonical subjects. A user-pair bootstrap command rechecks the active account generation before rebuilding the projection, so a teacher receiver without a student FK no longer leaves a permanent dirty marker.

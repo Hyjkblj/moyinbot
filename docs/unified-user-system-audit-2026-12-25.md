@@ -102,7 +102,7 @@
 
 ### P2-02：图谱、助手、活动分析与前端没有采用同一能力开关
 
-- [student_memory_graph.py](../backend/app/api/routes/student_memory_graph.py:44) 已允许统一会话；[memory_graph_projection.py](../backend/app/repositories/memory_graph_projection.py:913) 已处理部分统一来源，所以不能说所有图谱读取都失败。但第 1479 行的 bootstrap、第 1576 行的发现及 [student_memory_graph_worker.py](../backend/app/services/student_memory_graph_worker.py:25) 仍依赖旧主体，刷新、缓存和来源覆盖没有对齐。
+- [student_memory_graph.py](../backend/app/api/routes/student_memory_graph.py:44) 已允许统一会话；[memory_graph_projection.py](../backend/app/repositories/memory_graph_projection.py:913) 已处理部分统一来源。图谱 worker 现在能刷新 `student:` 和 `teacher:` canonical subject，且按用户代次构建 bootstrap；前端和缓存仍需全量撤权、dirty/ack、助手上下文验收。
 - [ai.py](../backend/app/api/routes/ai.py:76) 由客户端 audience 选择旧 cookie 身份，部分对话与私有记忆能力仅适用于一种来源。[student_observations.py](../backend/app/api/routes/student_observations.py:46) 的时间线、活动和客户端采集依赖旧身份；[extension_worker.py](../backend/app/services/extension_worker.py:28) 的评估发现也未统一。采集同意及默认关闭规则必须保留。
 - [App.tsx](../frontend/src/App.tsx:354) 按旧类型检查限制、选择登录落点、禁用 sequence（第 1066 行）及选择助手 audience（第 1163 行）。[ProfilePage.tsx](../frontend/src/features/auth/ProfilePage.tsx:32) 显示旧角色并限制模型菜单；[UnifiedWorkspaceShell.tsx](../frontend/src/features/workspace/UnifiedWorkspaceShell.tsx) 的布局、缓存上下文也需统一核对。
 

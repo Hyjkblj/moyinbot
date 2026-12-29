@@ -13,6 +13,7 @@ from app.repositories.memory_graph_projection import (
     list_graph_projection_dirty,
     queue_expired_graph_projection_refresh,
     read_graph_bootstrap,
+    read_graph_bootstrap_user,
 )
 from app.repositories.student_memory_graph_cache import remove_abandoned_temporary_files
 
@@ -21,11 +22,26 @@ POLL_SECONDS = 1.0
 REFRESH_SCAN_SECONDS = 5.0
 
 
-def _account_id(subject: str) -> int:
-    role, account, _generation = subject.split(":", 2)
-    if role != "student":
-        raise ValueError("graph projection marker is not a student")
-    return int(account)
+def _subject_identity(subject: str) -> tuple[str, int, str]:
+    role, account, generation = subject.split(":", 2)
+    if role not in {"student", "teacher"}:
+        raise ValueError("graph projection marker has an invalid role")
+    return role, int(account), generation
+
+
+def _refresh(subject: str):
+    role, account, generation = _subject_identity(subject)
+    if role == "student":
+        return read_graph_bootstrap(account, True)
+    from app.core.database import get_connection
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT user_id,user_generation FROM teacher_accounts WHERE id=? AND status='active'",
+            (account,),
+        ).fetchone()
+    if row is None or row["user_generation"] != generation:
+        raise ValueError("graph projection teacher generation changed")
+    return read_graph_bootstrap_user(row["user_id"], row["user_generation"])
 
 
 async def run_student_memory_graph_worker(stop: asyncio.Event) -> None:
@@ -78,7 +94,7 @@ async def run_student_memory_graph_worker(stop: asyncio.Event) -> None:
                 if marker["subjectKey"] in sql_pending_subjects:
                     continue
                 try:
-                    result = await asyncio.to_thread(read_graph_bootstrap, _account_id(marker["subjectKey"]), True)
+                    result = await asyncio.to_thread(_refresh, marker["subjectKey"])
                     if result.get("status") == "ready":
                         await asyncio.to_thread(
                             acknowledge_graph_projection_dirty,
