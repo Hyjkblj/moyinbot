@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +23,9 @@ from app.domain.workflow_runtime import incoming_nodes, pending_node_status
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
 from app.repositories.node_configuration import current_config
+
+
+Owner = int | str | dict[str, object]
 
 FILLING_EVENT_TYPES = {"published", "deadline_reminder", "deadline_overdue",
                        "review_rejected", "review_approved"}
@@ -77,22 +81,69 @@ def _text_field(node: dict, field_id: str) -> dict:
     return field
 
 
-def _owner_version(connection, flow_id: str, version_id: str, teacher_id: int):
+def _owner_scope(owner: Owner) -> tuple[str, tuple[object, ...]]:
+    """Authorize a flow by its publisher pair with a legacy storage fallback."""
+    if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+        legacy = owner.get("userId") if owner.get("accountType") == "student" else owner.get("accountId", owner.get("id"))
+        return (
+            "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+            "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+            (owner["userId"], owner["userGeneration"], str(legacy)),
+        )
+    return "f.publisher_user_id IS NULL AND f.owner_id=?", (str(owner),)
+
+
+def _owner_subject(connection, owner: Owner) -> str:
+    """Use a stable canonical namespace after verifying its account anchor."""
+    if isinstance(owner, dict):
+        account_id = owner.get("accountId", owner.get("id"))
+        role = owner.get("accountType", "teacher")
+        user_id, generation = owner.get("userId"), owner.get("userGeneration")
+    else:
+        account_id = owner
+        role = "teacher"
+        user_id = generation = None
+    if role not in {"student", "teacher"} or account_id is None:
+        raise FillingRulesNotFound("用户主体无效")
+    if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
+        row = connection.execute(
+            f"SELECT user_id,user_generation,status"
+            f"{' ,account_kind' if role == 'student' else ''} "
+            f"FROM {role}_accounts WHERE id=?",
+            (account_id,),
+        ).fetchone()
+        if (row is None or row["status"] != "active"
+                or (role == "student" and row["account_kind"] != "normal")
+                or (row["user_id"], row["user_generation"]) != (user_id, generation)):
+            raise FillingRulesNotFound("用户主体已失效")
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user_id)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", generation)):
+            raise FillingRulesNotFound("用户主体无效")
+        return f"user:{user_id}:{generation}"
+    try:
+        return subject_key(str(role), int(account_id), connection)
+    except (TypeError, ValueError) as exc:
+        raise FillingRulesNotFound("用户主体已失效") from exc
+
+
+def _owner_version(connection, flow_id: str, version_id: str, owner: Owner):
+    predicate, args = _owner_scope(owner)
     if version_id == "draft":
         row = connection.execute(
-            "SELECT id FROM flows WHERE id=? AND owner_id=? AND kind='normal' AND status!='archived'",
-            (flow_id, str(teacher_id)),
+            f"SELECT id FROM flows f WHERE f.id=? AND {predicate} "
+            "AND f.kind='normal' AND f.status!='archived'",
+            (flow_id, *args),
         ).fetchone()
         if row is None:
             raise FillingRulesNotFound("无权配置该流程草稿")
         return current_config(connection, flow_id)
     row = connection.execute(
-        """SELECT v.id FROM flows f JOIN flow_versions v ON v.flow_id=f.id
-           WHERE f.id=? AND v.id=? AND f.owner_id=? AND f.kind='normal'
+        f"""SELECT v.id FROM flows f JOIN flow_versions v ON v.flow_id=f.id
+           WHERE f.id=? AND v.id=? AND {predicate} AND f.kind='normal'
              AND f.status='published' AND v.status='published'
              AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
                                WHERE vv.flow_id=f.id AND vv.status='published')""",
-        (flow_id, version_id, str(teacher_id)),
+        (flow_id, version_id, *args),
     ).fetchone()
     if row is None:
         raise FillingRulesNotFound("无权配置该发布版本")
@@ -116,23 +167,37 @@ def _rules_view(document: dict | None) -> dict:
 
 
 @command
-def get_filling_rules(flow_id: str, version_id: str, teacher_id: int) -> dict:
-    subject = subject_key("teacher", teacher_id)
+def get_filling_rules(flow_id: str, version_id: str, owner: Owner) -> dict:
     with get_connection() as connection:
-        _owner_version(connection, flow_id, version_id, teacher_id)
-    return _rules_view(current_state().get(_rules_key(subject, flow_id, version_id)))
+        subject = _owner_subject(connection, owner)
+        _owner_version(connection, flow_id, version_id, owner)
+        legacy_subject = None
+        if isinstance(owner, dict) and owner.get("accountId", owner.get("id")) is not None:
+            try:
+                legacy_subject = subject_key(
+                    str(owner.get("accountType", "teacher")),
+                    int(owner.get("accountId", owner.get("id"))),
+                    connection,
+                )
+            except (TypeError, ValueError):
+                legacy_subject = None
+    document = current_state().get(_rules_key(subject, flow_id, version_id))
+    if document is None and legacy_subject and legacy_subject != subject:
+        document = current_state().get(_rules_key(legacy_subject, flow_id, version_id))
+    return _rules_view(document)
 
 
 @command
-def put_filling_rules(flow_id: str, version_id: str, teacher_id: int, payload: dict) -> dict:
+def put_filling_rules(flow_id: str, version_id: str, owner: Owner, payload: dict) -> dict:
     request = FillingRulesRequest.model_validate(payload)
-    subject = subject_key("teacher", teacher_id)
-    key = _rules_key(subject, flow_id, version_id)
     rules = []
     with get_connection() as connection:
+        subject = _owner_subject(connection, owner)
+        key = _rules_key(subject, flow_id, version_id)
+        predicate, args = _owner_scope(owner)
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        target_config = _owner_version(connection, flow_id, version_id, teacher_id)
+        target_config = _owner_version(connection, flow_id, version_id, owner)
         old = current_state().get(key)
         if request.expectedGeneration != (old or {}).get("generation", 0):
             raise FillingRulesConflict("填写参考规则已变化，请刷新后再保存")
@@ -146,10 +211,10 @@ def put_filling_rules(flow_id: str, version_id: str, teacher_id: int, payload: d
             rule["targetSchemaHash"] = schema_hash(target)
             for source in rule["sources"]:
                 row = connection.execute(
-                    """SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+                    f"""SELECT f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
                        WHERE v.id=? AND v.status='published' AND f.status='published'
-                         AND f.kind='normal' AND f.owner_id=?""",
-                    (source["flowVersionId"], str(teacher_id)),
+                         AND f.kind='normal' AND {predicate}""",
+                    (source["flowVersionId"], *args),
                 ).fetchone()
                 if row is None:
                     raise ValueError("来源须为本人拥有的正式发布表单")
@@ -162,37 +227,63 @@ def put_filling_rules(flow_id: str, version_id: str, teacher_id: int, payload: d
     document = {"subjectKey": subject, "flowId": flow_id, "flowVersionId": version_id,
                 "generation": request.expectedGeneration + 1, "rules": rules,
                 "targetVersionNo": target_version_no}
+    if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
+        document.update(ownerUserId=owner["userId"], ownerUserGeneration=owner["userGeneration"])
     current_state().put(key, document)
     return _rules_view(document)
 
 
 def notification_rules(connection, flow_id: str, version_id: str) -> dict:
     """Read rules inside an authenticated local JSON command."""
-    row = connection.execute("SELECT owner_id FROM flows WHERE id=?", (flow_id,)).fetchone()
+    debug_file = open('/tmp/moyin-personal-debug', 'a', encoding='utf-8')
+    row = connection.execute(
+        "SELECT owner_id,publisher_user_id,publisher_user_generation FROM flows WHERE id=?",
+        (flow_id,),
+    ).fetchone()
     if row is None:
+        debug_file.write('no-row\\n'); debug_file.close()
         return {}
+    subject = None
+    if row["publisher_user_id"] and row["publisher_user_generation"]:
+        subject = f"user:{row['publisher_user_id']}:{row['publisher_user_generation']}"
+    if subject is None:
+        account = connection.execute(
+            "SELECT user_id,user_generation,status FROM teacher_accounts WHERE id=?",
+            (row["owner_id"],),
+        ).fetchone()
+        if account is not None and account["status"] == "active" and account["user_id"] and account["user_generation"]:
+            subject = f"user:{account['user_id']}:{account['user_generation']}"
     try:
-        subject = subject_key("teacher", int(row["owner_id"]), connection)
+        legacy_subject = subject_key("teacher", int(row["owner_id"]), connection)
     except ValueError:
-        return {}
-    document = current_state().get(_rules_key(subject, flow_id, version_id))
+        legacy_subject = None
+    if subject is None:
+        subject = legacy_subject
+    document = current_state().get(_rules_key(subject, flow_id, version_id)) if subject else None
+    if document is None and legacy_subject and subject != legacy_subject:
+        document = current_state().get(_rules_key(legacy_subject, flow_id, version_id))
     if document is None:
         # Configure before publication so the existing publication notification
         # can contain suggestions. A prepared rule targets exactly the next
         # version number, never all future versions of a similarly named form.
-        draft = current_state().get(_rules_key(subject, flow_id, "draft")) or {}
+        draft = current_state().get(_rules_key(subject, flow_id, "draft")) if subject else None
+        if draft is None and legacy_subject and subject != legacy_subject:
+            draft = current_state().get(_rules_key(legacy_subject, flow_id, "draft"))
+        draft = draft or {}
         version = connection.execute("SELECT version_no FROM flow_versions WHERE id=? AND flow_id=?",
                                      (version_id, flow_id)).fetchone()
         if version and version["version_no"] == draft.get("targetVersionNo"):
             document = draft
     document = document or {}
+    debug_file.write(repr((flow_id, version_id, subject, legacy_subject, document)) + '\\n')
+    debug_file.close()
     return document if document.get("flowId", flow_id) == flow_id else {}
 
 
 def _web_identity(connection, node_instance_id: str, account_id: int) -> dict:
     """Small identity query shared by the JSON context and read-only snapshot."""
     row = connection.execute(
-        f"""SELECT f.id AS flow_id, f.owner_id, v.id AS version_id,
+        f"""SELECT f.id AS flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation,
                   i.id AS instance_id, i.status AS instance_status,
                   n.id AS node_instance_id, n.node_key, n.status AS node_status,
                   n.attempt_no, n.attempt_reset_no, a.must_change_password, a.phone,
@@ -402,7 +493,8 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
 def source_record(connection, account_id: int, source: dict) -> tuple[dict | None, dict]:
     """One current attempt per explicitly mapped source; never count attempts."""
     row = connection.execute(
-        f"""SELECT v.flow_id, f.owner_id FROM flow_versions v JOIN flows f ON f.id=v.flow_id
+        f"""SELECT v.flow_id, f.owner_id, f.publisher_user_id, f.publisher_user_generation
+           FROM flow_versions v JOIN flows f ON f.id=v.flow_id
            JOIN flow_roster_entries r ON r.flow_id=f.id AND r.status='active'
            JOIN student_accounts a ON {student_roster_match_sql()}
            WHERE v.id=? AND a.id=? AND a.status='active' AND a.account_kind='normal'
@@ -425,7 +517,13 @@ def source_record(connection, account_id: int, source: dict) -> tuple[dict | Non
              AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
         (source["nodeKey"], source["flowVersionId"], account_id),
     ).fetchone()
-    signature = {"source": source, "ownerId": row["owner_id"], "record": dict(record) if record else None}
+    signature = {
+        "source": source,
+        "ownerId": row["owner_id"],
+        "ownerUserId": row["publisher_user_id"],
+        "ownerUserGeneration": row["publisher_user_generation"],
+        "record": dict(record) if record else None,
+    }
     if record is None:
         return None, signature
     _, skipped, ready = resolve_routes(connection, record["instance_id"], config)

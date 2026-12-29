@@ -56,6 +56,8 @@ def _answer(node: dict, payload: dict, field_id: str) -> str:
 def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: list, deadline: float) -> dict:
     _, account_id = subject_identity(context["subjectKey"])
     _, owner_id = subject_identity(context["rules"]["subjectKey"])
+    rules_owner = context["rules"]
+    expected_user = (rules_owner.get("ownerUserId"), rules_owner.get("ownerUserGeneration"))
     start, end = _day(rule["periodStart"]), _day(rule["periodEnd"])
     records = []
     event_dates = {}
@@ -64,7 +66,11 @@ def _evaluate(connection, context: dict, rule: dict, now: datetime, signatures: 
             raise TimeoutError("填写参考计算超时")
         record, signature = source_record(connection, account_id, source)
         signatures.append(signature)
-        if str(signature["ownerId"]) != str(owner_id):
+        source_user = (signature.get("ownerUserId"), signature.get("ownerUserGeneration"))
+        if all(isinstance(value, str) and value for value in expected_user):
+            if source_user != expected_user:
+                raise FillingHistoryUnavailable("填写参考来源的所属权限已变化")
+        elif str(signature["ownerId"]) != str(owner_id):
             raise FillingHistoryUnavailable("填写参考来源的所属权限已变化")
         if record is None:
             continue

@@ -117,7 +117,7 @@ def get_filling_rules_route(flow_id: str, version_id: str, response: Response,
                            teacher=Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return get_filling_rules(flow_id, version_id, flow_owner_id(teacher))
+        return get_filling_rules(flow_id, version_id, teacher)
     except FillingRulesNotFound as exc:
         raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
 
@@ -127,7 +127,7 @@ def put_filling_rules_route(flow_id: str, version_id: str, payload: FillingRules
                            response: Response, teacher=Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return put_filling_rules(flow_id, version_id, flow_owner_id(teacher), payload.model_dump(mode="json"))
+        return put_filling_rules(flow_id, version_id, teacher, payload.model_dump(mode="json"))
     except FillingRulesNotFound as exc:
         raise HTTPException(status_code=404, detail="可配置的流程草稿或发布版本不存在") from exc
     except FillingRulesConflict as exc:
@@ -206,7 +206,7 @@ class FileParametersRequest(BaseModel):
 def get_file_parameters_route(flow_id: str, node_key: str, teacher: dict[str, object] = Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), "file")
+        return get_node_parameters(flow_id, node_key, teacher, "file")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布文件节点不存在") from exc
 
@@ -216,7 +216,7 @@ def put_file_parameters_route(flow_id: str, node_key: str, payload: FileParamete
                               teacher: dict[str, object] = Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import update_node_parameters, NodeParametersConflict
     try:
-        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration, payload.params.model_dump(), "file")
+        return update_node_parameters(flow_id, node_key, teacher, payload.expectedGeneration, payload.params.model_dump(), "file")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布文件节点或材料不存在") from exc
     except NodeParametersConflict as exc:
@@ -243,7 +243,7 @@ class ConfirmationParametersRequest(BaseModel):
 def get_confirmation_parameters_route(flow_id: str, node_key: str, teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), "confirmation")
+        return get_node_parameters(flow_id, node_key, teacher, "confirmation")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布确认承诺节点不存在") from exc
 
@@ -253,7 +253,7 @@ def put_confirmation_parameters_route(flow_id: str, node_key: str, payload: Conf
                                       teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import update_node_parameters, NodeParametersConflict
     try:
-        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher), payload.expectedGeneration,
+        return update_node_parameters(flow_id, node_key, teacher, payload.expectedGeneration,
                                       payload.params.model_dump(), "confirmation")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布确认承诺节点或材料不存在") from exc
@@ -284,7 +284,7 @@ def get_basic_parameters_route(flow_id: str, node_key: str, kind: BasicNodeKind,
                                teacher=Depends(get_current_flow_actor)):
     from app.repositories.published_node_parameters import get_node_parameters
     try:
-        return get_node_parameters(flow_id, node_key, flow_owner_id(teacher), kind)
+        return get_node_parameters(flow_id, node_key, teacher, kind)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布节点不存在") from exc
 
@@ -297,7 +297,7 @@ def put_basic_parameters_route(flow_id: str, node_key: str, kind: BasicNodeKind,
     if any(value is None for value in params.values()):
         raise HTTPException(status_code=422, detail="节点参数不能为 null")
     try:
-        return update_node_parameters(flow_id, node_key, flow_owner_id(teacher),
+        return update_node_parameters(flow_id, node_key, teacher,
                                       payload.expectedGeneration, params, kind)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布节点或材料不存在") from exc
@@ -328,7 +328,7 @@ def get_form_parameters_route(
     teacher: dict[str, object] = Depends(get_current_flow_actor),
 ) -> dict[str, object]:
     try:
-        return get_form_parameters(flow_id, node_key, flow_owner_id(teacher))
+        return get_form_parameters(flow_id, node_key, teacher)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="已发布表单不存在") from exc
 
@@ -342,7 +342,7 @@ def put_form_parameters_route(
 ) -> dict[str, object]:
     try:
         return update_form_parameters(
-            flow_id, node_key, flow_owner_id(teacher),
+            flow_id, node_key, teacher,
             payload.expectedGeneration, payload.params.model_dump(),
         )
     except KeyError as exc:
