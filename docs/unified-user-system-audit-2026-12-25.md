@@ -2,7 +2,7 @@
 
 评估日期：2026-12-25。结论：**统一用户基础已经存在，但全系统尚未完成统一；部分接口成功是通过跳过、降级或旧主体适配实现，不能作为能力一致性验收。另有一处已用隔离模拟数据复现的 P0 身份授权问题，应首先修复。**
 
-修复进度（2026-12-28）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 已完成动态内容统一用户切片，并新增自动表单预填的 canonical 作业/回执基础：无旧学生外键的统一接收者按 `userId + userGeneration` 和有效分配创建预填 job，worker 只读取本人已验证统一任务记忆，写草稿时记录 canonical outbox 事件。显式记忆填写/apply、Excel 阶段和一致性审核/确认链路仍依赖旧账号外键，P1-02 未关闭。Excel worker、文件归属、SQLite 并发、发布快照及真实浏览器/服务器验收仍开放。本轮未运行产品测试、模型、浏览器或服务器验收。
+修复进度（2026-12-29）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、模板下载操作、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 已完成动态内容统一用户切片，并新增自动表单预填的 canonical 作业/回执基础：无旧学生外键的统一接收者按 `userId + userGeneration` 和有效分配创建预填 job，worker 只读取本人已验证统一任务记忆，写草稿时记录 canonical outbox 事件。显式记忆填写/apply、Excel 阶段和一致性审核/确认链路仍依赖旧账号外键，P1-02 未关闭。Excel worker、文件归属、SQLite 并发、发布快照及真实浏览器/服务器验收仍开放。
 
 ## 1. 本次评估口径
 
@@ -214,10 +214,16 @@
 
 本轮补齐主体命名空间和删除覆盖：统一主体解析器返回旧兼容 subject 与历史 `user:{userId}:{userGeneration}` 别名；extension deletion summary、purge projection 和恢复清理同时匹配两种 key，避免旧 Excel job/receipt 在 `user:` 命名空间残留。SQL 删除 scope 增加 canonical memory prefill、fill operation、apply job、memory outbox，并继续通过 node instance → flow instance → assignment 的 owner 图删除 receiver 文件和模板回执。
 
-私有任务、统一云盘、记忆操作相关 47 项测试通过；新增 SQL 删除后墓碑别名、投影清理和维护扫描回归 3 项通过，恢复围栏及 gateway 相关用例在隔离重跑中通过。修改模块 `py_compile`/`git diff --check` 通过。真实删除、恢复、OSS 清理和跨代次故障注入仍需服务器级验收，P1-05 不标记全量关闭。
+私有任务、统一云盘、记忆操作相关 47 项测试通过；新增 SQL 删除后墓碑别名、投影清理和维护扫描回归 3 项通过，恢复围栏及 gateway 相关用例在隔离重跑中通过。修改模块 `py_compile`/`git diff --check` 通过。真实 OSS 清理、含文件和在途作业的完整链路仍未验收，P1-05 不标记全量关闭。
 
 ## 14. 2026-12-29 P1-05 服务器级删除屏障复演
 
 在临时 SQLite 数据库和单个 JSON owner 进程中复演了删除流程：旧 `user:{userId}:{userGeneration}` 记录进入 deletion preview，删除启动后 SQL 账号行被移除；owner 重启时仍凭墓碑别名清理旧 subject 记录、回执，并保留 `purged` 删除屏障。随后恢复同一旧创建代次，`enforce_restore_fences` 将账号禁用；使用同一数字 ID 但新创建代次重新建立账号时，旧墓碑不影响新代次。
 
 该复演只使用本地临时数据，未连接生产 OSS，也未覆盖含真实文件、在途上传和失败重试的完整服务器链路。P1-05 继续保持未全量关闭。
+
+## 15. 2026-12-29 P1-01 统一接收者模板下载归档切片
+
+发现无历史学生外键的统一接收者虽然写入 `receiver_template_download_events`，却没有像兼容学生路径一样留下 Flow Session 操作事件。现在 SQL 提交后按规范用户代次调用幂等 `download_template` Session 归档；JSON owner 暂时不可用时只记录延迟，不回滚已成功的下载。
+
+本切片已完成 `py_compile` 与 `git diff --check`，仍需在真实浏览器下载、抽取 worker 和完整来源覆盖验收中复核。

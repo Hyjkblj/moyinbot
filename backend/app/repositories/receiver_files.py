@@ -8,6 +8,7 @@ guards. Student receivers continue to use the legacy tables.
 
 from contextlib import closing
 from dataclasses import dataclass
+import logging
 from typing import Any, Literal
 import uuid
 
@@ -24,6 +25,7 @@ from app.services.security import utc_now_iso
 MAX_SCAN_FILES = 10
 MAX_SCAN_PAGES = 20
 MAX_SCAN_TOTAL_BYTES = 30 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 class ReceiverFileError(ValueError):
@@ -185,6 +187,18 @@ def record_receiver_template_download(node_instance_id: str, template_asset_id: 
                DO UPDATE SET downloaded_at=excluded.downloaded_at""",
             (node_instance_id, template_asset_id, user_id, user_generation, utc_now_iso()),
         )
+    # The SQL receipt is authoritative. Archive the committed operation after
+    # the transaction so a temporary JSON owner outage cannot make a successful
+    # template download fail. The idempotent Session event fills the gap for
+    # receivers without a historical student account.
+    try:
+        from app.repositories.memory_flow_sessions import capture_user_operation
+        capture_user_operation(
+            "download_template", user_id=user_id, user_generation=user_generation,
+            node_instance_id=node_instance_id,
+        )
+    except Exception:
+        logger.exception("Receiver template download committed; Session capture deferred")
 
 
 def get_upload_context_for_receiver(
