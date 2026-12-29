@@ -568,7 +568,7 @@ def manual_approve_submission(
         running_job_ids = manual_approve_audit_job(
             node_instance_id,
             payload.submissionId,
-            flow_owner_id(teacher),
+            teacher,
             payload.reason,
         )
         signal_audit_job_cancellations(running_job_ids)

@@ -61,6 +61,32 @@ class ManualApprovalValidationError(ValueError):
     pass
 
 
+def _publisher_scope(connection, owner: int | str | dict[str, object]) -> tuple[str, tuple[object, ...]]:
+    """Authorize manual approval by the flow publisher's canonical user pair."""
+    if isinstance(owner, dict):
+        from app.repositories.flow_authorization import current_flow_reviewer
+
+        actor = current_flow_reviewer(connection, owner)
+        if actor is None:
+            return "0=1", ()
+        user_id, generation = actor.get("userId"), actor.get("userGeneration")
+        if not isinstance(user_id, str) or not user_id or not isinstance(generation, str) or not generation:
+            return "0=1", ()
+        legacy = actor.get("accountId", actor.get("id"))
+        return (
+            "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
+            "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",
+            (user_id, generation, str(legacy)),
+        )
+    return "f.owner_id=?", (str(owner),)
+
+
+def _actor_id(owner: int | str | dict[str, object]) -> str:
+    if isinstance(owner, dict) and owner.get("userId"):
+        return str(owner["userId"])
+    return str(owner)
+
+
 @dataclass(frozen=True)
 class ClaimedAuditJob:
     id: str
@@ -311,7 +337,7 @@ def complete_audit_job(job_id: str, result: dict[str, object]) -> None:
 def manual_approve_audit_job(
     node_instance_id: str,
     submission_id: str,
-    teacher_id: int,
+    teacher_id: int | str | dict[str, object],
     reason: str,
 ) -> list[str]:
     clean_reason = reason.strip()
@@ -320,8 +346,9 @@ def manual_approve_audit_job(
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        owner_predicate, owner_args = _publisher_scope(connection, teacher_id)
         row = connection.execute(
-            """
+            f"""
             SELECT n.id AS node_instance_id, n.node_key, n.status AS node_status,
                    n.attempt_no AS node_attempt, n.flow_instance_id,
                    i.student_account_id, i.receiver_user_id, i.receiver_user_generation,
@@ -336,9 +363,9 @@ def manual_approve_audit_job(
             LEFT JOIN node_submissions s
               ON s.node_instance_id = n.id AND s.attempt_no = n.attempt_no
             LEFT JOIN audit_jobs j ON j.submission_id = s.id AND j.step_index IS NULL
-            WHERE n.id = ? AND f.owner_id = ? AND v.status = 'published'
+            WHERE n.id = ? AND {owner_predicate} AND v.status = 'published'
             """,
-            (node_instance_id, str(teacher_id)),
+            (node_instance_id, *owner_args),
         ).fetchone()
         if row is None:
             raise KeyError(node_instance_id)
@@ -370,7 +397,7 @@ def manual_approve_audit_job(
             "reason": "经由人工审核通过",
             "details": {
                 "reviewSource": "manual",
-                "reviewerId": teacher_id,
+                "reviewerId": _actor_id(teacher_id),
                 "reviewedAt": now,
             },
         }
