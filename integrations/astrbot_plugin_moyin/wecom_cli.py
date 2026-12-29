@@ -231,10 +231,12 @@ class WecomCliSender(WecomCliRunner):
                 self._next_send = loop.time() + self.settings.min_interval
         return True
 
-    async def send(self, user_id: str, text: str, *, account_id: str, binding_id: str = "", bound_at: str = "") -> bool:
+    async def send(self, user_id: str, text: str, *, account_id: str, binding_id: str = "", bound_at: str = "",
+                   moyin_user_id: str = "", moyin_user_generation: str = "") -> bool:
         try:
             def resolve() -> str:
-                return self.pairings.resolve(user_id, account_id, binding_id=binding_id, bound_at=bound_at)
+                return self.pairings.resolve(user_id, account_id, binding_id=binding_id, bound_at=bound_at,
+                                             moyin_user_id=moyin_user_id, moyin_user_generation=moyin_user_generation)
 
             chat_id = resolve()
 
@@ -251,8 +253,10 @@ class WecomCliSender(WecomCliRunner):
                 "CLI 投递超时，结果可能未知；由 Outbox 退避重试，请核对是否已收到。"
             ) from None
 
-    async def start_pairing(self, chat_id: str, account_id: str) -> None:
-        code = self.pairings.issue(chat_id, account_id)
+    async def start_pairing(self, chat_id: str, account_id: str, *, moyin_user_id: str = "",
+                            moyin_user_generation: str = "") -> None:
+        code = self.pairings.issue(chat_id, account_id, moyin_user_id=moyin_user_id,
+                                   moyin_user_generation=moyin_user_generation)
         try:
             await self.send_to_chat(
                 chat_id,

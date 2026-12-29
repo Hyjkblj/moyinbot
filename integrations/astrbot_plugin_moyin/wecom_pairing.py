@@ -31,6 +31,8 @@ class WecomPairingStore:
                     user_id TEXT NOT NULL,
                     chat_id TEXT NOT NULL,
                     account_id TEXT NOT NULL,
+                    moyin_user_id TEXT,
+                    moyin_user_generation TEXT,
                     PRIMARY KEY (scope, user_id),
                     UNIQUE (scope, chat_id)
                 );
@@ -39,6 +41,8 @@ class WecomPairingStore:
                     code_hash TEXT NOT NULL,
                     chat_id TEXT NOT NULL,
                     account_id TEXT NOT NULL,
+                    moyin_user_id TEXT,
+                    moyin_user_generation TEXT,
                     expires_at REAL NOT NULL,
                     PRIMARY KEY (scope, code_hash)
                 );
@@ -49,9 +53,15 @@ class WecomPairingStore:
                 db.execute(
                     "ALTER TABLE challenges ADD COLUMN account_id TEXT NOT NULL DEFAULT ''"
                 )
+            for field in ("moyin_user_id", "moyin_user_generation"):
+                if field not in columns:
+                    db.execute(f"ALTER TABLE challenges ADD COLUMN {field} TEXT")
             columns = {row[1] for row in db.execute("PRAGMA table_info(pairings)")}
             if "account_id" not in columns:
                 db.execute("ALTER TABLE pairings ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
+            for field in ("moyin_user_id", "moyin_user_generation"):
+                if field not in columns:
+                    db.execute(f"ALTER TABLE pairings ADD COLUMN {field} TEXT")
             for field in ("binding_id", "bound_at", "confirmed_by", "confirmed_at"):
                 if field not in columns:
                     db.execute(f"ALTER TABLE pairings ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
@@ -70,7 +80,7 @@ class WecomPairingStore:
     def _hash(code: str) -> str:
         return hashlib.sha256(code.encode("ascii")).hexdigest()
 
-    def issue(self, chat_id: str, account_id: str) -> str:
+    def issue(self, chat_id: str, account_id: str, *, moyin_user_id: str = "", moyin_user_generation: str = "") -> str:
         """Create a ten-minute proof; a new proof invalidates old ones for this chat."""
         if not chat_id or not account_id:
             raise ValueError("配对必须包含目标会话和学生账号")
@@ -83,9 +93,10 @@ class WecomPairingStore:
                 (self.scope, chat_id),
             )
             db.execute(
-                "INSERT INTO challenges(scope, code_hash, chat_id, account_id, expires_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (self.scope, self._hash(code), chat_id, account_id, time.time() + 600),
+                "INSERT INTO challenges(scope, code_hash, chat_id, account_id, moyin_user_id, moyin_user_generation, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (self.scope, self._hash(code), chat_id, account_id, moyin_user_id or None,
+                 moyin_user_generation or None, time.time() + 600),
             )
         return code
 
@@ -101,7 +112,8 @@ class WecomPairingStore:
         if not isinstance(binding_id, str) or not binding_id.strip() or not isinstance(bound_at, str) or not bound_at.strip():
             raise ValueError("缺少当前账号绑定快照，请重新读取学生身份。")
 
-    def _save(self, db, user_id, account_id, chat_id, binding_id, bound_at, confirmed_by):
+    def _save(self, db, user_id, account_id, chat_id, binding_id, bound_at, confirmed_by,
+              moyin_user_id: str = "", moyin_user_generation: str = ""):
         self._binding_snapshot(binding_id, bound_at)
         if not all(isinstance(value, str) and value.strip() for value in (user_id, account_id, chat_id, confirmed_by)):
             raise ValueError("通知映射缺少身份或确认人。")
@@ -113,11 +125,13 @@ class WecomPairingStore:
         if any(row != (user_id, chat_id, account_id) for row in rows):
             raise ValueError("通知收件人已与其他身份配对，请先由管理员解除旧配对。")
         db.execute(
-            "INSERT INTO pairings(scope,user_id,chat_id,account_id,binding_id,bound_at,confirmed_by,confirmed_at) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(scope,user_id) DO UPDATE SET "
+            "INSERT INTO pairings(scope,user_id,chat_id,account_id,moyin_user_id,moyin_user_generation,binding_id,bound_at,confirmed_by,confirmed_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,user_id) DO UPDATE SET "
+            "moyin_user_id=excluded.moyin_user_id,moyin_user_generation=excluded.moyin_user_generation,"
             "binding_id=excluded.binding_id,bound_at=excluded.bound_at,"
             "confirmed_by=excluded.confirmed_by,confirmed_at=excluded.confirmed_at",
-            (self.scope, user_id, chat_id, account_id, binding_id, bound_at, confirmed_by, datetime.now(UTC).isoformat()),
+            (self.scope, user_id, chat_id, account_id, moyin_user_id or None, moyin_user_generation or None,
+             binding_id, bound_at, confirmed_by, datetime.now(UTC).isoformat()),
         )
         db.execute("DELETE FROM challenges WHERE scope = ? AND (chat_id = ? OR account_id = ?)",
                    (self.scope, chat_id, account_id))
@@ -141,7 +155,8 @@ class WecomPairingStore:
         return dict(row) if row else None
 
     def confirm(self, user_id: str, account_id: str, chat_id: str, *, binding_id: str,
-                bound_at: str, confirmed_by: str, expected: dict[str, str] | None) -> None:
+                bound_at: str, confirmed_by: str, expected: dict[str, str] | None,
+                moyin_user_id: str = "", moyin_user_generation: str = "") -> None:
         """Trusted local operator confirms a verified chat; never sends a message."""
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -158,34 +173,42 @@ class WecomPairingStore:
                 db.execute("DELETE FROM challenges WHERE scope = ? AND (chat_id = ? OR account_id = ?)",
                            (self.scope, chat_id, account_id))
                 return
-            self._save(db, user_id, account_id, chat_id, binding_id, bound_at, confirmed_by)
+            self._save(db, user_id, account_id, chat_id, binding_id, bound_at, confirmed_by,
+                       moyin_user_id, moyin_user_generation)
 
-    def consume(self, user_id: str, account_id: str, code: str, *, binding_id: str, bound_at: str) -> None:
+    def consume(self, user_id: str, account_id: str, code: str, *, binding_id: str, bound_at: str,
+                moyin_user_id: str = "", moyin_user_generation: str = "") -> None:
         """Caller must first authenticate this private sender as a bound student."""
         if len(code) != 24 or any(char not in "0123456789abcdef" for char in code):
             raise ValueError("配对码无效或已过期，请联系管理员重新发起配对。")
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT chat_id, account_id FROM challenges "
+                "SELECT chat_id, account_id, moyin_user_id, moyin_user_generation FROM challenges "
                 "WHERE scope = ? AND code_hash = ? AND expires_at > ?",
                 (self.scope, self._hash(code), time.time()),
             ).fetchone()
             if row is None:
                 raise ValueError("配对码无效或已过期，请联系管理员重新发起配对。")
-            chat_id, expected_account_id = row
+            chat_id, expected_account_id, expected_user_id, expected_generation = row
             if str(expected_account_id) != account_id:
                 raise ValueError("配对码不是发给当前学生账号的。")
-            self._save(db, user_id, account_id, chat_id, binding_id, bound_at, "student:" + account_id)
+            if expected_user_id and (expected_user_id, expected_generation) != (moyin_user_id, moyin_user_generation):
+                raise ValueError("配对码对应的用户代次已变化。")
+            self._save(db, user_id, account_id, chat_id, binding_id, bound_at, "student:" + account_id,
+                       moyin_user_id, moyin_user_generation)
 
-    def resolve(self, user_id: str, account_id: str, *, binding_id: str = "", bound_at: str = "") -> str:
+    def resolve(self, user_id: str, account_id: str, *, binding_id: str = "", bound_at: str = "",
+                moyin_user_id: str = "", moyin_user_generation: str = "") -> str:
         with self._connection() as db:
             row = db.execute(
-                "SELECT chat_id,binding_id,bound_at FROM pairings WHERE scope = ? AND user_id = ? AND account_id = ?",
+                "SELECT chat_id,binding_id,bound_at,moyin_user_id,moyin_user_generation FROM pairings WHERE scope = ? AND user_id = ? AND account_id = ?",
                 (self.scope, user_id, account_id),
             ).fetchone()
         if row is None:
             raise NotificationDeliveryError("学生尚未完成主动通知配对，请联系管理员发起配对。")
+        if row[3] and (str(row[3]), str(row[4])) != (moyin_user_id, moyin_user_generation):
+            raise NotificationDeliveryError("通知映射的用户代次已变更，请重新确认配对。", retryable=False)
         if not binding_id or not bound_at or (row[1], row[2]) != (binding_id, bound_at):
             raise NotificationDeliveryError("通知映射的账号绑定已变更或尚未核实，请重新确认配对。", retryable=False)
         return str(row[0])

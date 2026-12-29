@@ -328,7 +328,9 @@ async def teacher_operation(args, config, sender):
             raise ValueError("学生绑定在确认期间已变化，请重新核对。")
         sender.pairings.confirm(binding["userId"], account_id, chat["chat_id"],
                                 binding_id=binding["bindingId"], bound_at=binding["boundAt"],
-                                confirmed_by=f"teacher:{teacher.identity['id']}:{teacher.identity['employeeNo']}", expected=previous)
+                                confirmed_by=f"teacher:{teacher.identity['id']}:{teacher.identity['employeeNo']}", expected=previous,
+                                moyin_user_id=str(binding.get("moyinUserId") or ""),
+                                moyin_user_generation=str(binding.get("moyinUserGeneration") or ""))
         log_operation(sender, teacher, "pair-direct", account_id, verification="teacher_attested", evidence=evidence, result="confirmed")
         print("PAIRING_CONFIRMED：映射已保存；订阅未修改，MESSAGES_SENT=0。学生无需发送 /moyin notify。")
     except Exception as exc:
