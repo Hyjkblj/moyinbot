@@ -399,10 +399,28 @@ def get_receiver_pending_scans_for_submit(connection: Any, node_instance_id: str
 def attach_receiver_files(connection: Any, file_ids: list[str], submission_id: str) -> None:
     if not file_ids:
         raise ReceiverFileError("请先上传文件")
+    # Resolve the submission's canonical receiver pair inside the same
+    # transaction as the attachment update.  File IDs are globally unique, so
+    # an ID-only update could otherwise attach a pending file belonging to a
+    # different node or user when a caller supplied a mixed list.
+    submission = connection.execute(
+        """SELECT n.id AS node_instance_id, i.receiver_user_id, i.receiver_user_generation
+           FROM node_submissions s
+           JOIN node_instances n ON n.id=s.node_instance_id
+           JOIN flow_instances i ON i.id=n.flow_instance_id
+           WHERE s.id=? AND i.student_account_id IS NULL""",
+        (submission_id,),
+    ).fetchone()
+    if submission is None or not submission["receiver_user_id"] or not submission["receiver_user_generation"]:
+        raise ReceiverFileError("提交不属于统一接收者")
     placeholders = ",".join("?" for _ in file_ids)
     updated = connection.execute(
-        f"UPDATE receiver_uploaded_files SET submission_id=? WHERE id IN ({placeholders}) AND submission_id IS NULL",
-        (submission_id, *file_ids),
+        f"""UPDATE receiver_uploaded_files SET submission_id=?
+            WHERE id IN ({placeholders}) AND submission_id IS NULL
+              AND node_instance_id=?
+              AND receiver_user_id=? AND receiver_user_generation=?""",
+        (submission_id, *file_ids, submission["node_instance_id"],
+         submission["receiver_user_id"], submission["receiver_user_generation"]),
     ).rowcount
     if updated != len(file_ids):
         raise ReceiverFileError("文件已提交或不存在")

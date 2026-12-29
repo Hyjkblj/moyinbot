@@ -177,7 +177,7 @@ def download_result(file_id, **identity):
 @router.get('/manual-feedback/files/{file_id}/download')
 def teacher_download(file_id: str, teacher=Depends(get_current_flow_actor)):
     require_review_capability(teacher)
-    return download_result(file_id, teacher_id=flow_owner_id(teacher))
+    return download_result(file_id, reviewer=teacher)
 
 
 @router.get('/manual-feedback/files/{file_id}/content')
@@ -190,7 +190,7 @@ def preview_feedback(file_id: str, teacher=Depends(get_current_flow_actor)):
     from starlette.background import BackgroundTask
 
     try:
-        record = feedback_download(file_id, teacher_id=flow_owner_id(teacher))
+        record = feedback_download(file_id, reviewer=teacher)
     except (KeyError, ValueError, RosterAccessError) as exc:
         raise feedback_error(exc) from exc
     media_type = mimetypes.guess_type(record['original_name'])[0]
