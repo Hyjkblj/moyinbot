@@ -60,6 +60,17 @@ def assignments(user):
             ORDER BY v.published_at DESC, f.id""", pair(user))]
 
 
+def instances(user):
+    """Keep authorized instances from every published version available."""
+    with task_transaction(user) as db:
+        return [dict(row) for row in db.execute(
+            """SELECT i.id,f.id AS flowId,f.name,i.status,i.last_active_at AS lastActiveAt"""
+            + ASSIGNMENTS + """
+            AND i.id IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
+            ORDER BY i.last_active_at DESC,i.id""", pair(user))]
+
+
 def unsupported_capability_diagnostics(config):
     """Return actionable gaps in the current unified executor's handlers."""
     config = apply_legacy_review_steps_to_config(config)

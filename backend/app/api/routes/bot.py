@@ -20,8 +20,9 @@ from app.core.database import get_connection
 from app.core.extension_state import StateConflict, StateUnavailable, subject_key
 from app.domain.answer_sheet import AnswerSheetSubmissionError
 from app.domain.form_fields import FormAnswerValidationError
-from app.repositories import stubuddy
-from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job
+from app.domain.task_access import TaskError
+from app.repositories import bound_flow_runtime, stubuddy
+from app.repositories.audit_jobs import AuditJobConflictError, retry_audit_job_for_user
 from app.repositories.bot_outbox import (
     OutboxConflictError,
     ack_event,
@@ -32,12 +33,7 @@ from app.repositories.bot_work_summary import student_work_progress, student_wor
 from app.repositories.flow_instances import (
     RuntimeConflictError,
     RuntimeDeadlineError,
-    enter_flow,
     get_instance,
-    list_student_flows,
-    list_student_instances,
-    save_node_draft,
-    submit_node,
 )
 from app.repositories.flow_roster import RosterAccessError
 from app.repositories.student_companion import (
@@ -79,6 +75,7 @@ from app.services.bot_integration import (
     write_bot_audit,
 )
 from app.services.bot_request_auth import verify_bot_request
+from app.services.bot_task_identity import receiver_record
 from app.services.personal_filling import validate_with_filling_preview
 from app.services.security import (
     get_current_super_admin,
@@ -99,6 +96,8 @@ class BotRoute(APIRoute):
                 response = JSONResponse(
                     {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
                 )
+            except TaskError as exc:
+                response = JSONResponse({"detail": {"code": exc.code, "message": str(exc)}}, status_code=exc.status)
             except RequestValidationError:
                 # Validation responses must not echo a binding code or SSO token.
                 response = JSONResponse({"detail": "请求参数格式无效"}, status_code=422)
@@ -154,10 +153,12 @@ class RevokeUnusedCodesRequest(BaseModel):
 
 class DraftRequest(BaseModel):
     payload: dict[str, object]
+    expectedDraftRevision: int | None = Field(default=None, ge=0)
 
 
 class SubmitRequest(BaseModel):
     payload: dict[str, object]
+    expectedDraftRevision: int | None = Field(default=None, ge=0)
     idempotencyKey: str = Field(min_length=1, max_length=100)
 
 
@@ -293,14 +294,19 @@ def _bot_identity(
         raise HTTPException(status_code=403, detail="Moyin 账号已停用")
     # Anchor legacy bindings outside the owner transaction used to resolve them.
     role, account_id = str(identity["role"]), int(identity["accountId"])
-    if identity.get("moyinUserId") == f"{role}:{account_id}":
+    legacy = identity.get("moyinUserId") == f"{role}:{account_id}"
+    if legacy or role == "student":
         from app.services.user_identity import ensure_account_mapping
 
         try:
             subject = str(identity.get("subjectKey") or "")
-            if (subject_key(role, account_id) != subject
-                    or identity.get("moyinUserGeneration") != subject.rsplit(":", 1)[-1]):
+            if not legacy:
+                _bot_user_pair(identity)
+            if (subject_key(role, account_id) != subject or (legacy
+                    and identity.get("moyinUserGeneration") != subject.rsplit(":", 1)[-1])):
                 raise StateConflict("旧绑定账号代次已变更")
+            # Canonical accounts can still have old roster/instance rows from
+            # before login migration. Reconcile them before opening task SQL.
             mapping = ensure_account_mapping(role, account_id, subject)
             identity = {**identity, "moyinUserId": mapping["userId"],
                         "moyinUserGeneration": mapping["userGeneration"]}
@@ -563,14 +569,15 @@ def bot_student_stubuddy_context(
 def bot_student_flows(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> list[dict[str, object]]:
-    return list_student_flows(_student_id(identity))
+    return [{key: item[key] for key in ("flowId", "instanceId", "publishedAt", "name", "status", "lastActiveAt")}
+            for item in bound_flow_runtime.assignments(receiver_record(identity))]
 
 
 @router.get("/student/instances")
 def bot_student_instances(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> list[dict[str, object]]:
-    return list_student_instances(_student_id(identity))
+    return bound_flow_runtime.instances(receiver_record(identity))
 
 
 @router.get("/student/progress")
@@ -580,7 +587,6 @@ def bot_student_progress(
     limit: int = Query(default=50, ge=1, le=50),
 ) -> dict[str, object]:
     """Return paginated OA facts without progress caches, prediction or risk."""
-    _student_id(identity)
     try:
         return student_work_progress(identity, offset=offset, limit=limit)
     except BotBindingError as exc:
@@ -595,7 +601,6 @@ def bot_student_work_summary(
     limit: int = Query(default=20, ge=1, le=50),
     search: str | None = Query(default=None, min_length=1, max_length=160),
 ) -> dict[str, object]:
-    _student_id(identity)
     try:
         return student_work_summary(identity, flow_id=flowId, offset=offset, limit=limit, search=search)
     except BotBindingError as exc:
@@ -814,7 +819,8 @@ def bot_enter_flow(
     flow_id: str, identity: Annotated[dict[str, object], Depends(_bot_identity)]
 ) -> dict[str, object]:
     try:
-        return enter_flow(flow_id, _student_id(identity))
+        receiver = receiver_record(identity)
+        return get_instance(bound_flow_runtime.enter(receiver, flow_id), receiver=receiver)
     except RosterAccessError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except KeyError as exc:
@@ -826,7 +832,7 @@ def bot_get_instance(
     instance_id: str, identity: Annotated[dict[str, object], Depends(_bot_identity)]
 ) -> dict[str, object]:
     try:
-        return get_instance(instance_id, _student_id(identity))
+        return get_instance(instance_id, receiver=receiver_record(identity))
     except (KeyError, RosterAccessError) as exc:
         raise HTTPException(status_code=404, detail="流程实例不存在或无权访问") from exc
 
@@ -838,7 +844,9 @@ def bot_save_draft(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     try:
-        return save_node_draft(node_instance_id, _student_id(identity), payload.payload)
+        receiver = receiver_record(identity)
+        instance_id = bound_flow_runtime.write_node(receiver, node_instance_id, payload.payload, payload.expectedDraftRevision)
+        return get_instance(instance_id, receiver=receiver)
     except (KeyError, RosterAccessError, RuntimeConflictError, AnswerSheetSubmissionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -850,12 +858,11 @@ def bot_submit(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     try:
-        return submit_node(
-            node_instance_id,
-            _student_id(identity),
-            payload.payload,
-            payload.idempotencyKey,
+        receiver = receiver_record(identity)
+        instance_id = bound_flow_runtime.write_node(
+            receiver, node_instance_id, payload.payload, payload.expectedDraftRevision, operation=payload.idempotencyKey,
         )
+        return get_instance(instance_id, receiver=receiver)
     except (
         KeyError,
         RosterAccessError,
@@ -873,9 +880,11 @@ def bot_retry_audit(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     try:
-        student_id = _student_id(identity)
-        instance_id = retry_audit_job(node_instance_id, student_id)
-        return get_instance(instance_id, student_id)
+        receiver = receiver_record(identity)
+        instance_id = retry_audit_job_for_user(
+            node_instance_id, receiver["userId"], receiver["userGeneration"], receiver=receiver,
+        )
+        return get_instance(instance_id, receiver=receiver)
     except (KeyError, RosterAccessError, AuditJobConflictError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

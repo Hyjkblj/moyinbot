@@ -184,6 +184,10 @@ def require_management_capability(context: dict, capability: str) -> dict:
 
 def recheck_user_session(connection, record: dict) -> UserContext:
     """Verify the selected credential in the same SQL snapshot as a business action."""
+    if record.get("authenticationMethod") == "bot_binding":
+        from app.services.bot_task_identity import recheck_receiver
+
+        return recheck_receiver(connection, record)
     try:
         row = _bound_credential(connection, record)
     except ValueError as exc:

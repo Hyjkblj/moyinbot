@@ -5,33 +5,34 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.workflow_runtime import pending_node_status
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_instances import _audit_history, _audit_summary
 from app.repositories.flow_runtime_state import version_config
-from app.services.bot_integration import BotBindingError
 
 
-def _visible_flows(connection: Any, account_id: int):
-    """Use the OA roster and latest publication, including unentered flows."""
+def _visible_flows(connection: Any, identity: dict):
+    """Read only the current user's active assignments and latest publication."""
+    from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS
+    from app.services.bot_task_identity import receiver_record, recheck_receiver
+
+    receiver = receiver_record(identity)
+    recheck_receiver(connection, receiver)
+    pair_key = f"user:{receiver['userId']}:{receiver['userGeneration']}"
     return connection.execute(
-        f"""SELECT f.id AS flow_id, f.name AS flow_name, v.id AS flow_version_id,
-                  v.published_at, i.id AS instance_id, i.status AS instance_status,
-                  i.last_active_at
-           FROM student_accounts a
-           JOIN flow_roster_entries r ON {student_roster_match_sql()}
-                                     AND r.status = 'active'
-           JOIN flows f ON f.id = r.flow_id AND f.status = 'published' AND f.kind = 'normal'
-           JOIN flow_versions v ON v.flow_id = f.id AND v.status = 'published'
-               AND v.version_no = (SELECT MAX(vv.version_no) FROM flow_versions vv
-                                  WHERE vv.flow_id = f.id AND vv.status = 'published')
-           LEFT JOIN flow_instances i ON i.student_account_id = a.id AND i.flow_version_id = v.id
-           WHERE a.id = ? AND a.status = 'active' AND a.account_kind = 'normal'
-             AND NOT EXISTS (SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id = i.id)
-           ORDER BY f.id""", (account_id,),
+        MEMBERS + f"""SELECT DISTINCT f.id AS flow_id,f.name AS flow_name,v.id AS flow_version_id,
+                  v.published_at,i.id AS instance_id,i.status AS instance_status,i.last_active_at
+           FROM members m
+           JOIN flows f ON f.id=m.flow_id AND f.status='published' AND f.kind='normal'
+           JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+             AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                               WHERE vv.flow_id=f.id AND vv.status='published')
+           LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND {MEMBER_INSTANCE}
+           WHERE m.member_key=?
+             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)
+           ORDER BY f.id""", (pair_key,),
     ).fetchall()
 
 
@@ -64,9 +65,7 @@ def student_work_summary(
     with get_connection() as connection:
         connection.execute("PRAGMA query_only = ON")
         connection.execute("BEGIN")
-        from app.services.bot_integration import check_binding
-        check_binding(str(identity["bindingId"]), "student", int(identity["accountId"]), str(identity["boundAt"]))
-        rows = _visible_flows(connection, int(identity["accountId"]))
+        rows = _visible_flows(connection, identity)
         if flow_id:
             rows = [row for row in rows if row["flow_id"] == flow_id]
         if search:

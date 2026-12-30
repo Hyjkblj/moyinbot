@@ -837,12 +837,19 @@ def recover_audit_jobs() -> None:
 def retry_audit_job(
     node_instance_id: str, student_id: int | None = None, *,
     user_id: str | None = None, user_generation: str | None = None,
+    receiver: dict | None = None,
 ) -> str:
     if student_id is None and (user_id is None or user_generation is None):
         raise KeyError(node_instance_id)
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if receiver is not None:
+            from app.services.user_identity import recheck_user_session
+
+            recheck_user_session(connection, receiver)
+            if (user_id, user_generation) != (receiver["userId"], receiver["userGeneration"]):
+                raise AuditJobConflictError("接收用户主体已变化")
         row = connection.execute(
             """
             SELECT n.id, n.status, n.flow_instance_id, i.student_account_id, i.flow_version_id, v.flow_id,
@@ -1051,8 +1058,8 @@ def release_audit_job(job_id: str) -> None:
         connection.execute("""UPDATE audit_jobs SET status = 'pending', claimed_at = NULL,
             next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'running'""", (now, now, job_id))
 
-def retry_audit_job_for_user(node_instance_id: str, user_id: str, user_generation: str) -> str:
+def retry_audit_job_for_user(node_instance_id: str, user_id: str, user_generation: str, *, receiver: dict | None = None) -> str:
     """Retry a failed audit for either a mapped student or a teacher receiver."""
     return retry_audit_job(
-        node_instance_id, user_id=user_id, user_generation=user_generation,
+        node_instance_id, user_id=user_id, user_generation=user_generation, receiver=receiver,
     )

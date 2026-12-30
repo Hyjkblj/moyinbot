@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -111,17 +112,18 @@ def test_work_summary_is_read_only_and_does_not_expose_configuration(bot_client)
     # Entered flows expose the student's effective deadline, without changing
     # stored node state or returning the student's submission/draft payload.
     instance_id, node_id = str(uuid4()), str(uuid4())
+    extended_deadline = (datetime.now(UTC) + timedelta(days=30)).isoformat()
     with get_connection() as connection:
         connection.execute("INSERT INTO flow_instances (id,flow_version_id,student_account_id,status,started_at,last_active_at) VALUES (?,?,1,'in_progress',?,?)",
                            (instance_id, version_id, now, now))
         connection.execute("INSERT INTO node_instances (id,flow_instance_id,node_key,status,opened_at) VALUES (?,?,'n1','draft',?)",
                            (node_id, instance_id, now))
-        connection.execute("INSERT INTO node_deadline_overrides (flow_instance_id,node_key,deadline_at,reason,created_by,created_at) VALUES (?,'n1','2026-12-01T00:00:00+00:00','延期','1',?)",
-                           (instance_id, now))
+        connection.execute("INSERT INTO node_deadline_overrides (flow_instance_id,node_key,deadline_at,reason,created_by,created_at) VALUES (?,'n1',?,'延期','1',?)",
+                           (instance_id, extended_deadline, now))
     updated = _request(bot_client, "GET", f"/api/bot/student/work-summary?flowId={flow_id}")
     item = updated.json()["items"][0]
     assert item["flowInstanceId"] == instance_id and item["remainingCount"] == 1
-    assert item["nodes"][0]["effectiveDeadline"] == "2026-12-01T00:00:00+00:00"
+    assert item["nodes"][0]["effectiveDeadline"] == extended_deadline
     assert item["nodes"][0]["deadlineSource"] == "student_override"
     assert item["nodes"][0]["state"] == "draft"
     with get_connection() as connection:
