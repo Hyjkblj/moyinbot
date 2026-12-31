@@ -162,7 +162,10 @@ def test_real_node_catch_retains_configuration_error_without_payload(child, monk
     monkeypatch.delenv("MEMORY_AGENT_AUDIT_RUNNER", raising=False)
     with pytest.raises(ValueError) as error:
         asyncio.run(memory_consistency_runner._run_matching(
-            {"private": "private-student-marker"}, {**CONFIG, "baseUrl": "http://audit.invalid"},
+            {"ruleText": "核对本人信息", "context": "", "variables": [{"ref": "v1", "expression": "姓名"}],
+             "fields": [{"ref": "f1", "label": "姓名", "value": "private-student-marker"}],
+             "memories": [{"ref": "m1", "label": "姓名", "value": "stored-value"}]},
+            {**CONFIG, "baseUrl": "http://audit.invalid"},
         ))
     assert "Invalid audit model configuration" in str(error.value)
     assert "requestJson" in str(error.value)

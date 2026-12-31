@@ -1,9 +1,13 @@
 import asyncio
 import json
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from app.services import memory_agent_fill_worker as fill_worker
 from app.services import memory_agent_worker as worker
 
 
@@ -18,6 +22,18 @@ def test_runner_request_contains_scope_but_no_session_content():
     assert "session-1" in raw
     assert "Session content" not in raw
     assert "student transcript" not in raw
+
+
+def test_unified_task_runner_request_preserves_source_reference():
+    job = {"operationId": "operation-1", "sourceSessionRef": "unified-task-event-1", "scope": {
+        "taskId": "job-1", "operationId": "operation-1", "taskKind": "extract", "purpose": "memory_extraction",
+        "subject": {"userId": "u_1", "accountGeneration": "g_1"},
+        "authorizedSessionRefs": ["unified-task-event-1"], "sourceWatermarks": {"unified-task-event-1": 1},
+        "taxonomyVersion": "entity-taxonomy-v1", "taxonomyHash": "sha256:" + "a" * 64,
+        "callBudget": {"maxCalls": 16, "maxReferences": 64, "maxResultBytes": 196608},
+    }}
+    request = worker._request(job)
+    assert request["sourceSessionRef"] == "unified-task-event-1"
 
 
 def test_metrics_only_accept_known_modes_and_bounded_counters():
@@ -42,6 +58,25 @@ def test_runtime_path_is_the_fixed_packaged_core_entry():
     assert runner.parent.as_posix().endswith("backend/runtime/memory-agent")
     assert runner.name == ("job-runner.js" if runner.with_suffix(".js").is_file() else "job-runner.mts")
     assert (runner.parent / "core/plugins/memory/run-memory-job.js").is_file()
+
+
+def test_fill_worker_uses_bundled_core_without_sibling_checkout(tmp_path, monkeypatch):
+    backend = tmp_path / "backend"
+    runtime = backend / "runtime/memory-agent"
+    source_backend = Path(worker.__file__).resolve().parents[2]
+    shutil.copytree(source_backend / "runtime/memory-agent/core", runtime / "core")
+    # Match the real old deployment, where a stale top-level JS runner exists.
+    (runtime / "fill-job-runner.js").write_text("throw new Error('stale runner selected');")
+    monkeypatch.setattr(fill_worker, "__file__", str(backend / "app/services/memory_agent_fill_worker.py"))
+    monkeypatch.delenv("MEMORY_AGENT_FILL_RUNNER", raising=False)
+    _, runner = fill_worker._runtime_paths()
+    assert runner == runtime / "core/plugins/fill/job-runner.js"
+    node = source_backend.parent / ".local/node/bin/node"
+    result = subprocess.run([str(node), str(runner)], input="{}", text=True, capture_output=True,
+                            env={}, check=False, timeout=10)
+    assert result.returncode == 1
+    assert result.stderr.strip() == "Fill job failed."
+    assert result.stdout == ""
 
 
 def test_response_validation_binds_recovery_handle_to_job():

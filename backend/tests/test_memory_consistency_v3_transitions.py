@@ -132,3 +132,19 @@ def test_conflict_marks_pending_confirmation_only(v3_audit):
     assert state["jobStatus"] == "succeeded"
     assert state["phase"] == "awaiting_confirmation"
     assert state["nodeStatus"] == "rejected"
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM flow_roster_entries",
+    "UPDATE student_accounts SET status='disabled'",
+    "UPDATE flow_roster_entries SET name='another-user'",
+])
+def test_legacy_assignment_compatibility_still_rejects_revoked_access(v3_audit, change):
+    job = v3_audit()
+    with get_connection() as db:
+        db.execute(change)
+    from app.repositories.memory_consistency import snapshot
+    from app.repositories.memory_consistency_progress import save_progress
+    with get_connection() as db:
+        assert snapshot(db, job["id"]) is None
+    assert save_progress(job["id"], job["attempt"], job["fingerprint"], job["epoch"], {"pages": []}) is False

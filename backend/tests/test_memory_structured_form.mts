@@ -56,8 +56,8 @@ test('one inference keeps exact multi-field values, verified spans and the prima
     assert.equal(f.calls.requests.length, 1);
     const prompt = f.calls.requests[0].messages[1].content;
     assert.doesNotMatch(prompt, /subject-id|session-1|field-1|submission-id/);
-    assert.deepEqual(JSON.parse(prompt).fields, [{ ref: 'f1', label: '班级名', value: '24软件工程3班' },
-        { ref: 'f2', label: '校区', value: '南校区' }]);
+    assert.deepEqual(JSON.parse(prompt).fields, [{ ref: 'f1', label: '班级名', predicate: 'class_name', value: '24软件工程3班' },
+        { ref: 'f2', label: '校区', predicate: 'campus_name', value: '南校区' }]);
     const memories = f.calls.patches[0].memories;
     assert.equal(memories.length, 6);
     assert.ok(memories.every(m => m.evidenceRefs.join() === 'event' && m.sourceSessionRefs.join() === 'session-1'));
@@ -73,6 +73,52 @@ test('one inference keeps exact multi-field values, verified spans and the prima
         assert.ok(result.metrics[stage + 'Ms'] >= 0);
     }
     assert.doesNotMatch(JSON.stringify(result), /软件工程|南校区|subject-id/);
+});
+
+test('the model receives host field semantics and a non-class answer stays verbatim', async () => {
+    const f = fixture();
+    f.page.data.structuredForm.fields[0] = { key: 'field-1', label: '专业名', predicate: 'major_name' };
+    f.decisions.fields[0].parts = [];
+    const result = await runMemoryJobRequest(parse(request), f);
+    assert.equal(result.status, 'committed');
+    assert.equal(result.metrics.modelCalls, 1);
+    const fields = JSON.parse(f.calls.requests[0].messages[1].content).fields;
+    assert.equal(fields[0].predicate, 'major_name');
+    assert.equal(fields[0].value, '24软件工程3班');
+    const memories = f.calls.patches[0].memories;
+    assert.equal(memories.length, 3);
+    assert.equal(memories[1].content.predicate, 'field-1');
+    assert.equal(memories[1].content.value, '24软件工程3班');
+});
+
+test('canonical unified task responses use the deterministic evidence patch', async () => {
+    const f = fixture();
+    const unified = 'unified-task-1';
+    f.page.data.sessionRef = unified;
+    f.page.data.events[0].sessionId = unified;
+    f.page.data.events[0].sessionType = 'moyin_unified_task';
+    f.page.data.events[0].sourceRef = { submissionId: 'submission-id' };
+    f.page.data.events[0].payload = { payloadSnapshot: { response: '统一用户答案' } };
+    f.page.data.events[1].sessionId = unified;
+    f.page.data.events = [f.page.data.events[0]];
+    f.page.data.sourceEvidence = [{ evidenceRef: 'event', sourceEvidenceRef: 'source-span', codePointLength: 6 }];
+    f.page.data.structuredForm = undefined;
+    f.page.evidenceRefs = ['event'];
+    const taxonomyHash = `sha256:${'a'.repeat(64)}`;
+    f.gateway.getEntityTaxonomy = async () => ok({ taxonomyVersion: 'v', taxonomyHash,
+        sourceAnchors: [{ entityType: 'moyin_form_submission' }] });
+    f.gateway.getSessionEvents = async () => f.page;
+    const requestValue = { ...request, sourceSessionRef: unified,
+        scope: { ...request.scope, authorizedSessionRefs: [unified], sourceWatermarks: { [unified]: 3 },
+            taxonomyVersion: 'v', taxonomyHash } };
+    const result = await runMemoryJobRequest(parse(requestValue), f);
+    assert.equal(result.status, 'committed');
+    assert.equal(result.metrics.modelCalls, 0);
+    assert.equal(result.metrics.validateCalls, 1);
+    assert.equal(result.metrics.commitCalls, 1);
+    assert.equal(f.calls.patches[0].memories.length, 2);
+    assert.equal(f.calls.patches[0].memories[1].content.subjectLocalRef, 'submission');
+    assert.equal(f.calls.patches[0].memories[1].content.value, '统一用户答案');
 });
 
 test('ambiguous fields, wrong references and invented text go to the general agent before validation', async () => {
@@ -110,12 +156,30 @@ test('missing, omitted, partial, stale or unissued sources never reach the form 
         const f = fixture();
         change(f);
         const result = await runMemoryJobRequest(parse(request), f);
-        assert.equal(result.status, 'no_change');
+        assert.equal(result.status, f.page.coverage === 'partial' ? 'incomplete' : 'no_change');
         assert.equal(result.metrics.modelCalls, 1);
         assert.ok(f.calls.requests[0].tools.length > 0);
         assert.equal(f.calls.patches.length + f.calls.commits.length, 0);
     }
     assert.throws(() => parse({ ...request, sourceSessionRef: 'unauthorized' }));
+});
+
+test('model final text cannot hide a partial read or a locally rejected source', async () => {
+    for (const rejected of [false, true]) {
+        const f = fixture();
+        delete f.page.data.structuredForm;
+        if (!rejected) f.page.coverage = 'partial';
+        let stage = 0;
+        f.provider.complete = async () => ++stage === 1
+            ? { role: 'assistant', content: null, toolCalls: [{ id: 'read', name: 'get_session_events',
+                arguments: JSON.stringify({ sessionRef: rejected ? 'unauthorized-session' : 'session-1' }) }] }
+            : { role: 'assistant', content: 'No change.' };
+        const result = await runMemoryJobRequest(parse({ input: request.input, scope: request.scope }), f);
+        assert.equal(result.status, 'incomplete');
+        assert.equal(f.calls.patches.length + f.calls.commits.length, 0);
+        assert.equal(result.metrics.modelCalls, 2);
+        assert.equal(f.calls.reads.length, rejected ? 0 : 1);
+    }
 });
 
 test('a failed validation never issues a commit', async () => {

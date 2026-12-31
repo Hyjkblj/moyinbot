@@ -111,7 +111,7 @@ def resource_inventory(database: Path) -> dict:
         resources["instances"] = instances
 
         student_files = {"total": count("student_uploaded_files")}
-        if "student_accounts" in tables:
+        if {"id", "account_kind", "user_id", "user_generation"} <= columns.get("student_accounts", set()):
             student_files["unmappedOwner"] = count(
                 "student_uploaded_files AS f",
                 "a.id IS NULL OR (a.account_kind = 'normal' AND ("
@@ -121,7 +121,8 @@ def resource_inventory(database: Path) -> dict:
         resources["studentFiles"] = student_files
 
         receiver_files = {"total": count("receiver_uploaded_files")}
-        if {"teacher_accounts", "student_accounts"} <= set(tables):
+        if {"user_id", "user_generation"} <= columns.get("teacher_accounts", set()) \
+                and {"user_id", "user_generation"} <= columns.get("student_accounts", set()):
             receiver_files["invalidOwner"] = count(
                 "receiver_uploaded_files AS f",
                 "NOT EXISTS (SELECT 1 FROM teacher_accounts t WHERE t.user_id = f.receiver_user_id "
@@ -170,7 +171,8 @@ def resource_inventory(database: Path) -> dict:
 
         assets = {"total": count("flow_assets")}
         asset_columns = columns.get("flow_assets", set())
-        if "teacher_accounts" in tables and "created_by" in asset_columns:
+        if {"id", "user_id", "user_generation"} <= columns.get("teacher_accounts", set()) \
+                and "created_by" in asset_columns:
             canonical = "a.created_by_user_id IS NULL" if "created_by_user_id" in asset_columns else "1 = 1"
             assets["unmappedOwner"] = count(
                 "flow_assets AS a",
@@ -190,7 +192,7 @@ def resource_inventory(database: Path) -> dict:
 
         memory: dict[str, dict] = {}
         for table in ("memory_flow_event_outbox", "student_memory_graph_revisions"):
-            if table not in tables or "student_accounts" not in tables:
+            if table not in tables or not {"id", "account_kind", "user_id", "user_generation"} <= columns.get("student_accounts", set()):
                 continue
             memory[table] = {
                 "total": count(table),

@@ -132,7 +132,7 @@ async function executeJob(request, dependencies, measure, metrics) {
         }
         if (pending)
             return response('retry', request.scope, pending.input.validationHash, pending);
-        return response(result.finishReason === 'completed' ? 'no_change' : 'incomplete', request.scope);
+        return response(result.finishReason === 'completed' && !result.hasUnresolvedTools ? 'no_change' : 'incomplete', request.scope);
     }
     catch (error) {
         if (error instanceof MemoryExtractionJobError) {

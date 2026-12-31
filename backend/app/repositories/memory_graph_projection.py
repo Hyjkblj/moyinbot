@@ -1841,7 +1841,10 @@ def queue_expired_graph_projection_refresh(limit: int = 200) -> int:
 def acknowledge_graph_projection_dirty(subject: str, source_revision: int,
                                        privacy_fence_revision: int) -> bool:
     """Clear a marker only when it still describes the published build."""
-    if not isinstance(subject, str) or not subject.startswith("student:"):
+    if (not isinstance(subject, str)
+            or not subject.startswith(("student:", "teacher:"))
+            or len(subject.split(":", 2)) != 3
+            or not all(subject.split(":", 2))):
         raise GraphProjectionError("invalid_request", 400)
     key = "memoryGraphProjection/dirty/" + hashlib.sha256(subject.encode()).hexdigest()
     marker = current_state().get(key)

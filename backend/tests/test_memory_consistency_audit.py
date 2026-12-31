@@ -508,6 +508,13 @@ def test_republish_keeps_approved_memory_and_extends_the_same_session(audit_flow
 ])
 def test_workbook_consistency_hides_submission_and_runs_only_the_unified_check(audit_flows, monkeypatch, mode, judgment):
     provision_teacher(employee_no="14001", name="测试教师")
+    from app.services.user_identity import ensure_account_mapping
+    reviewer = ensure_account_mapping("teacher", 1, extension_state.subject_key("teacher", 1))
+    with closing(get_connection()) as db, db:
+        # These fixtures explicitly belong to this publisher. A numeric owner
+        # alone is no longer authorization to inspect private submissions.
+        db.execute("UPDATE flows SET publisher_user_id=?,publisher_user_generation=? WHERE id IN ('history','target')",
+                   (reviewer["userId"], reviewer["userGeneration"]))
     workbook = Workbook()
     workbook.active["B2"] = "本次填写值"
     stream = BytesIO()

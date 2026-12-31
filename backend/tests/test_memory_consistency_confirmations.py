@@ -5,7 +5,7 @@ import pytest
 from app.core.audit_migration import AUDIT_JOBS_SCHEMA
 from app.core.memory_consistency_migration import SCHEMA as CONFIRMATION_SCHEMA
 from app.core.config import settings
-from app.core.database import SCHEMA, get_connection
+from app.core.database import SCHEMA, _apply_unified_identity_anchors, get_connection
 from app.core import extension_state
 from app.repositories import memory_consistency_confirmations as confirmations
 from test_memory_agent_integration import IsolatedOwner
@@ -20,6 +20,10 @@ def confirmed(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", settings.database_path)
     with get_connection() as db:
         db.executescript(SCHEMA)
+        _apply_unified_identity_anchors(db)
+    from app.core.private_task_migration import migrate_private_tasks
+    migrate_private_tasks()
+    with get_connection() as db:
         db.executescript(AUDIT_JOBS_SCHEMA)
         db.executescript(CONFIRMATION_SCHEMA)
         config = json.dumps({"nodes": [{"id": "target", "kind": "form", "infoFields": []}], "edges": []})

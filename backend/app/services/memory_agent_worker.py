@@ -45,7 +45,22 @@ def _request(job: dict) -> dict:
         source = job.get("sourceSessionRef")
         value = {"input": "Extract evidence-backed reusable candidate memories from the authorized source Sessions.",
                  "scope": job["scope"]}
+        if job["scope"].get("taxonomyVersion"):
+            value["input"] += (
+                " Read the frozen taxonomy and authorized source events before proposing typed graph memories."
+                " For an approved form submission, create a local source-anchor entity with localRef 'submission',"
+                " category 'entity', entityType 'moyin_form_submission', name 'Approved form submission', and"
+                " identifiers.submission copied exactly from that event's sourceRef.submissionId."
+                " Preserve each non-memory-derived answer verbatim as a fact whose predicate is the original field"
+                " ID and whose subjectLocalRef is 'submission'; never invent a subjectMemoryRef."
+                " Every graph memory and relation needs evidenceSpans using the sourceEvidenceRef issued by"
+                " get_session_events and an exact [start,end) Unicode-codepoint span of that field's source text."
+                " Keep the original event ID in evidenceRefs and the authorized Session ID in sourceSessionRefs."
+                " A partial or ambiguous search cannot establish absence or justify skipping an approved answer."
+                " Validate the evidence-backed patch, then commit the exact returned handle."
+            )
         if isinstance(source, str) and source.startswith("unified-task-"):
+            value["sourceSessionRef"] = source
             value["input"] += (
                 " This is a completed unified form task. For the approved response field, create one local"
                 " entity memory with localRef 'submission', category 'entity', entityType"

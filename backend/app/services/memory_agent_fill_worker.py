@@ -44,7 +44,7 @@ def _runtime_paths() -> tuple[str, Path]:
         if not runner.is_absolute():
             runner = backend_root / runner
         return node, runner
-    packaged = backend_root / "runtime" / "memory-agent" / "fill-job-runner.js"
+    packaged = backend_root / "runtime" / "memory-agent" / "core" / "plugins" / "fill" / "job-runner.js"
     if packaged.is_file():
         return node, packaged
     fallback = backend_root.parent.parent / "agent-harness-core" / "dist" / "plugins" / "fill" / "job-runner.js"

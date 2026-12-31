@@ -35,14 +35,16 @@ def ensure_confirmations() -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_consistency_confirmations'"
         ).fetchone()
         if table is None:
-            connection.executescript(SCHEMA)
+            connection.execute(SCHEMA)
         else:
             columns = {row["name"]: row for row in connection.execute(
                 "PRAGMA table_info(memory_consistency_confirmations)"
             )}
             if "user_id" not in columns or columns["student_account_id"]["notnull"]:
                 connection.execute("ALTER TABLE memory_consistency_confirmations RENAME TO memory_consistency_confirmations__legacy")
-                connection.executescript(SCHEMA)
+                # executescript implicitly commits the preceding rename. Keep
+                # the rebuild and copy atomic so an error preserves old receipts.
+                connection.execute(SCHEMA)
                 connection.execute(
                     """INSERT INTO memory_consistency_confirmations
                        (id,student_account_id,user_id,user_generation,assignment_revision,subject_generation,
