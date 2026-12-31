@@ -1,0 +1,37 @@
+{
+  "realBusinessData": true,
+  "isolatedWrites": true,
+  "liveModel": "deepseek-flash",
+  "cases": [
+    {
+      "sourceHash": "8112eb97c39c8b4f",
+      "historicalStatus": "failed",
+      "readStatus": "ok",
+      "issues": [],
+      "eventCount": 4,
+      "result": {
+        "status": "incomplete",
+        "operationIdHash": "5eb8b9904d86ba49",
+        "metrics": {
+          "mode": "agent",
+          "totalMs": 67274,
+          "modelCalls": 10,
+          "modelMs": 46496,
+          "readCalls": 12,
+          "readMs": 20755,
+          "validateCalls": 0,
+          "validateMs": 0,
+          "commitCalls": 0,
+          "commitMs": 0
+        }
+      },
+      "staleGenerationStatus": "forbidden",
+      "outsideScopeStatus": "forbidden",
+      "operationIdHash": "5eb8b9904d86ba49"
+    }
+  ],
+  "writeGuardVerified": true,
+  "migrationVerified": true,
+  "receiptCount": 8,
+  "newReceipts": []
+}

@@ -1,0 +1,27 @@
+{
+  "realBusinessData": true,
+  "isolatedWrites": true,
+  "sourcePrefix": "unified",
+  "sourceRead": {
+    "status": "ok",
+    "coverage": "complete"
+  },
+  "result": {
+    "status": "committed",
+    "operationIdHash": "95ea84086dae11ea",
+    "validationHashHash": "8f0df1bcd5bc77ef",
+    "metrics": {
+      "mode": "structured_form",
+      "totalMs": 5902,
+      "modelCalls": 0,
+      "modelMs": 0,
+      "readCalls": 2,
+      "readMs": 2534,
+      "validateCalls": 1,
+      "validateMs": 1460,
+      "commitCalls": 1,
+      "commitMs": 1894
+    }
+  },
+  "staleStatus": "forbidden"
+}

@@ -1,0 +1,56 @@
+{
+  "operationIdHash": "95ea84086dae11ea",
+  "receiptFound": true,
+  "memoryCount": 2,
+  "replay": [
+    {
+      "status": "ok",
+      "sameReceipt": true,
+      "memoryRefsCount": 2
+    },
+    {
+      "status": "ok",
+      "sameReceipt": true,
+      "memoryRefsCount": 2
+    }
+  ],
+  "changedHandleStatus": "conflict",
+  "staleStatus": "forbidden",
+  "details": {
+    "status": "ambiguous",
+    "coverage": "partial",
+    "count": 2,
+    "evidenceVerified": [
+      true,
+      true
+    ]
+  },
+  "graph": {
+    "status": "ready",
+    "coverage": {
+      "sources": [
+        "memory_owner",
+        "session_jsonl",
+        "sql_outbox"
+      ],
+      "status": "partial"
+    },
+    "stats": {
+      "candidateEntityCount": 5,
+      "candidateRelationCount": 0,
+      "contextReferenceCount": 1,
+      "entityCount": 0,
+      "relationCount": 0,
+      "sessionCount": 31
+    },
+    "overviewStatus": {
+      "sources": [
+        "memory_owner",
+        "session_jsonl",
+        "sql_outbox"
+      ],
+      "status": "partial"
+    },
+    "overviewItems": 31
+  }
+}
