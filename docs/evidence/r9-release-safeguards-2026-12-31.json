@@ -1,0 +1,193 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "e761ed8631ea5fcccfea97afb08125895fc63dee",
+  "candidateSha256": "aff41e98fc46ebf09423b7e28d21a625afdec7672e3a5cdbb8466a1efd8a17a6",
+  "coldBackup": {
+    "verified": true,
+    "files": 2345,
+    "archiveSha256": "43c5d359e56054aa392c93870b347d2368c1b1b834b5851e66458adec3bc0930",
+    "outageSeconds": 24.18,
+    "writersStopped": true,
+    "afterServices": {
+      "moyin-web.service": true,
+      "astrbot.service": true,
+      "moyin-backend.service": true
+    },
+    "health": {
+      "8000": 200,
+      "18080": 200
+    },
+    "root": "/ai/users/huangwy/moyin-backups/r9-cold-20261231",
+    "archiveBytes": 197827248,
+    "sqliteIntegrity": "ok",
+    "privacyLedgersIncluded": [
+      "extension-deletions.json",
+      "cognitive-privacy-erasures.json"
+    ],
+    "localAttachmentsIncluded": true,
+    "remoteOssObjectsIncluded": false,
+    "existingEnvironmentsRetained": true
+  },
+  "astrbotHostSupplement": {
+    "sourceStable": true,
+    "restoreVerified": true,
+    "archiveSha256": "ae307a588b42c8586ff5a6e3fff300d508fbb3846992a0a9fd920cf72a493911"
+  },
+  "dependencies": {
+    "passed": true,
+    "sourceCommit": "e761ed8631ea5fcccfea97afb08125895fc63dee",
+    "backendLockedSyncCheck": true,
+    "backendPipCheck": true,
+    "astrbotPipCheck": true,
+    "newBackendPackages": {
+      "fastapi": "0.166.0",
+      "starlette": "1.10.0",
+      "httpx": "0.27.2",
+      "pydantic-settings": "2.16.4",
+      "onnxruntime": "1.20.1",
+      "numpy": "2.4.6"
+    },
+    "oldBackendPackages": {
+      "fastapi": "0.162.2",
+      "httpx": "0.27.2",
+      "onnxruntime": "1.31.1"
+    },
+    "astrbotPackages": {
+      "httpx": "0.28.1"
+    },
+    "astrbotHostCommit": null,
+    "astrbotHostVersion": "4.29.3",
+    "astrbotHostEntry": "/ai/users/huangwy/moyin/AstrBot-source-bf95022e9/astrbot/__init__.py",
+    "astrbotHostEntrySha256": "ddb99f35e5aeb0c1124fdb45495e252f24fef5778742d91f0d5216e03ef50682",
+    "node": "v24.18.0",
+    "npm": "11.16.0",
+    "javascriptDependenciesValid": true,
+    "javascriptDirectDependencies": [
+      "fast-xml-parser",
+      "jszip",
+      "mammoth",
+      "pdf-parse",
+      "read-excel-file",
+      "sharp"
+    ],
+    "lockHashes": {
+      "backend/uv.lock": "a194c7974a48291777b7c7fd6119d248489bf3f41c3acdd0788ef4acaaf06270",
+      "backend/runtime/javascript/package-lock.json": "80c6c755cb5d8652d0151ec61979ba71a33ce30df7e5d909ece0b4649e7cfb33"
+    },
+    "environmentPrefixes": {
+      "new": "/ai/users/huangwy/moyin-releases/e761ed8631ea5fcccfea97afb08125895fc63dee/backend/.venv",
+      "old": "/ai/users/huangwy/moyin/envs/moyin-backend"
+    },
+    "environmentsSeparated": true,
+    "oldEnvironmentsModified": false,
+    "projectOnnxModelDeployed": false,
+    "semanticStrategy": "partial + deterministic"
+  },
+  "finalShaMigration": {
+    "schemaVersion": 1,
+    "sourceCommit": "e761ed8631ea5fcccfea97afb08125895fc63dee",
+    "lifespanStarted": false,
+    "externalServicesEnabled": false,
+    "repeatable": true,
+    "preserved": {
+      "flows": true,
+      "flow_versions": true,
+      "flow_roster_entries": true,
+      "flow_instances": true,
+      "node_instances": true,
+      "node_submissions": true,
+      "flow_assets": true,
+      "student_uploaded_files": true,
+      "student_accounts": true,
+      "teacher_accounts": true,
+      "memory_consistency_confirmations": true
+    },
+    "tableCounts": {
+      "flows": 35,
+      "flow_versions": 31,
+      "flow_roster_entries": 31,
+      "flow_instances": 31,
+      "node_instances": 64,
+      "node_submissions": 26,
+      "flow_assets": 16,
+      "student_uploaded_files": 5,
+      "student_accounts": 1,
+      "teacher_accounts": 1,
+      "memory_consistency_confirmations": 0
+    },
+    "integrity": "ok",
+    "foreignKeyViolations": 0,
+    "http": {
+      "/api/health": 200,
+      "/api/admin/users": 401,
+      "/api/workflow-admin/group-flow-grants": 403
+    },
+    "privacyPreserved": {
+      "extension-deletions.json": true,
+      "cognitive-privacy-erasures.json": true
+    },
+    "passed": true
+  },
+  "oldCodeRecovery": {
+    "oldCodeRecoveryPassed": true,
+    "http": {
+      "/api/health": 200
+    },
+    "lifespanStarted": false,
+    "externalServicesEnabled": false,
+    "tableCounts": {
+      "flows": 35,
+      "flow_versions": 31,
+      "flow_roster_entries": 31,
+      "flow_instances": 31,
+      "node_instances": 64,
+      "node_submissions": 26,
+      "flow_assets": 16,
+      "student_uploaded_files": 5,
+      "student_accounts": 1,
+      "teacher_accounts": 1,
+      "memory_consistency_confirmations": 0
+    },
+    "privacyPreserved": true,
+    "integrity": "ok",
+    "foreignKeyViolations": 0,
+    "newWriteRefused": true,
+    "newDeletionRefused": true,
+    "passed": true
+  },
+  "configuration": {
+    "configurationValid": true,
+    "liveVersionChanged": false,
+    "releaseDotenvCreated": false
+  },
+  "transitionPreparation": {
+    "passed": true,
+    "runtime": "/ai/users/huangwy/moyin-r9-transition-check/runtime",
+    "liveVersionChanged": false
+  },
+  "finalLive": {
+    "services": {
+      "moyin-web.service": true,
+      "astrbot.service": true,
+      "moyin-backend.service": true
+    },
+    "health": {
+      "8000": 200,
+      "18080": 200
+    },
+    "managedWriterCount": 5,
+    "backendWorkingDirectory": "/ai/users/huangwy/moyin/backend",
+    "baselineMatchesCandidateBefore": true,
+    "businessVersionSwitched": false
+  },
+  "diskFreeBytes": 16441892864,
+  "memoryAvailableKiB": 61744344,
+  "nextSwitchPlan": "/ai/users/huangwy/moyin-release-tools/20261231/r9-upgrade-plan.json",
+  "passed": true,
+  "localToolVerification": {
+    "passed": 16,
+    "failed": 0,
+    "command": "backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/deploy",
+    "ruffChecks": "E4,E7,E9,F passed"
+  }
+}
