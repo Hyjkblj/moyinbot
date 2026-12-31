@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "businessCommit": "e761ed8631ea5fcccfea97afb08125895fc63dee",
+  "candidateSha256": "aff41e98fc46ebf09423b7e28d21a625afdec7672e3a5cdbb8466a1efd8a17a6",
+  "transitionPhase": "active",
+  "outageSeconds": 58.59,
+  "coldBackup": "/ai/users/huangwy/moyin-backups/r9-at-switch",
+  "services": {
+    "moyin-web.service": true,
+    "astrbot.service": true,
+    "moyin-backend.service": true
+  },
+  "health": {
+    "8000": 200,
+    "18080": 200
+  },
+  "http": {
+    "http://127.0.0.1:8000/api/health": 200,
+    "http://127.0.0.1:18080/api/health": 200,
+    "http://127.0.0.1:18080/": 200
+  },
+  "backendWorkingDirectory": "/ai/users/huangwy/moyin-releases/e761ed8631ea5fcccfea97afb08125895fc63dee/backend",
+  "migrationPassed": true,
+  "tableCounts": {
+    "flows": 35,
+    "flow_versions": 31,
+    "flow_roster_entries": 31,
+    "flow_instances": 31,
+    "node_instances": 64,
+    "node_submissions": 26,
+    "flow_assets": 16,
+    "student_uploaded_files": 5,
+    "student_accounts": 1,
+    "teacher_accounts": 1,
+    "memory_consistency_confirmations": 0
+  },
+  "privacyPreserved": {
+    "extension-deletions.json": true,
+    "cognitive-privacy-erasures.json": true
+  },
+  "integrity": "ok",
+  "foreignKeyViolations": 0,
+  "rollbackFingerprintMatches": false,
+  "rollbackProtectedAfterRuntimeWrites": true,
+  "businessVersionSwitched": true,
+  "semanticStrategy": "partial + deterministic",
+  "onnxModelDeployed": false,
+  "notificationCliPreflight": "failed: existing independent wecom-cli authorization/session preflight; plugin remains loaded and private commands available"
+}

@@ -1,6 +1,6 @@
 # r9 发布保障完成记录（2026-12-31）
 
-三项发布保障已完成：固定最终业务提交的迁移/恢复预演、隔离依赖与发布工具、停写本地冷备及旧服务恢复。**111 尚未正式切换业务版本**，现在具备进入受控升级的准备条件，不能将其描述为已经无痕上线。
+三项发布保障已完成，r9 已于 2026-12-31 11:52—11:53（服务器时间）完成受控切换。固定最终业务提交的迁移/恢复预演、隔离依赖、现场冷备和切换后验收均通过。
 
 业务 SHA 固定为 `e761ed8631ea5fcccfea97afb08125895fc63dee`；r9 包 SHA-256 为 `aff41e98fc46ebf09423b7e28d21a625afdec7672e3a5cdbb8466a1efd8a17a6`。本轮维护工具单独提交，不重打业务包，不混入另一会话的 owner/conftest 修改。
 
@@ -10,7 +10,7 @@
 | 恢复与回退 | 从真实冷备恢复旧代码、旧库、JSON 与配置，旧代码初始化及健康接口；副本注入新增业务写入和删除 | 恢复通过；两类新写入均阻止盲目回退 |
 | 依赖与工具 | 新后端独立 venv 按 uv.lock 安装、uv sync --check、pip check；JS npm ci/npm ls；AstrBot 4.29.3/httpx 0.28.1；完整新配置校验；旁路 prepare 实跑 | 通过；旧环境未修改 |
 | 停写冷备 | Web、AstrBot、后端及 owner 全部停止，独占 writer lock；逐文件摘要、归档回读、含 WAL 的 SQLite 检查 | 2,345 个文件，完整性 ok，恢复原服务 |
-| 服务恢复 | 三项原服务 active，8000 与 18080 两处 /api/health 均 200 | 停写约 24.18 秒，仍为旧业务版本 |
+| 服务恢复 | 三项服务 active，8000 与 18080 两处 /api/health 均 200；Web 根 200 | 正式切换停写约 58.59 秒 |
 | 工具故障校验 | WAL-only 数据、篡改/越界/链接拒绝、额外写入者拒绝、停服异常恢复、部分替换失败、启动失败恢复、新写入/删除围栏、回退状态来源校验 | 16 passed |
 
 冷备恢复后，35 个流程、31 个发布版本、31 个名单条目、31 个实例、64 个节点实例、26 个提交、16 个流程附件、5 个接收文件及两个历史凭据来源账号的既有业务摘要均保持一致；外键错误 0。两份隐私账本原有 subjects 条目保持。空的一致性确认表仅证明空表迁移兼容，不能作为真实记忆任务证据；MemoryAgent 已有真实来源闭环记录仍按主跟进表追踪。
@@ -34,7 +34,7 @@
 
 ## 升级与回退命令
 
-以下是**后续获准正式升级时**的命令，本轮未执行 `switch --execute`。计划文件已在服务器生成，工作目录 `moyin-r9-live` 与切换现场备份 `r9-at-switch` 均预留为新目录；不要复用已经做过预演的 workRoot。
+以下是本次使用并保留的切换命令记录。计划文件和现场工作目录仍在服务器，不能重复执行 `switch --execute`。
 
 ```bash
 cd /ai/users/huangwy/moyin-release-tools/20261231
@@ -46,7 +46,7 @@ PYTHON=/ai/users/huangwy/moyin/envs/moyin-backend/bin/python
 # 只显示计划，不停服。
 "$PYTHON" -B r9_transition.py switch --plan r9-upgrade-plan.json
 
-# 正式切换：仅获准后执行，使用 systemd 独立任务避免 SSH 断开中断。
+# 正式切换：本次已执行完成。
 systemd-run --user --unit=moyin-r9-upgrade \
   --property=Type=exec \
   --working-directory=/ai/users/huangwy/moyin-release-tools/20261231 \
@@ -71,4 +71,8 @@ systemd-run --user --unit=moyin-r9-upgrade \
 
 替换过程失败会恢复旧布局和原服务；新服务启动失败时先停止新服务，无新增数据才自动恢复旧布局。**如果启动 worker 或用户操作已经产生任何持久写入，可能会拒绝自动回退**；失败启动会停在 `data-review-required-services-stopped`，保留新旧数据，需审查后恢复，不能强行覆盖旧库。这是保护新增业务及删除事实的边界，不是已经完成迁移后写入的无损降级。
 
-本轮没有运行新版线上 lifespan/worker、真实企微收件或正式发布。正式切换后的登录、权限、Bot、通知与记忆运行核验仍须在切换时完成，既有真实 MemoryAgent 证据不能替代新运行环境的上线核验。
+切换后已启动新版 lifespan/worker，完成迁移摘要、健康接口、匿名权限边界、前端、插件加载核验。AstrBot 4.29.3 加载 `astrbot_plugin_moyin` 0.17.2；企业微信长连接已建立。主动通知使用的独立 `wecom-cli` 仍未通过授权/会话预检，因此通知 Worker 没有领取投递任务，私聊命令继续可用；这需要后续完成 CLI 授权后重载插件。未发送真实企微测试消息，正式管理员登录、文件上传和群发布仍需业务人员使用真实账号验收。
+
+切换后运行写入已改变新版 runtime 和 AstrBot data 的回退指纹，工具现在会拒绝直接回退旧库。这是预期的数据保护行为；如需回退，应先停止写入、核对新增事件/通知/删除记录，再按审查结果处理。原旧库和现场冷备仍保留。
+
+切换后脱敏证据见 [r9-post-upgrade-2026-12-31.json](evidence/r9-post-upgrade-2026-12-31.json)。
