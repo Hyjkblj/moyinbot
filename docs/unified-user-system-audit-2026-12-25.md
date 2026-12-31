@@ -1,5 +1,8 @@
 # 统一用户强约束下的全系统评估
 
+> 2026-12-30 最新跟进：单一管理员、Bot 能力补齐及未完成收尾已汇总至[统一管理员与 Bot 跟进表](unified-admin-bot-followup-2026-12-30.md)。按该表的任务编号去重跟进；本文保留历史发现与验证证据。
+
+
 评估日期：2026-12-25。结论：**统一用户基础已经存在，但全系统尚未完成统一；部分接口成功是通过跳过、降级或旧主体适配实现，不能作为能力一致性验收。另有一处已用隔离模拟数据复现的 P0 身份授权问题，应首先修复。**
 
 修复进度（2026-12-29）：P0 的审核与导出授权修复已有前序本地工作；P1-01 已将无旧账号外键的统一接收用户接入流程 Session、提交/草稿归档、附件证据读取、模板下载操作、审核事件和历史回填队列，但真实抽取回执、预填、图谱及完整来源覆盖仍未验收。P1-02 已完成动态内容、自动表单预填、显式记忆填写/apply 及一致性确认的 canonical 用户路由：无旧学生外键的统一接收者按 `userId + userGeneration` 和有效分配创建作业、读取本人来源并写入 canonical 回执/outbox。P1-02 仍未关闭，原因是 Excel 阶段、复杂审核来源、真实模型/浏览器/worker 重试和全量迁移验收仍开放。
@@ -345,3 +348,51 @@ Bot 的任务列表、进入、实例读取、草稿、提交和审核重试已�
 后续实现需统一管理员身份解析、初始化、管理入口、前端文案、绑定码签发和企微群创建授权，既有任务/名单/群授权保留可追溯归属和代次校验。绑定只识别用户，普通用户不会因绑定或原教师凭据自动获得管理员权限；管理员绑定可用于授权业务操作，账号/数据库等管理操作仍须满足相应认证要求。管理员身份合并不扩大私人记忆可读范围。历史账号迁移需显式核对目标，不能批量提升所有旧教师或静默删除既有管理员。
 
 本次仅更新项目约束和开发目标，未修改运行代码、账号权限或服务器配置。
+
+## 31. 2026-12-30 补齐开发暂停于文档整理与收尾去重
+
+用户要求先形成可跟进文档，并补充最新文档中未完成的收尾、识别重叠。已建立[统一管理员与 Bot 能力补齐、收尾跟进表](unified-admin-bot-followup-2026-12-30.md)，以 A01—A03、B01—B04、C01—C06 分别跟进管理员/管理目标/前端、绑定/私人能力/提醒/企微发布，以及测试构建、记忆Excel实际闭环、迁移生命周期、真实验收、当前批次审查与交付。
+
+历史回填 `404a636`、助手 `58137ff` 和 Bot 办理 `b8597f8` 已实现的部分继续有效，不重复列为待开发；尤其历史版本实例遗漏已修复，上一批独立审查、本地启动及提交已完成。早期 Bot 五个失败、其他一致性夹具/环境问题及前端 137 尚无整体关闭证据，集中归 C01，不能被最新 52 项通过覆盖。已有 canonical Excel、文件、删除和图谱实现的真实来源、产物、worker/OSS/恢复证据分别合并为 C02—C04。
+
+管理员补齐以 `9b24559` 为实施前检查点，代码仍未提交；管理员角色/认证与管理目标、发码/群授权、个人仓储规范参数已接入工作树，另一会话 `extension_state.py`、`conftest.py` 及备份仍保留，归属和依赖在 C06 核实。
+
+## 32. 2026-12-30 管理员与 Bot 组合回归及前端构建
+
+在组合工作树上运行 `test_single_administrator_and_bot_capabilities.py`、`test_bot_integration.py`、`test_bot_outbox.py`、`test_group_flow_tasks.py`，共 **92 passed**（214 秒）。新增管理员能力覆盖规范角色显式授予/撤销与代次、敏感数据库台账管理员允许/普通用户拒绝、规范用户目标管理接口和过期角色快照拒绝；Bot能力覆盖两种旧凭据来源同一能力契约、私人记忆/陪伴/通知偏好主体隔离、绑定目标代次冻结、重绑后群授权失效，以及撤销接收分配后提醒投递阻断。
+
+本轮修改 Python 模块 `compileall` 通过，`git diff --check` 通过；使用项目固定 Node `24.18.0`/npm `11.16.0` 完成前端 `tsc -b` 与 Vite production build（5177 modules，26.86 秒），只有既有 chunk 大于 500 kB 的提示。以临时 `DATABASE_PATH` 执行 `bash deploy/run_dev.sh`，`/api/health` 返回 ok、前端入口 HTTP 200，随后正常停止并清理临时目录。对相关 Python 文件运行 Ruff 全量扫描得到 27 项诊断，尚未与本批实施前检查点做增量比对，因此不据此判定为本批引入或归零。未独立审查、未连接真实企微/模型/OSS、未部署服务器；本批仍不可发布。具体继续项见[管理员与 Bot 跟进表](unified-admin-bot-followup-2026-12-30.md)的 A01—A03、B01—B04、C01—C06。
+
+### 32.1 B04 发布重试状态恢复
+
+复现并修复群流程正式发布 SQL 事务成功、但 JSON owner 发布回执丢失后的重试失败：原逻辑会用已变化的 flow version 基线再次调用 `publish_flow`，收到草稿修订冲突，群任务仍停在 `draft_ready`。现在发布命令在每次首次或重复请求时先重新核验群授权，再核实该群任务的流程 owner 和正式版本；SQL 已有正式版本时只补记并返回 `published`，不会再创建版本。回归覆盖同一请求重复提交及模拟 JSON 回执丢失后的重试，要求正式版本数量仍为 1。
+
+该测试先按原代码失败（重试收到 `GroupFlowError: 草稿发布校验未通过，流程仍保持草稿状态`），修复后 `backend/tests/test_group_flow_tasks.py` **17 passed**。修改模块编译和定向 Ruff 通过。插件定向组当前由 backend 虚拟环境运行时有 26 项在 AstrBot fixture 导入阶段因缺 `google.genai` 报错、10 项通过；这属于当前测试环境缺依赖，未改 AstrBot 安装或其 checkout。实际企微收件、真实 Bot 掉线恢复和整条任务办理仍待 C04 验收，B04 不关闭。
+
+### 32.2 A02 绑定码审计操作者采用规范身份
+
+管理员可以由任一有效用户凭据显式授权。Bot 单码、班级批量码和撤码原来都通过 `created_by_teacher_id` 写 `teacher:{数字ID}` 审计 actor；当管理员来自 student 物理凭据时，这会把日志归给不相关的同号教师。现在按已经复核的规范 user pair 写 `user:{userId}:{userGeneration}`。绑定码内部 `issuedBy` 继续保存兼容主体 key，保留删除/恢复 tombstone 清理语义，不把存储 namespace 冒充成业务审计身份。
+
+新测试先观察到错误 `teacher:1`，修复后组合管理员、Bot 集成与群任务 **88 passed**（196.96 秒）。class-code 旧组另行执行有 17 项失败，诊断是直接查询已删除 SQL 表、引用不存在的旧测试 helper 和旧认证状态预期；这些历史夹具缺口不由本次改动引入，已归入 C01。相关模块 `py_compile` 和差异检查通过；完整独立审查与部署仍未进行。
+
+## 33. 2026-12-30 Docker 构建缓存清理与 A02 管理接口补齐
+
+开发前 `docker system df` 显示 Build Cache 132 项、9.24 GB、均未 active；镜像 5 个（3 个 active）、运行容器 2 个、卷 0 个。执行 `docker builder prune --all --force`，清理后 Build Cache 为 **0 B**；容器和镜像保持原状。
+
+管理 API 新增规范用户对单码发放及目标代次写入复核；用户管理列表接入生成一次性 Bot 绑定码、解除目标全部 Bot 绑定。绑定码审计操作者记录为含代次的规范用户标识，绑定码 owner 的兼容 issuedBy 仍保留物理代次以支持删除/恢复 fence。授权和竞争窗口冲突均以 409 返回。管理员/Bot/outbox/群任务组合回归最终 **96 passed**，新增发码审计、规范目标、撤销绑定回归通过；前端 `tsc -b` 与 production build 通过（仅大 chunk 提示）。Ruff 对照 HEAD 后，bot_integration.py 与 bot_class_codes.py 均无新增诊断；新增管理员回归测试文件通过 Ruff。
+
+AstrBot 测试环境已隔离修复：安装 Miniconda 到 `/root/miniconda3`，使用 conda-forge 创建仓库本地忽略环境 `.conda-astrbot`（Python 3.11.18），安装 AstrBot `/root/AstrBot/requirements.txt`、项目的 PyMuPDF 测试依赖及 pytest/pytest-asyncio；运行四组 `test_group_drafts.py`、`test_moyin_commands.py`、`test_group_documents.py`、`test_wecom_group_files.py` 共 **143 passed**。其中 11 个旧命令测试起初只提供 legacy `{role, accountId}` mock，和当前插件要求的规范用户对不一致；已更新测试 helper 与主动通知 actor 断言到 `userId + userGeneration`，包括管理员/普通用户同一能力契约。仅余 Python 依赖弃用/asyncio 配置提示，没有测试失败。
+
+为保持项目环境原状，`backend/.venv` 的 pytest 恢复到原 `7.4.4`，临时装入的 pytest-asyncio、pip 和 setuptools 已移除。Miniconda 环境被 `.gitignore` 排除。其它未关闭范围不变：旧班级发码测试仍有 17 项依赖已删除 SQL 表/旧夹具；存量教师资源归属核对、真实企微/模型/OSS/浏览器验收、独立审查和最终交付仍待处理。没有停止或重建 Docker 容器，没有部署。
+
+### 33.1 A02 班级批量绑定码目标代次栅栏
+
+班级批量预览现在读取规范 `user_id/user_generation` 并在 owner 中解析对应 alias；统一用户映射缺失或不一致的名单账号显示为跳过。目标规范用户对进入预览 digest，防止名单核对后代次变化而沿用旧确认。每条绑定码写入时再次对物理学生主体执行 `resolve_mapping`；目标变化会使 owner 事务整体失败，由 HTTP 端返回冲突，不保留部分批次。公开预览投影移除内部用户 ID/代次字段。
+
+本切片按用户本轮要求未运行测试，仅 `py_compile` 和 `git diff --check` 通过；需纳入之后约定的统一测试验收批次。
+
+### 33.2 A03 个人云盘与内容模板的统一用户入口
+
+个人云盘上传、删除和下载路由原先直接依赖 `get_current_teacher` 与旧 teacher cookie；内容模板预览也采用同一旧凭据依赖。现在两处统一改为 `get_current_flow_actor`，支持已验证的任一规范用户会话，并继续由个人云盘事务内 `recheck_user_session` 校验当前会话、用户代次和 owner ACL。旧教师会话仍通过 flow actor 的既有兼容适配生成规范身份；旧云盘文件所有权仍受 teacher-created-at fence 限制。内容模板 preview 仅运行无状态语法/值校验，没有转为跨用户读写数据。
+
+本切片未运行测试；修改模块 `py_compile` 与 `git diff --check` 通过。
