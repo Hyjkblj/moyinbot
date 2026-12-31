@@ -26,6 +26,15 @@ class MoyinApiError(RuntimeError):
         self.status_code = status_code
 
 
+def canonical_user_key(identity: Mapping[str, Any]) -> str:
+    """Local cache/index owner; never collapse credential namespaces or generations."""
+    user_id, generation = identity.get("moyinUserId"), identity.get("moyinUserGeneration")
+    if (not isinstance(user_id, str) or not user_id.strip()
+            or not isinstance(generation, str) or not generation.strip()):
+        raise ValueError("当前账号缺少统一用户代次")
+    return hashlib.sha256((user_id.strip() + "\0" + generation.strip()).encode("utf-8")).hexdigest()
+
+
 class MoyinClient:
     def __init__(self, config: Mapping[str, Any]) -> None:
         self.base_url = str(config.get("moyin_base_url", "")).rstrip("/")
@@ -76,9 +85,9 @@ class MoyinClient:
             raise MoyinApiError("文档不能为空且不能超过 50 MB")
         return await self._request(
             "POST", "/api/bot/group-flow-tasks", sender,
-            params={"adapter_id": adapter, "group_id": group, "message_id": message_id,
-                    "filename": filename, "class_name": class_name, "instruction": instruction},
-            content=data, headers={"Content-Type": "application/octet-stream"}, timeout=60,
+            data={"adapter_id": adapter, "group_id": group, "message_id": message_id,
+                  "class_name": class_name, "instruction": instruction},
+            files={"file": (filename, data, "application/octet-stream")}, timeout=60,
         )
 
     async def group_draft_status(self, sender: SenderContext, task_id: str, adapter: str, group: str) -> Any:
@@ -88,6 +97,13 @@ class MoyinClient:
     async def group_draft_tasks(self, sender: SenderContext, adapter: str, group: str) -> Any:
         return await self._request("GET", "/api/bot/group-flow-tasks", sender,
                                    params={"adapter_id": adapter, "group_id": group})
+
+    async def publish_group_draft(self, sender: SenderContext, task_id: str,
+                                  adapter: str, group: str) -> Any:
+        return await self._request(
+            "POST", "/api/bot/group-flow-tasks/" + task_id + "/publish", sender,
+            params={"adapter_id": adapter, "group_id": group},
+        )
 
     async def parse_document(self, sender: SenderContext, filename: str, data: bytes) -> Any:
         """Send bounded document bytes to the existing Moyin parser.
@@ -116,6 +132,10 @@ class MoyinClient:
         **kwargs: Any,
     ) -> Any:
         request = self._client.build_request(method, path, **kwargs)
+        # Multipart uploads are represented by a streaming request in HTTPX.
+        # Materialize it before hashing so the signature covers the exact bytes
+        # that will be sent, just like JSON and raw document requests.
+        request.read()
         timestamp = str(int(time.time()))
         nonce = secrets.token_urlsafe(24)
         # HTTPX raw_path already includes the query string.
@@ -429,19 +449,29 @@ class MoyinClient:
 
     async def record_personality_event(
         self,
-        account_id: int,
+        account_id: int | None = None,
         *,
         event_type: str,
         source_ref: str,
         reason: dict[str, Any] | None = None,
+        user_id: str | None = None,
+        user_generation: str | None = None,
     ) -> dict[str, Any]:
         """Record a verified business event using the restricted worker identity."""
+        if user_id is not None or user_generation is not None:
+            if not user_id or not user_generation or account_id is not None:
+                raise ValueError("请只提供完整规范用户身份")
+            target = {"userId": user_id, "userGeneration": user_generation}
+        elif account_id is not None:
+            target = {"accountId": account_id}
+        else:
+            raise ValueError("缺少事件目标用户身份")
         result = await self._request(
             "POST",
             "/api/bot/personality-events",
             self.notification_sender(),
             json={
-                "accountId": account_id,
+                **target,
                 "eventType": event_type,
                 "sourceRef": source_ref,
                 "reason": reason or {},

@@ -8,6 +8,8 @@ export type AccountCandidate = {
 };
 
 export type AuthIdentity = {
+  userId?: string;
+  userGeneration?: string;
   employeeNo?: string;
   id: number;
   mustChangePassword?: boolean;

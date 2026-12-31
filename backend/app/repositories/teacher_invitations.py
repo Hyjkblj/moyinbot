@@ -97,6 +97,7 @@ def create_teacher_invitation(
     employee_no: str,
     expires_at: str,
     actor_id: str,
+    management_record: dict | None = None,
 ) -> dict[str, object]:
     normalized_name = name.strip()
     normalized_employee_no = employee_no.strip()
@@ -113,6 +114,9 @@ def create_teacher_invitation(
 
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if management_record is not None:
+            from app.repositories.administrator_roles import management_actor
+            actor_id = management_actor(connection, management_record)
         _expire_active_invitations(connection, now)
         account = connection.execute(
             "SELECT 1 FROM teacher_accounts WHERE employee_no = ?",
@@ -307,10 +311,14 @@ def revoke_teacher_invitation(
     *,
     invitation_id: str,
     actor_id: str,
+    management_record: dict | None = None,
 ) -> dict[str, object]:
     now = utc_now_iso()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if management_record is not None:
+            from app.repositories.administrator_roles import management_actor
+            actor_id = management_actor(connection, management_record)
         _expire_active_invitations(connection, now)
         row = connection.execute(
             """

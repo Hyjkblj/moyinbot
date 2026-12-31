@@ -14,7 +14,7 @@ class AuditPolicyConflictError(ValueError):
 def _owner_scope(owner: int | str | dict[str, object]) -> tuple[str, tuple[object, ...]]:
     """Use publisher user pair first and retain a typed legacy fallback."""
     if isinstance(owner, dict) and owner.get("userId") and owner.get("userGeneration"):
-        legacy = owner.get("accountId", owner.get("id"))
+        legacy = owner.get("userId") if owner.get("accountType") == "student" else owner.get("accountId", owner.get("id"))
         return (
             "((f.publisher_user_id=? AND f.publisher_user_generation=?) "
             "OR (f.publisher_user_id IS NULL AND f.owner_id=?))",

@@ -193,7 +193,8 @@ def test_bot_canonical_continuation_requires_current_binding_generation_and_cons
     bound = queries.now()
     tx.put("bindings/" + binding_id, {"subjectKey": person["subjectKey"], "status": "active",
            "platform": "wecom_ai_bot", "generation": "binding-g1", "boundAt": bound,
-           "channelId": "channel", "externalUserId": "external"})
+           "channelId": "channel", "externalUserId": "external",
+           "moyinUserId": person["userId"], "moyinUserGeneration": person["userGeneration"]})
     identity = {"role": "teacher", "accountId": 1, "moyinUserId": person["userId"],
                 "moyinUserGeneration": person["userGeneration"], "phoneBound": True,
                 "mustChangePassword": False, "bindingId": binding_id, "bindingGeneration": "binding-g1",
@@ -298,7 +299,8 @@ def test_teacher_wecom_ingestion_continues_in_own_web_conversation(people):
     bound = (now - timedelta(seconds=20)).isoformat()
     binding_id = "teacher-wecom"
     tx.put("bindings/" + binding_id, {"subjectKey": person["subjectKey"], "status": "active", "boundAt": bound,
-           "generation": "g1", "platform": "wecom_ai_bot", "channelId": "channel", "externalUserId": "peer"})
+           "generation": "g1", "platform": "wecom_ai_bot", "channelId": "channel", "externalUserId": "peer",
+           "moyinUserId": person["userId"], "moyinUserGeneration": person["userGeneration"]})
     row = stubuddy.read_conversation(1, **_scope(person))
     stubuddy.reset_conversation(1, row["conversationId"], row["revision"], "continuation",
                                continuation_enabled=True, **_scope(person))
@@ -410,7 +412,7 @@ def test_http_filling_reference_supports_canonical_receiver_and_blocks_other_use
 
 
 @pytest.mark.parametrize("kind", ["student", "teacher"])
-def test_legacy_bot_binding_upgrades_only_its_physical_subject(people, kind):
+def test_legacy_bot_binding_without_canonical_pair_requires_rebind(people, kind):
     tx, _, people = people
     person, other = people[kind], people["teacher" if kind == "student" else "student"]
     tx.delete("users/" + person["userId"])
@@ -422,16 +424,10 @@ def test_legacy_bot_binding_upgrades_only_its_physical_subject(people, kind):
            "lastSeenAt": now, "generation": "binding-g1", "platform": "wecom_ai_bot",
            "channelId": "channel", "externalUserId": "external"})
     service = {"corpId": "channel", "platform": "wecom_ai_bot", "userId": "external"}
-    identity = bot._bot_identity(service)
-    pair = bot._bot_user_pair(identity)
-    assert pair[0].startswith("u_")
-    assert users.resolve_user_subject(*pair)["subjectKey"] == person["subjectKey"]
-    assert bot._bot_user_pair(bot._bot_identity(service)) == pair
-    assert users.resolve_user_subject(other["userId"], other["userGeneration"])["subjectKey"] == other["subjectKey"]
-    tx.put("deletions/" + person["subjectKey"], {"status": "deleting"})
     with pytest.raises(HTTPException) as error:
-        bot._bot_user_pair(identity)
+        bot._bot_identity(service)
     assert error.value.status_code == 403
+    assert users.resolve_user_subject(other["userId"], other["userGeneration"])["subjectKey"] == other["subjectKey"]
 
 
 def test_stale_bot_canonical_pair_is_not_silently_upgraded(people, monkeypatch):

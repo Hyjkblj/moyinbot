@@ -169,6 +169,9 @@ function getRouteFromPathname(): AppRoute {
   if (pathname === "/admin/audit-scripts") {
     return { ...base, authRole: "teacher", screen: "adminAuditScripts" };
   }
+  if (pathname === "/admin/group-flow-grants") {
+    return { ...base, authRole: "teacher", screen: "adminGroupFlowGrants" };
+  }
   if (pathname === "/admin/teacher-invitations") {
     return { ...base, authRole: "teacher", screen: "teacherInvitationsAdmin" };
   }
@@ -203,9 +206,12 @@ function loginDestination(path: string | null, role: AuthRole): string | null {
     return ["flows", "memory", "academic", "templates", "oss"].includes(section ?? "flows")
       ? destination.pathname + destination.search : null;
   }
+  if (["/profile", "/admin/users", "/admin/database", "/admin/teacher-invitations", "/admin/audit-scripts", "/admin/group-flow-grants", "/admin/models"].includes(destination.pathname)) {
+    return destination.pathname + destination.search;
+  }
   const known = role === "teacher"
-    ? ["/academic-flow", "/materials", "/workflow-templates", "/profile", "/admin/users", "/admin/database", "/admin/teacher-invitations", "/admin/audit-scripts", "/admin/models"].includes(destination.pathname) || /^\/academic-flow\/[A-Za-z0-9_-]+$/.test(destination.pathname)
-    : destination.pathname === "/student" || /^\/student\/flows\/[A-Za-z0-9_-]+$/.test(destination.pathname);
+    ? ["/academic-flow", "/materials", "/workflow-templates", "/profile", "/admin/users", "/admin/database", "/admin/teacher-invitations", "/admin/audit-scripts", "/admin/group-flow-grants", "/admin/models"].includes(destination.pathname) || /^\/academic-flow\/[A-Za-z0-9_-]+$/.test(destination.pathname)
+    : ["/student", "/admin/models"].includes(destination.pathname) || /^\/student\/flows\/[A-Za-z0-9_-]+$/.test(destination.pathname);
   return known ? destination.pathname + destination.search : null;
 }
 
@@ -222,6 +228,7 @@ const ADMIN_SECTIONS: Partial<Record<Screen, AdminSection>> = {
   adminDatabase: "database",
   teacherInvitationsAdmin: "invitations",
   adminAuditScripts: "scripts",
+  adminGroupFlowGrants: "groupGrants",
 };
 
 const STUDENT_AUTHENTICATED_SCREENS: Screen[] = [
@@ -238,7 +245,6 @@ const TEACHER_AUTHENTICATED_SCREENS: Screen[] = [
   "adminDatabase",
   "adminUsers",
   "adminAuditScripts",
-  "adminModels",
   "home",
   "teacherInvitationsAdmin",
   "workspace",
@@ -257,7 +263,8 @@ export function App() {
   const [studentIdentity, setStudentIdentity] = useState<AuthIdentity | null>(null);
   const isProfilePage = window.location.pathname === "/profile";
   const isUnifiedWorkspace = window.location.pathname === "/workspace";
-  const legacySessionRole = isUnifiedWorkspace || isProfilePage ? null : authSessionRole;
+  const isAdminPage = Boolean(ADMIN_SECTIONS[screen]);
+  const legacySessionRole = isUnifiedWorkspace || isProfilePage || isAdminPage || screen === "adminModels" ? null : authSessionRole;
   const [accountSession, setAccountSession] = useState<AccountSession | null>(null);
   const [workspaceError, setWorkspaceError] = useState("");
   const [driveSession, setDriveSession] = useState<{ generation: string; enabled: boolean; error: string } | null>(null);
@@ -317,7 +324,7 @@ export function App() {
     if (!authReady) return;
     const currentRoute = getRouteFromPathname();
     const inUnifiedWorkspace = window.location.pathname === "/workspace";
-    if (!inUnifiedWorkspace && currentRoute.screen !== "profile" && TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
+    if (!inUnifiedWorkspace && !ADMIN_SECTIONS[currentRoute.screen] && currentRoute.screen !== "profile" && TEACHER_AUTHENTICATED_SCREENS.includes(currentRoute.screen) && !teacherIdentity) {
       window.history.replaceState(null, "", signInPath("teacher"));
       applyRoute(getRouteFromPathname());
       return;
@@ -355,7 +362,7 @@ export function App() {
   const flowActor = isUnifiedWorkspace ? accountSession : teacherIdentity;
   const flowActorKey = flowActor && !workspaceRestricted && (isUnifiedWorkspace || !flowActor.mustChangePassword)
     ? (isUnifiedWorkspace && accountSession
-      ? accountSession.userId ?? `${accountSession.accountType}:${accountSession.id}`
+      ? `${accountSession.userId ?? `${accountSession.accountType}:${accountSession.id}`}:${accountSession.userGeneration ?? "legacy"}`
       : `teacher:${flowActor.id}`)
     : null;
   const academicFlowsLoaded = flowActorKey !== null && loadedFlowActorKey === flowActorKey;
@@ -402,9 +409,12 @@ export function App() {
         setTeacherIdentity(account.accountType === "teacher" ? account : null);
         setStudentIdentity(account.accountType === "student" ? account : null);
         setAccountSession(account);
+        setAuthReadyRole(account.accountType);
       }).catch(error => {
         if (abort.signal.aborted) return;
         setAccountSession(null);
+        setTeacherIdentity(null);
+        setStudentIdentity(null);
         if (error instanceof AuthApiError && (error.status === 401 || error.status === 409)) {
           window.history.replaceState(null, "", isProfilePage ? "/login" : signInPath("student"));
           applyRoute(getRouteFromPathname());
@@ -428,7 +438,9 @@ export function App() {
     return () => { abort.abort(); if (authRestore.current === abort) authRestore.current = null; };
   }, [applyRoute, isProfilePage, legacySessionRole]);
 
-  const workspaceUserGeneration = isUnifiedWorkspace && !workspaceRestricted ? accountSession?.userGeneration : undefined;
+  const workspaceUserGeneration = isUnifiedWorkspace && !workspaceRestricted
+    && accountSession?.userId && accountSession.userGeneration
+    ? `${accountSession.userId}:${accountSession.userGeneration}` : undefined;
   const currentDriveSession = driveSession?.generation === workspaceUserGeneration ? driveSession : null;
   useEffect(() => {
     let active = true;
@@ -437,7 +449,7 @@ export function App() {
     if (!workspaceUserGeneration) return;
     void Promise.all([taskApi.currentUser(), taskApi.availability()]).then(([user, availability]) => {
       if (!active) return;
-      if (user.userGeneration !== workspaceUserGeneration) throw new Error("当前账号已切换，请重新打开工作台");
+      if (`${user.userId}:${user.userGeneration}` !== workspaceUserGeneration) throw new Error("当前账号已切换，请重新打开工作台");
       taskApi.pinUser(user);
       setDriveSession({ generation: workspaceUserGeneration, enabled: Boolean(availability.driveEnabled), error: "" });
     }).catch(error => {
@@ -491,6 +503,7 @@ export function App() {
     setTeacherIdentity(role === "teacher" ? identity : null);
     setStudentIdentity(role === "student" ? identity : null);
     const target = destination
+      ?? (screen === "adminModels" ? "/admin/models" : null)
       ?? ("systemRole" in identity && identity.systemRole === "system_admin" ? "/admin/users" : null)
       ?? (role === "teacher" ? "/workspace?section=flows&view=created" : "/workspace?section=flows");
     pushAppPath(target);
@@ -784,7 +797,7 @@ export function App() {
     && new URLSearchParams(window.location.search).get("preview") === "1";
   const requiresStudentIdentity = screen !== "profile" && (isUnifiedWorkspace ? accountSession?.accountType === "student"
     : STUDENT_AUTHENTICATED_SCREENS.includes(screen) && !isRuntimePreview);
-  const requiresTeacherIdentity = screen !== "profile" && (isUnifiedWorkspace ? accountSession?.accountType === "teacher"
+  const requiresTeacherIdentity = screen !== "profile" && !ADMIN_SECTIONS[screen] && (isUnifiedWorkspace ? accountSession?.accountType === "teacher"
     : TEACHER_AUTHENTICATED_SCREENS.includes(screen));
   if (!isUnifiedWorkspace && !authReady && (requiresTeacherIdentity || requiresStudentIdentity)) {
     return (
@@ -862,16 +875,16 @@ export function App() {
       return <main className="role-auth-page"><StudentPasswordChangeForm identity={profileIdentity} onChanged={() => completePasswordChange(profileRole)} onLogout={() => logoutRole(profileRole)} /></main>;
     }
     if (accountSession?.restrictedActions.includes("phone_binding_required")) {
-      return <ProfilePage key={`${profileRole}:${profileIdentity.id}`} identity={profileIdentity} accountType={profileRole}
+      return <ProfilePage key={`${profileIdentity.userId ?? profileRole}:${profileIdentity.userGeneration ?? "legacy"}:${profileIdentity.id}`} identity={profileIdentity} accountType={profileRole}
         systemRole={accountSession.systemRole} canConfigureModels={Boolean(accountSession.userId && accountSession.userGeneration)}
         onBack={() => navigateFlowView("created")} onLogout={() => logoutRole(profileRole)}
         onPasswordChanged={() => completePasswordChange(profileRole)} />;
     }
     return <ProfilePage
-      key={`${profileRole}:${profileIdentity.id}`}
+      key={`${profileIdentity.userId ?? profileRole}:${profileIdentity.userGeneration ?? "legacy"}:${profileIdentity.id}`}
       identity={profileIdentity}
       accountType={profileRole}
-      systemRole={accountSession?.systemRole ?? (teacherIdentity?.role === "super_admin" ? "system_admin" : "user")}
+      systemRole={accountSession?.systemRole ?? "user"}
       canConfigureModels={Boolean(accountSession?.userId && accountSession.userGeneration)}
       onBack={() => navigateFlowView(profileRole === "student" ? "received" : "created")}
       onLogout={() => logoutRole(profileRole)}
@@ -880,14 +893,24 @@ export function App() {
   }
 
   if (screen === "adminModels") {
-    return <ModelCardsAdminPage key={teacherIdentity!.id} identity={teacherIdentity!} onBack={openAcademicFlow} />;
+    const modelIdentity = accountSession ?? teacherIdentity;
+    if (!modelIdentity) {
+      if (!authReady) return <main className="auth-loading-page"><strong>正在核验用户身份…</strong></main>;
+      return <AuthPortal mode="login" onAuthenticated={completeAuthentication} onNavigate={navigateAuth} role="student" />;
+    }
+    return <ModelCardsAdminPage key={`${modelIdentity.userId ?? "legacy"}:${modelIdentity.userGeneration ?? "legacy"}:${modelIdentity.id}`} identity={modelIdentity}
+      authorized={Boolean(modelIdentity.userId && modelIdentity.userGeneration)} onBack={openAcademicFlow} />;
   }
 
   const adminSection = ADMIN_SECTIONS[screen];
-  if (adminSection && teacherIdentity) {
-    return <SystemAdminCenter key={teacherIdentity.id} identity={teacherIdentity} section={adminSection}
-      onBack={openAcademicFlow}
-      onLogout={() => logoutRole("teacher")} />;
+  if (adminSection) {
+    if (!accountSession) {
+      if (!authReady) return <main className="auth-loading-page"><strong>正在核验管理员身份…</strong></main>;
+      return <AuthPortal mode="login" onAuthenticated={completeAuthentication} onNavigate={navigateAuth} role="student" />;
+    }
+    return <SystemAdminCenter key={`${accountSession.userId}:${accountSession.userGeneration}`} identity={accountSession} section={adminSection}
+      onBack={() => navigateFlowView("created")}
+      onLogout={() => logoutRole(accountSession.accountType)} />;
   }
 
   if (screen === "studentHome") {

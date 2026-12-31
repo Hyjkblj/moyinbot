@@ -1,0 +1,69 @@
+.group-flow-grant-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 20px 0 30px;
+}
+
+.group-flow-grant-form label {
+  display: grid;
+  gap: 7px;
+  color: #35465b;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.group-flow-grant-form input,
+.group-flow-grant-form textarea {
+  width: 100%;
+  border: 1px solid #ccd7e4;
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: #17253a;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.group-flow-grant-form input:focus,
+.group-flow-grant-form textarea:focus {
+  outline: 3px solid rgb(40 108 222 / 17%);
+  border-color: #286cde;
+}
+
+.group-flow-grant-form .group-flow-grant-classes,
+.group-flow-grant-form .group-flow-grant-actions {
+  grid-column: 1 / -1;
+}
+
+.group-flow-grant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.group-flow-grant-list {
+  display: grid;
+  gap: 12px;
+}
+
+.group-flow-grant-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  border: 1px solid #dce4ed;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.group-flow-grant-row p {
+  margin: 6px 0 0;
+  color: #53657b;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .group-flow-grant-form { grid-template-columns: 1fr; }
+  .group-flow-grant-row { flex-direction: column; }
+}

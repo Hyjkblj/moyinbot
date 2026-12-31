@@ -15,9 +15,11 @@ const PAGE_SIZE = 50;
 
 export function DatabaseAdminPage({
   identity,
+  authorized = false,
   onBack,
 }: {
   identity: AuthIdentity;
+  authorized?: boolean;
   onBack: () => void;
 }) {
   const [tables, setTables] = useState<AdminTable[]>([]);
@@ -92,7 +94,7 @@ export function DatabaseAdminPage({
     setOffset(nextOffset);
   };
 
-  if (identity.role !== "super_admin") {
+  if (!authorized || !identity.userId || !identity.userGeneration) {
     return (
       <main className="database-admin-denied">
         <h1>无权访问数据库管理</h1>
@@ -108,7 +110,7 @@ export function DatabaseAdminPage({
           <h1>数据库管理</h1>
           <span className="database-table-count">{tables.length} 个数据表</span>
         </div>
-        <span className="database-admin-identity">超级管理员 · {identity.name}</span>
+        <span className="database-admin-identity">管理员 · {identity.name}</span>
         <button onClick={onBack}>返回首页</button>
       </header>
       <section className="database-admin-layout">

@@ -11,13 +11,13 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes.auth import replace_browser_session
 from app.core.config import settings
 from app.core.database import get_connection
-from app.core.extension_state import StateConflict, StateUnavailable, subject_key
+from app.core.extension_state import StateConflict, StateUnavailable, subject_key, validate_subject
 from app.domain.answer_sheet import AnswerSheetSubmissionError
 from app.domain.form_fields import FormAnswerValidationError
 from app.domain.task_access import TaskError
@@ -62,6 +62,7 @@ from app.services.bot_class_codes import (
 )
 from app.services.bot_integration import (
     BotBindingError,
+    BotIntegrationError,
     BotOperatorBindingError,
     BotSsoError,
     BotSsoPasswordRequired,
@@ -70,6 +71,7 @@ from app.services.bot_integration import (
     create_bind_code,
     create_sso_token,
     get_operator_student_binding,
+    get_operator_user_binding,
     resolve_binding,
     revoke_bindings,
     write_bot_audit,
@@ -78,8 +80,7 @@ from app.services.bot_request_auth import verify_bot_request
 from app.services.bot_task_identity import receiver_record
 from app.services.personal_filling import validate_with_filling_preview
 from app.services.security import (
-    get_current_super_admin,
-    get_teacher_management_access,
+    get_current_administrator,
 )
 
 BOT_RESPONSE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -98,6 +99,10 @@ class BotRoute(APIRoute):
                 )
             except TaskError as exc:
                 response = JSONResponse({"detail": {"code": exc.code, "message": str(exc)}}, status_code=exc.status)
+            except (StateConflict, BotBindingError):
+                response = JSONResponse({"detail": "用户绑定或代次已变化，请重新获取身份"}, status_code=409)
+            except StateUnavailable:
+                response = JSONResponse({"detail": "统一用户状态暂不可用，请稍后重试"}, status_code=503)
             except RequestValidationError:
                 # Validation responses must not echo a binding code or SSO token.
                 response = JSONResponse({"detail": "请求参数格式无效"}, status_code=422)
@@ -111,9 +116,20 @@ router = APIRouter(route_class=BotRoute)
 
 
 class BindCodeRequest(BaseModel):
-    role: Literal["student", "teacher"]
-    account: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=64)
+    role: Literal["student", "teacher"] | None = None
+    account: str | None = Field(default=None, min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    userId: str | None = Field(default=None, min_length=1, max_length=100)
+    userGeneration: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        canonical = self.userId is not None or self.userGeneration is not None
+        if canonical and (not self.userId or not self.userGeneration or self.role or self.account or self.name):
+            raise ValueError("请只提供完整的规范用户身份，或完整的兼容账号信息")
+        if not canonical and not (self.role and self.account and self.name):
+            raise ValueError("请提供规范用户身份或角色、账号和姓名")
+        return self
 
 
 class BindConsumeRequest(BaseModel):
@@ -128,6 +144,10 @@ class BindingMutationRequest(BaseModel):
     requestId: UUID | None = None
     expectedBindingId: str | None = Field(default=None, min_length=1, max_length=100)
     expectedBoundAt: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CanonicalUserTargetRequest(BaseModel):
+    userGeneration: str = Field(min_length=1, max_length=100)
 
 
 class NotificationEnabledRequest(BaseModel):
@@ -260,7 +280,9 @@ class NotificationPreferenceRequest(BaseModel):
 
 
 class PersonalityEventRequest(BaseModel):
-    accountId: int = Field(gt=0)
+    accountId: int | None = Field(default=None, gt=0)
+    userId: str | None = Field(default=None, min_length=1, max_length=100)
+    userGeneration: str | None = Field(default=None, min_length=1, max_length=100)
     eventType: Literal[
         "published",
         "due_soon",
@@ -273,6 +295,16 @@ class PersonalityEventRequest(BaseModel):
     ]
     sourceRef: str | None = Field(default=None, max_length=200)
     reason: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_subject_target(self):
+        canonical = self.userId is not None or self.userGeneration is not None
+        if canonical:
+            if not self.userId or not self.userGeneration or self.accountId is not None:
+                raise ValueError("请只提供完整规范用户身份")
+        elif self.accountId is None:
+            raise ValueError("请提供规范用户身份或兼容账号 ID")
+        return self
 
 
 async def _service_identity(request: Request) -> dict[str, str]:
@@ -381,63 +413,86 @@ def _active_account(role: str, account_id: int) -> bool:
 @router.post("/bind-codes")
 def issue_bind_code(
     payload: BindCodeRequest,
-    teacher: Annotated[dict[str, object], Depends(get_teacher_management_access)],
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, object]:
-    """Issue a one-time code from the Moyin teacher console."""
-    account = payload.account.strip()
-    name = payload.name.strip()
+    """Issue a one-time code for a canonical user or a legacy UI selector."""
     manages_accounts = "account.manage" in teacher["managementCapabilities"]
-    if payload.role == "student" and not manages_accounts:
-        raise HTTPException(status_code=403, detail="仅超级管理员可以为学生生成绑定码")
-    with get_connection() as connection:
-        if payload.role == "student":
-            row = connection.execute(
-                """
-                SELECT id, student_no, name
-                FROM student_accounts
-                WHERE student_no = ? AND name = ? AND status = 'active'
-                  AND account_kind = 'normal'
-                """,
-                (account, name),
-            ).fetchone()
-        else:
-            row = connection.execute(
-                """
-                SELECT id, employee_no, name
-                FROM teacher_accounts
-                WHERE employee_no = ? AND name = ? AND status = 'active'
-                """,
-                (account, name),
-            ).fetchone()
-            if (
-                row is not None
-                and not manages_accounts
-                and int(row["id"]) != int(teacher["id"])
-            ):
-                raise HTTPException(status_code=403, detail="教师只能为自己生成绑定码")
-    if row is None:
-        raise HTTPException(status_code=404, detail="未找到匹配的 Moyin 账号")
-    code, expires_at = create_bind_code(
-        account_role=payload.role,
-        account_id=int(row["id"]),
-        created_by_teacher_id=int(teacher["id"]),
-    )
-    return {
+    canonical_target = payload.userId is not None
+    if canonical_target:
+        from app.repositories.administrator_roles import target_account
+
+        with get_connection() as connection:
+            role, row = target_account(connection, payload.userId, payload.userGeneration)
+        if row["status"] != "active" or (role == "student" and row["account_kind"] != "normal"):
+            raise HTTPException(status_code=409, detail="目标用户已停用或不可绑定")
+        account = str(row["student_no"] if role == "student" else row["employee_no"])
+        name = str(row["name"])
+    else:
+        role = payload.role
+        account = payload.account.strip()
+        name = payload.name.strip()
+        if role == "student" and not manages_accounts:
+            raise HTTPException(status_code=403, detail="仅管理员可以为普通用户生成绑定码")
+        with get_connection() as connection:
+            if role == "student":
+                row = connection.execute(
+                    """
+                    SELECT id, student_no, name
+                    FROM student_accounts
+                    WHERE student_no = ? AND name = ? AND status = 'active'
+                      AND account_kind = 'normal'
+                    """,
+                    (account, name),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT id, employee_no, name
+                    FROM teacher_accounts
+                    WHERE employee_no = ? AND name = ? AND status = 'active'
+                    """,
+                    (account, name),
+                ).fetchone()
+                if row is not None and not manages_accounts and int(row["id"]) != int(teacher["id"]):
+                    raise HTTPException(status_code=403, detail="管理员只能为本人生成绑定码")
+        if row is None:
+            raise HTTPException(status_code=404, detail="未找到匹配的 Moyin 账号")
+    try:
+        code, expires_at = create_bind_code(
+            account_role=role,
+            account_id=int(row["id"]),
+            created_by_teacher_id=int(teacher["id"]),
+            issuer_user_id=teacher.get("userId"), issuer_generation=teacher.get("userGeneration"),
+            target_user_id=payload.userId if canonical_target else None,
+            target_user_generation=payload.userGeneration if canonical_target else None,
+            management_record=teacher["_managementRecord"],
+        )
+    except BotIntegrationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    response = {
         "code": code,
         "expiresAt": expires_at,
-        "role": payload.role,
+        "role": role,
         "account": account,
         "name": name,
     }
+    if canonical_target:
+        response.update(userId=payload.userId, userGeneration=payload.userGeneration)
+    return response
 
 
 @router.post("/bind-codes/class-preview")
 def preview_class_codes(
     payload: ClassBindCodeRequest,
-    _teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+    _teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, object]:
     try:
-        return preview_class_bind_codes(payload.className)
+        preview = preview_class_bind_codes(payload.className)
+        preview["items"] = [
+            {key: value for key, value in item.items() if key not in {"userId", "userGeneration"}}
+            for item in preview["items"]
+        ]
+        return preview
     except ClassBindCodeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -445,12 +500,13 @@ def preview_class_codes(
 @router.post("/bind-codes/class-issue")
 def issue_class_codes(
     payload: ClassBindCodeIssueRequest,
-    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, object]:
     try:
         return issue_class_bind_codes(
             payload.className, digest=payload.digest, request_id=str(payload.requestId),
-            teacher_id=int(teacher["id"]),
+            teacher_id=int(teacher["id"]), issuer_user_id=teacher.get("userId"), issuer_generation=teacher.get("userGeneration"),
+            management_record=teacher["_managementRecord"],
         )
     except ClassBindCodeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -459,11 +515,16 @@ def issue_class_codes(
 @router.post("/bind-codes/revoke-unused")
 def revoke_codes(
     payload: RevokeUnusedCodesRequest,
-    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, int]:
-    return {"revokedCount": revoke_unused_codes(
-        [str(code_id) for code_id in payload.codeIds], teacher_id=int(teacher["id"])
-    )}
+    try:
+        return {"revokedCount": revoke_unused_codes(
+            [str(code_id) for code_id in payload.codeIds], teacher_id=int(teacher["id"]),
+            issuer_user_id=teacher.get("userId"), issuer_generation=teacher.get("userGeneration"),
+            management_record=teacher["_managementRecord"],
+        )}
+    except BotIntegrationError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.post("/bind/consume")
@@ -517,11 +578,43 @@ def unbind_self(
 def revoke_account_bindings(
     account_role: Literal["student", "teacher"],
     account_id: int,
-    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, bool]:
-    revoke_bindings(
-        account_role=account_role, account_id=account_id, actor_id=f"teacher:{teacher['id']}"
-    )
+    try:
+        revoke_bindings(
+            account_role=account_role, account_id=account_id, actor_id="administrator",
+            issuer_account_id=int(teacher["id"]), issuer_user_id=teacher.get("userId"),
+            issuer_generation=teacher.get("userGeneration"),
+            management_record=teacher["_managementRecord"],
+        )
+    except BotBindingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"revoked": True}
+
+
+@router.post("/users/{user_id}/bindings/revoke")
+def revoke_canonical_user_bindings(
+    user_id: str,
+    payload: CanonicalUserTargetRequest,
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
+) -> dict[str, bool]:
+    from app.repositories.administrator_roles import target_account
+
+    with get_connection() as connection:
+        role, row = target_account(connection, user_id, payload.userGeneration)
+    try:
+        revoke_bindings(
+            account_role=role,
+            account_id=int(row["id"]),
+            actor_id="administrator",
+            issuer_account_id=int(teacher["id"]),
+            issuer_user_id=teacher.get("userId"),
+            issuer_generation=teacher.get("userGeneration"),
+            target_user_id=user_id, target_user_generation=payload.userGeneration,
+            management_record=teacher["_managementRecord"],
+        )
+    except BotBindingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"revoked": True}
 
 
@@ -613,17 +706,21 @@ def bot_student_memories(
     includeProposed: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=100),
 ) -> list[dict[str, object]]:
-    """Return only memories belonging to the signed-in student binding."""
-    return list_memories(_student_id(identity), _authorization=identity, include_proposed=includeProposed, limit=limit)
+    """Return only memories belonging to the current canonical binding."""
+    return list_memories(_continuation_identity(identity)[0], _authorization=identity, include_proposed=includeProposed, limit=limit, **_personal_scope(identity))
+
+
+def _personal_scope(identity):
+    return _continuation_identity(identity)[1]
 
 
 def _companion_binding(identity: dict[str, object], payload: CompanionBoundRequest | None = None) -> tuple[int, str]:
-    account_id = _student_id(identity)
+    account_id, _ = _continuation_identity(identity)
     binding_id = str(identity["bindingId"])
     if payload is not None and (
         payload.expectedBindingId != binding_id or payload.expectedBoundAt != str(identity["boundAt"])
     ):
-        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+        raise HTTPException(status_code=409, detail="用户绑定已变更，请重新读取个人上下文")
     return account_id, binding_id
 
 
@@ -632,7 +729,7 @@ def bot_student_companion(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     try:
-        return get_companion_context(*_companion_binding(identity), _authorization=identity)
+        return get_companion_context(*_companion_binding(identity), _authorization=identity, **_personal_scope(identity))
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -647,6 +744,7 @@ def bot_append_companion_turn(
             *_companion_binding(identity, payload), source_ref=payload.sourceRef,
             user_text=payload.userText, assistant_text=payload.assistantText,
             expected_bound_at=payload.expectedBoundAt, _authorization=identity,
+            **_personal_scope(identity),
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -668,6 +766,7 @@ def bot_apply_companion_reflection(
             affect=payload.affect.model_dump() if payload.affect is not None else None,
             profile=payload.profile.model_dump() if payload.profile is not None else None,
             expected_bound_at=payload.expectedBoundAt, _authorization=identity,
+            **_personal_scope(identity),
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -684,6 +783,7 @@ def bot_companion_preferences(
         return set_companion_enabled(
             *_companion_binding(identity, payload), enabled=payload.enabled,
             expected_bound_at=payload.expectedBoundAt, _authorization=identity,
+            **_personal_scope(identity),
         )
     except ReflectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -696,7 +796,7 @@ def bot_create_student_memory(
 ) -> dict[str, object]:
     try:
         return create_memory(
-            _student_id(identity),
+            _continuation_identity(identity)[0],
             content=payload.content,
             memory_type=payload.memoryType,
             source_type=payload.sourceType,
@@ -705,6 +805,7 @@ def bot_create_student_memory(
             status=payload.status,
             consent_scope=payload.consentScope,
             valid_until=payload.validUntil, _authorization=identity,
+            **_personal_scope(identity),
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -715,7 +816,7 @@ def bot_confirm_student_memory(
     memory_id: str,
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
-    memory = set_memory_status(_student_id(identity), memory_id, "active", _authorization=identity)
+    memory = set_memory_status(_continuation_identity(identity)[0], memory_id, "active", _authorization=identity, **_personal_scope(identity))
     if memory is None:
         raise HTTPException(status_code=404, detail="记忆不存在或已删除")
     return memory
@@ -729,10 +830,11 @@ def bot_update_student_memory(
 ) -> dict[str, object]:
     try:
         memory = update_memory(
-            _student_id(identity),
+            _continuation_identity(identity)[0],
             memory_id,
             content=payload.content,
             confidence=payload.confidence, _authorization=identity,
+            **_personal_scope(identity),
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -746,7 +848,7 @@ def bot_delete_student_memory(
     memory_id: str,
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, bool]:
-    deleted = set_memory_status(_student_id(identity), memory_id, "deleted", _authorization=identity)
+    deleted = set_memory_status(_continuation_identity(identity)[0], memory_id, "deleted", _authorization=identity, **_personal_scope(identity))
     if deleted is None:
         raise HTTPException(status_code=404, detail="记忆不存在或已删除")
     return {"deleted": True}
@@ -756,7 +858,7 @@ def bot_delete_student_memory(
 def bot_student_affect_state(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
-    state = get_affect_state(_student_id(identity), _authorization=identity)
+    state = get_affect_state(_continuation_identity(identity)[0], _authorization=identity, **_personal_scope(identity))
     # Internal reason/event ids are intentionally omitted from the student UI.
     return {
         "mode": state["mode"],
@@ -771,7 +873,7 @@ def bot_student_affect_state(
 def bot_student_notification_preferences(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> list[dict[str, object]]:
-    return get_notification_preferences(_student_id(identity), _authorization=identity)
+    return get_notification_preferences(_continuation_identity(identity)[0], _authorization=identity, **_personal_scope(identity))
 
 
 @router.put("/student/notification-preferences")
@@ -781,7 +883,7 @@ def bot_update_student_notification_preferences(
 ) -> dict[str, object]:
     try:
         return upsert_notification_preferences(
-            _student_id(identity),
+            _continuation_identity(identity)[0],
             channel=payload.channel,
             enabled=payload.enabled,
             event_types=payload.eventTypes,
@@ -790,6 +892,7 @@ def bot_update_student_notification_preferences(
             timezone=payload.timezone,
             max_per_day=payload.maxPerDay,
             escalation_policy=payload.escalationPolicy, _authorization=identity,
+            **_personal_scope(identity),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -801,14 +904,15 @@ def bot_set_notification_enabled(
     identity: Annotated[dict[str, object], Depends(_bot_identity)],
 ) -> dict[str, object]:
     if payload.expectedBindingId != str(identity["bindingId"]):
-        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+        raise HTTPException(status_code=409, detail="用户绑定已变更，请重新读取个人上下文")
     if payload.expectedBoundAt != str(identity["boundAt"]):
-        raise HTTPException(status_code=409, detail="学生绑定已变更，请重新读取个人上下文")
+        raise HTTPException(status_code=409, detail="用户绑定已变更，请重新读取个人上下文")
     try:
         return set_notification_enabled(
-            _student_id(identity), channel=str(identity["platform"]), enabled=payload.enabled,
+            _continuation_identity(identity)[0], channel=str(identity["platform"]), enabled=payload.enabled,
             binding_id=str(identity["bindingId"]), bound_at=str(identity["boundAt"]),
             request_id=str(payload.requestId) if payload.requestId else None,
+            _authorization=identity, **_personal_scope(identity),
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -902,11 +1006,29 @@ def _worker_identity(service: dict[str, str]) -> tuple[str, str]:
 def bot_operator_student_binding(
     account_id: int,
     channel_id: Annotated[str, Query(min_length=1, max_length=256)],
-    teacher: Annotated[dict[str, object], Depends(get_current_super_admin)],
+    teacher: Annotated[dict[str, object], Depends(get_current_administrator)],
 ) -> dict[str, object]:
     """Let an authenticated administrator inspect one current notification binding."""
     try:
         return get_operator_student_binding(account_id=account_id, channel_id=channel_id)
+    except BotOperatorBindingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/operator/users/{user_id}/binding")
+def bot_operator_user_binding(
+    user_id: str,
+    user_generation: Annotated[str, Query(alias="userGeneration", min_length=1, max_length=128)],
+    channel_id: Annotated[str, Query(alias="channel_id", min_length=1, max_length=256)],
+    administrator: Annotated[dict[str, object], Depends(get_current_administrator)],
+) -> dict[str, object]:
+    """Inspect one user's current WeCom binding by canonical identity."""
+    try:
+        return get_operator_user_binding(
+            user_id=user_id,
+            user_generation=user_generation,
+            channel_id=channel_id,
+        )
     except BotOperatorBindingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -955,14 +1077,27 @@ def record_personality_event(
     conversations cannot choose an account id or create an event directly.
     """
     _worker_identity(service)
-    if not _active_account("student", payload.accountId):
-        raise HTTPException(status_code=404, detail="学生账号不存在或已停用")
+    scope = {}
+    if payload.userId is not None:
+        from app.repositories.users import resolve_user_subject
+
+        try:
+            subject = resolve_user_subject(payload.userId, payload.userGeneration)["subjectKey"]
+            role, account_id = validate_subject(subject)
+        except ValueError as exc:
+            raise HTTPException(409, "用户主体或代次已失效") from exc
+        scope = {"user_id": payload.userId, "user_generation": payload.userGeneration}
+    else:
+        role, account_id = "student", payload.accountId
+    if not _active_account(role, account_id):
+        raise HTTPException(status_code=404, detail="用户账号不存在或已停用")
     try:
         return apply_personality_event(
-            payload.accountId,
+            account_id,
             event_type=payload.eventType,
             source_ref=payload.sourceRef,
             reason=payload.reason,
+            **scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -971,14 +1106,14 @@ def record_personality_event(
 def _notification_response(item: dict[str, object]) -> dict[str, object]:
     payload = dict(item.get("payload") or {})
     flow_id = payload.get("flowId")
-    if (item.get("account_role") == "student" and isinstance(flow_id, str) and flow_id
+    if (isinstance(flow_id, str) and flow_id
             and not any(payload.get(key) for key in ("url", "h5Url", "loginUrl", "openCommand"))):
         try:
             # Ordinary authenticated H5 navigation; never store a personal SSO
             # token in the durable event or assume an unimplemented bot command.
-            # The H5 /student/flows/:id route expects an instance id, not a
-            # flow id. Unentered publication events must use the real list.
-            payload["h5Url"] = f"{_public_origin()}/student"
+            # One authenticated receiver workspace for all credential sources;
+            # do not confuse a flow ID with a runtime instance ID.
+            payload["h5Url"] = f"{_public_origin()}/workspace?section=flows&view=received"
         except HTTPException:
             payload["openCommand"] = "/moyin flows"
     return {
@@ -988,6 +1123,8 @@ def _notification_response(item: dict[str, object]) -> dict[str, object]:
         "businessKey": item.get("business_key"),
         "accountRole": item.get("account_role"),
         "accountId": item.get("account_id"),
+        "moyinUserId": item.get("moyin_user_id"),
+        "moyinUserGeneration": item.get("moyin_user_generation"),
         "payload": payload,
         "status": item.get("status"),
         "attempts": item.get("attempts", 0),

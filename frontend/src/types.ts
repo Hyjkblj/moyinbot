@@ -6,6 +6,7 @@ export type Screen =
   | "adminDatabase"
   | "adminUsers"
   | "adminAuditScripts"
+  | "adminGroupFlowGrants"
   | "adminModels"
   | "home"
   | "workflowTemplates"

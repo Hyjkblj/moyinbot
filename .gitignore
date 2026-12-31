@@ -67,3 +67,4 @@ dist/
 /backend/cognitive-privacy-erasures.json
 /backend/extension-deletions.json
 /.cache-notification-default/
+/.conda-astrbot/

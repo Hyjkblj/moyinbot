@@ -17,7 +17,13 @@ from typing import TypedDict
 
 from app.core.config import settings
 from app.core.database import get_connection
-from app.core.extension_state import command, current_state, subject_key, validate_subject
+from app.core.extension_state import (
+    StateConflict,
+    command,
+    current_state,
+    subject_key,
+    validate_subject,
+)
 
 
 class BotIntegrationError(ValueError):
@@ -70,6 +76,12 @@ def _iso(value: datetime) -> str:
 
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _has_column(row, name: str) -> bool:
+    """Check a sqlite Row/dict column without relying on value membership."""
+    keys = row.keys() if hasattr(row, "keys") else row
+    return name in keys
 
 
 def _safe_redirect_path(path: str, account_role: str, *, super_admin: bool = False) -> str:
@@ -155,15 +167,26 @@ def _binding_response(binding_id, binding):
     with get_connection() as conn:
         account = _account(conn, role, account_id)
     # Keep the legacy account id for storage adapters while exposing the
-    # canonical user pair to bot clients and plugin archives.  A deployment
-    # running before unified-user migration may not have these columns yet, so
-    # the subject key remains the last-resort source of the generation fence.
-    canonical_user_id = account["user_id"] if "user_id" in account.keys() else None
-    canonical_generation = account["user_generation"] if "user_generation" in account.keys() else None
-    if not canonical_user_id:
-        canonical_user_id = f"{role}:{account_id}"
-    if not canonical_generation:
-        canonical_generation = binding["subjectKey"].rsplit(":", 1)[1]
+    # canonical user pair to bot clients and plugin archives. New bindings
+    # persist this pair at consume time; legacy snapshots may be backfilled
+    # only after the current owner mapping and SQL anchor agree.
+    canonical_user_id = account["user_id"] if _has_column(account, "user_id") else None
+    canonical_generation = account["user_generation"] if _has_column(account, "user_generation") else None
+    stored = (binding.get("moyinUserId"), binding.get("moyinUserGeneration"))
+    if any(value is not None for value in stored) and (
+            not all(isinstance(value, str) and value for value in stored)
+            or stored != (canonical_user_id, canonical_generation)):
+        raise BotBindingError("绑定用户代次已失效，请重新绑定")
+    if canonical_user_id and canonical_generation:
+        from app.repositories.users import resolve_mapping
+        try:
+            resolve_mapping(canonical_user_id, canonical_generation, binding["subjectKey"])
+        except (StateConflict, ValueError) as exc:
+            raise BotBindingError("绑定用户映射已失效，请重新绑定") from exc
+        if stored == (None, None):
+            raise BotBindingError("旧绑定未固定规范用户代次，请重新绑定后再使用")
+    else:
+        raise BotBindingError("绑定用户映射不可用，请重新绑定")
     return {"role": role, "accountId": account_id, "bindingId": binding_id,
         "boundAt": binding["boundAt"], "bindingGeneration": binding["generation"],
         "accountGeneration": binding["subjectKey"].rsplit(":", 1)[1],
@@ -171,7 +194,7 @@ def _binding_response(binding_id, binding):
         "moyinUserGeneration": str(canonical_generation),
         "subjectKey": binding["subjectKey"],
         "mustChangePassword": bool(account["must_change_password"]),
-        "phoneBound": bool(account["phone"]),
+        "phoneBound": bool(account["phone"]) if _has_column(account, "phone") else True,
         "corpId": binding["channelId"], "platform": binding["platform"],
         "wecomUserId": binding["externalUserId"]}
 
@@ -181,13 +204,88 @@ def _find_binding(corp_id, platform, user_id):
         if (value["channelId"], value["platform"], value["externalUserId"]) == (corp_id, platform, user_id)), (None, None))
 
 
+def binding_code_issuer(account_id, user_id=None, generation=None, management_record=None):
+    from fastapi import HTTPException
+
+    from app.repositories import users
+    from app.repositories.administrator_roles import is_administrator, management_actor
+
+    try:
+        if user_id is not None or generation is not None:
+            if not user_id or not generation:
+                raise ValueError("管理员规范身份不完整")
+            mapping = users.resolve_user_subject(user_id, generation)
+            role, number = validate_subject(mapping["subjectKey"])
+        else:
+            role, number = "teacher", account_id
+        with get_connection() as db:
+            db.execute("BEGIN")
+            if management_record is not None:
+                actor = management_actor(db, management_record)
+                if actor != f"user:{user_id}:{generation}":
+                    raise ValueError("签发者与管理会话不一致")
+            row = _account(db, role, number)
+            if not is_administrator(role, row, db) or row["must_change_password"]:
+                raise BotBindingError("仅管理员可以签发绑定码")
+            subject = subject_key(role, number, db)
+            if user_id is not None and (row["user_id"], row["user_generation"]) != (user_id, generation):
+                raise ValueError("签发者代次已变化")
+            return subject
+    except (StateConflict, ValueError, HTTPException) as exc:
+        raise BotBindingError("管理员权限或登录状态已变化，请重新登录后重试") from exc
+
+
+def binding_target_subject(account_role, account_id, user_id=None, generation=None):
+    """Recheck SQL anchors and the owner mapping before issuing or revoking."""
+    from app.repositories.users import resolve_mapping
+
+    try:
+        with get_connection() as db:
+            db.execute("BEGIN")
+            subject = subject_key(account_role, account_id, db)
+            row = _account(db, account_role, account_id)
+            if user_id is not None or generation is not None:
+                if not user_id or not generation or (row["user_id"], row["user_generation"]) != (user_id, generation):
+                    raise ValueError("目标用户代次已变化")
+                resolve_mapping(user_id, generation, subject)
+            return subject
+    except (StateConflict, ValueError) as exc:
+        raise BotBindingError("目标用户代次已变化，请刷新后重试") from exc
+
+
+def binding_code_audit_actor(issuer_subject, user_id=None, generation=None):
+    if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
+        return f"user:{user_id}:{generation}"
+    return issuer_subject
+
+
 @command
-def issue_code_hash(*, account_role, account_id, created_by_teacher_id, code_hash, ttl_seconds=None):
+def issue_code_hash(*, account_role, account_id, created_by_teacher_id, code_hash, ttl_seconds=None,
+                    issuer_user_id=None, issuer_generation=None, target_user_id=None,
+                    target_user_generation=None, management_record=None):
     if ttl_seconds is not None and ttl_seconds <= 0:
         raise BotIntegrationError("绑定码有效期必须大于零")
     tx = current_state()
-    subject = subject_key(account_role, account_id)
-    issuer = subject_key("teacher", created_by_teacher_id)
+    subject = binding_target_subject(account_role, account_id, target_user_id, target_user_generation)
+    target_pair = (target_user_id, target_user_generation)
+    if not all(isinstance(value, str) and value for value in target_pair):
+        target_pair = (None, None)
+        with get_connection() as connection:
+            account = _account(connection, account_role, account_id)
+            if _has_column(account, "user_id") and _has_column(account, "user_generation"):
+                candidate = (account["user_id"], account["user_generation"])
+                if all(isinstance(value, str) and value for value in candidate):
+                    from app.repositories.users import resolve_mapping
+
+                    try:
+                        resolve_mapping(candidate[0], candidate[1], subject)
+                    except (StateConflict, ValueError) as exc:
+                        raise BotIntegrationError("目标用户映射已失效，请刷新后重试") from exc
+                    target_pair = candidate
+    if target_pair == (None, None):
+        raise BotIntegrationError("目标用户尚未完成统一身份映射，请重新发码")
+    issuer = binding_code_issuer(created_by_teacher_id, issuer_user_id, issuer_generation, management_record)
+    audit_actor = binding_code_audit_actor(issuer, issuer_user_id, issuer_generation)
     now = _now()
     for key, row in tx.scan("bindCodes/"):
         if row["subjectKey"] == subject and not row.get("usedAt"):
@@ -197,29 +295,95 @@ def issue_code_hash(*, account_role, account_id, created_by_teacher_id, code_has
         raise BotIntegrationError("绑定码生成冲突，请重试")
     expires_at = _iso(now + timedelta(seconds=ttl_seconds)) if ttl_seconds is not None else None
     tx.put("bindCodes/" + code_hash, {"codeId": code_id, "subjectKey": subject,
+        "moyinUserId": target_pair[0], "moyinUserGeneration": target_pair[1],
         "issuedBy": issuer, "expiresAt": expires_at or NEVER_EXPIRES, "createdAt": _iso(now)})
-    write_bot_audit("bot.bind_code.created", actor_id=f"teacher:{created_by_teacher_id}",
+    write_bot_audit("bot.bind_code.created", actor_id=audit_actor,
         entity_id=f"{account_role}:{account_id}", details={"codeId": code_id})
     return {"codeId": code_id, "expiresAt": expires_at}
 
 
-def create_bind_code(*, account_role, account_id, created_by_teacher_id, ttl_seconds=None):
+def create_bind_code(*, account_role, account_id, created_by_teacher_id, ttl_seconds=None,
+                     issuer_user_id=None, issuer_generation=None, target_user_id=None,
+                     target_user_generation=None, management_record=None):
+    if target_user_id is None and target_user_generation is None:
+        from app.services.user_identity import ensure_account_mapping
+
+        try:
+            subject = subject_key(account_role, account_id)
+            mapping = ensure_account_mapping(account_role, account_id, subject)
+        except (StateConflict, ValueError) as exc:
+            raise BotIntegrationError("目标用户映射已变化，请刷新后重试") from exc
+        target_user_id, target_user_generation = mapping["userId"], mapping["userGeneration"]
     code = "".join(secrets.choice(BIND_CODE_ALPHABET) for _ in range(16))
     result = issue_code_hash(account_role=account_role, account_id=account_id,
-        created_by_teacher_id=created_by_teacher_id, code_hash=_hash(code), ttl_seconds=ttl_seconds)
+        created_by_teacher_id=created_by_teacher_id, code_hash=_hash(code), ttl_seconds=ttl_seconds,
+        issuer_user_id=issuer_user_id, issuer_generation=issuer_generation,
+        target_user_id=target_user_id, target_user_generation=target_user_generation,
+        management_record=management_record)
     return code, result["expiresAt"]
+
+
+@command
+def binding_code_subject(code_hash):
+    row = current_state().get("bindCodes/" + code_hash)
+    if not row or row.get("usedAt") or not bind_code_is_active(row["expiresAt"], _now()):
+        return None
+    try:
+        role, raw_id, generation = row["subjectKey"].split(":", 2)
+        account_id = int(raw_id)
+        if role not in {"student", "teacher"}:
+            raise ValueError
+        with get_connection() as connection:
+            account = _account(connection, role, account_id)
+            if account["status"] != "active" or (role == "student" and account["account_kind"] != "normal"):
+                raise ValueError
+            expected = hashlib.sha256(str(account["created_at"]).encode()).hexdigest()[:24]
+            if generation != expected:
+                raise ValueError
+            stored_pair = (row.get("moyinUserId"), row.get("moyinUserGeneration"))
+            if any(value is not None for value in stored_pair):
+                if not all(isinstance(value, str) and value for value in stored_pair):
+                    raise ValueError
+                if (account["user_id"], account["user_generation"]) != stored_pair:
+                    raise ValueError
+            else:
+                stored_pair = (account["user_id"], account["user_generation"])
+            if all(isinstance(value, str) and value for value in stored_pair):
+                from app.repositories.users import resolve_mapping
+
+                resolve_mapping(stored_pair[0], stored_pair[1], row["subjectKey"])
+            else:
+                stored_pair = (None, None)
+    except (StateConflict, ValueError, TypeError, KeyError) as exc:
+        raise BotBindingError("绑定目标账号已失效") from exc
+    return {"role": role, "accountId": account_id, "subjectKey": row["subjectKey"],
+            "userId": stored_pair[0], "userGeneration": stored_pair[1]}
 
 
 def consume_bind_code(*, code, corp_id, platform, wecom_user_id, request_id=None,
                       expected_binding_id=None, expected_bound_at=None, expected_unbound=None):
-    return consume_code_hash(code_hash=_hash(code.strip().upper()), corp_id=corp_id, platform=platform,
+    code_hash = _hash(code.strip().upper())
+    target = binding_code_subject(code_hash)
+    if target is not None:
+        from app.services.user_identity import ensure_account_mapping
+        try:
+            mapping = ensure_account_mapping(target["role"], target["accountId"], target["subjectKey"])
+        except (StateConflict, ValueError) as exc:
+            raise BotBindingError("绑定目标用户映射已变化") from exc
+        if target.get("userId") is not None and (target["userId"], target["userGeneration"]) != (
+                mapping["userId"], mapping["userGeneration"]):
+            raise BotBindingError("绑定码目标用户代次已变化，请重新发码")
+    return consume_code_hash(code_hash=code_hash, corp_id=corp_id, platform=platform,
         wecom_user_id=wecom_user_id, request_id=request_id, expected_binding_id=expected_binding_id,
-        expected_bound_at=expected_bound_at, expected_unbound=expected_unbound)
+        expected_bound_at=expected_bound_at, expected_unbound=expected_unbound,
+        expected_user_id=mapping["userId"] if target is not None else None,
+        expected_user_generation=mapping["userGeneration"] if target is not None else None)
 
 
 @command
 def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id=None,
-                      expected_binding_id=None, expected_bound_at=None, expected_unbound=None):
+                      expected_binding_id=None, expected_bound_at=None, expected_unbound=None,
+                      expected_user_id=None, expected_user_generation=None):
     tx = current_state()
     binding_id, existing = _find_binding(corp_id, platform, wecom_user_id)
     request_hash = _hash(json.dumps([code_hash, expected_binding_id, expected_bound_at, expected_unbound]))
@@ -233,9 +397,10 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
         return _binding_response(binding_id, existing)
     if expected_unbound is True and existing and existing["status"] == "active":
         raise BotBindingError("聊天绑定已变更，请重新发起绑定")
-    if expected_binding_id is not None or expected_bound_at is not None:
-        if not existing or existing["status"] != "active" or binding_id != expected_binding_id or existing["boundAt"] != expected_bound_at:
-            raise BotBindingError("聊天绑定已变更，请重新发起绑定")
+    if ((expected_binding_id is not None or expected_bound_at is not None)
+            and (not existing or existing["status"] != "active" or binding_id != expected_binding_id
+                 or existing["boundAt"] != expected_bound_at)):
+        raise BotBindingError("聊天绑定已变更，请重新发起绑定")
     row = tx.get("bindCodes/" + code_hash)
     if not row or row.get("usedAt") or not bind_code_is_active(row["expiresAt"], _now()):
         raise BotBindingError("绑定码无效、已使用或已过期")
@@ -253,6 +418,34 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
         validate_subject(row["subjectKey"])
     except ValueError as exc:
         raise BotBindingError("目标账号已停用或代次已变化") from exc
+    stored_pair = (row.get("moyinUserId"), row.get("moyinUserGeneration"))
+    supplied_pair = (expected_user_id, expected_user_generation)
+    if any(value is not None for value in stored_pair):
+        if not all(isinstance(value, str) and value for value in stored_pair):
+            raise BotBindingError("绑定码目标用户身份无效，请重新发码")
+        if supplied_pair == (None, None):
+            supplied_pair = stored_pair
+        elif stored_pair != supplied_pair:
+            raise BotBindingError("绑定码目标用户代次已变化，请重新发码")
+    if any(value is not None for value in supplied_pair) and not all(
+            isinstance(value, str) and value for value in supplied_pair):
+        raise BotBindingError("绑定目标用户身份无效")
+    try:
+        role, account_id = validate_subject(row["subjectKey"])
+        with get_connection() as connection:
+            connection.execute("BEGIN")
+            account = _account(connection, role, account_id)
+            current_pair = (account["user_id"], account["user_generation"])
+            if (not all(isinstance(value, str) and value for value in current_pair)
+                    or (supplied_pair != (None, None) and current_pair != supplied_pair)
+                    or subject_key(role, account_id, connection) != row["subjectKey"]):
+                raise ValueError("目标用户代次已变化")
+            from app.repositories.users import resolve_mapping
+
+            resolve_mapping(current_pair[0], current_pair[1], row["subjectKey"])
+            supplied_pair = current_pair
+    except (StateConflict, ValueError, TypeError) as exc:
+        raise BotBindingError("目标用户代次已变化，请重新发起绑定") from exc
     if existing and existing["status"] == "active" and existing["subjectKey"] != row["subjectKey"]:
         raise BotBindingError("该聊天账号已绑定其他墨印账号")
     now = _iso(_now())
@@ -262,6 +455,7 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
     binding = {"platform": platform, "channelId": corp_id, "externalUserId": wecom_user_id,
         "subjectKey": row["subjectKey"], "generation": uuid.uuid4().hex, "status": "active",
         "boundAt": now, "lastSeenAt": now}
+    binding["moyinUserId"], binding["moyinUserGeneration"] = supplied_pair
     row["usedAt"] = now
     tx.put("bindCodes/" + code_hash, row)
     tx.put("bindings/" + binding_id, binding)
@@ -272,24 +466,47 @@ def consume_code_hash(*, code_hash, corp_id, platform, wecom_user_id, request_id
     return _binding_response(binding_id, binding)
 
 
-@command
-def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[str, object]:
-    """Read one student binding without refreshing activity or exposing private data."""
+@command(read_only=True)
+def get_operator_user_binding(*, user_id: str, user_generation: str, channel_id: str) -> dict[str, object]:
+    """Read the current WeCom binding for a canonical user pair."""
     if not isinstance(channel_id, str) or not channel_id.strip() or len(channel_id) > 256:
         raise BotOperatorBindingError("通知渠道无效", status_code=422)
+    if (not isinstance(user_id, str) or not user_id.strip() or len(user_id) > 128
+            or not isinstance(user_generation, str) or not user_generation.strip()
+            or len(user_generation) > 128):
+        raise BotOperatorBindingError("用户主体无效", status_code=422)
     channel_id = channel_id.strip()
+    user_id = user_id.strip()
+    user_generation = user_generation.strip()
+    try:
+        from app.repositories.users import resolve_user_subject
+
+        mapping = resolve_user_subject(user_id, user_generation)
+    except (StateConflict, ValueError, TypeError) as exc:
+        raise BotOperatorBindingError("用户主体已失效", status_code=404) from exc
+    subject = mapping.get("subjectKey") if isinstance(mapping, dict) else None
+    if not isinstance(subject, str) or not subject.startswith("student:"):
+        raise BotOperatorBindingError("该用户没有可查询的企业微信绑定", status_code=404)
+    try:
+        _, raw_account_id, _ = subject.split(":", 2)
+        account_id = int(raw_account_id)
+    except (ValueError, TypeError) as exc:
+        raise BotOperatorBindingError("用户主体映射无效", status_code=409) from exc
     with get_connection() as connection:
         account = connection.execute(
-            """SELECT id, student_no, name FROM student_accounts
-               WHERE id = ? AND status = 'active' AND account_kind = 'normal'""",
-            (account_id,),
+            """SELECT id, student_no, name, user_id, user_generation FROM student_accounts
+               WHERE id = ? AND status = 'active' AND account_kind = 'normal'
+                 AND user_id = ? AND user_generation = ?""",
+            (account_id, user_id, user_generation),
         ).fetchone()
         if account is None:
-            raise BotOperatorBindingError("学生账号不存在或已停用", status_code=404)
+            raise BotOperatorBindingError("用户主体已失效", status_code=404)
         try:
-            subject = subject_key("student", account_id, connection=connection)
+            current_subject = subject_key("student", account_id, connection=connection)
         except ValueError as exc:
-            raise BotOperatorBindingError("学生账号不存在或已停用", status_code=404) from exc
+            raise BotOperatorBindingError("用户主体已失效", status_code=404) from exc
+        if current_subject != subject:
+            raise BotOperatorBindingError("用户主体已失效", status_code=404)
 
     matches = [
         (key.removeprefix("bindings/"), binding)
@@ -304,6 +521,8 @@ def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[st
     if len(matches) != 1:
         raise BotOperatorBindingError("学生在当前企业微信机器人存在多个有效绑定，请先处理重复绑定")
     binding_id, binding = matches[0]
+    if (binding.get("moyinUserId"), binding.get("moyinUserGeneration")) != (user_id, user_generation):
+        raise BotOperatorBindingError("旧绑定未固定规范用户代次，请先重新绑定", status_code=409)
     if not binding_id or any(
         not isinstance(binding.get(field), str) or not binding[field].strip()
         for field in ("externalUserId", "boundAt")
@@ -319,10 +538,8 @@ def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[st
         "bindingId": binding_id,
         "boundAt": binding["boundAt"],
     }
-    if "user_id" in account.keys() and account["user_id"]:
-        result["moyinUserId"] = str(account["user_id"])
-    if "user_generation" in account.keys() and account["user_generation"]:
-        result["moyinUserGeneration"] = str(account["user_generation"])
+    result["moyinUserId"] = user_id
+    result["moyinUserGeneration"] = user_generation
     if "generation" in binding:
         generation = binding["generation"]
         if not isinstance(generation, str) or not generation.strip():
@@ -331,12 +548,41 @@ def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[st
     return result
 
 
+@command(read_only=True)
+def get_operator_student_binding(*, account_id: int, channel_id: str) -> dict[str, object]:
+    """Compatibility adapter for the legacy student-account URL."""
+    if not isinstance(channel_id, str) or not channel_id.strip() or len(channel_id) > 256:
+        raise BotOperatorBindingError("通知渠道无效", status_code=422)
+    channel_id = channel_id.strip()
+    with get_connection() as connection:
+        account = connection.execute(
+            """SELECT user_id, user_generation FROM student_accounts
+               WHERE id = ? AND status = 'active' AND account_kind = 'normal'""",
+            (account_id,),
+        ).fetchone()
+    if account is None:
+        raise BotOperatorBindingError("用户主体已失效", status_code=404)
+    if not account["user_id"] or not account["user_generation"]:
+        raise BotOperatorBindingError("用户尚未形成规范绑定主体", status_code=409)
+    try:
+        return get_operator_user_binding(
+            user_id=str(account["user_id"]),
+            user_generation=str(account["user_generation"]),
+            channel_id=channel_id,
+        )
+    except BotOperatorBindingError as exc:
+        if exc.status_code == 404:
+            raise BotOperatorBindingError("当前绑定缺失或用户代次已变化，请重新绑定", status_code=409) from exc
+        raise
+
+
 @command
 def resolve_binding(*, corp_id, platform, wecom_user_id):
     binding_id, binding = _find_binding(corp_id, platform, wecom_user_id)
     if not binding or binding["status"] != "active":
         raise BotBindingError("聊天账号尚未绑定墨印账号，请先发送 /moyin bind <绑定码>")
     result = _binding_response(binding_id, binding)
+    binding = current_state().get("bindings/" + binding_id)
     # Avoid a durable write per read-only workflow query.
     now = _now()
     if (now - datetime.fromisoformat(binding["lastSeenAt"])).total_seconds() >= 300:
@@ -427,7 +673,8 @@ def _require_bot_sso_account(connection, role, account_id):
         account = _account(connection, role, account_id)
     except BotBindingError as exc:
         raise BotSsoError("机器人账号绑定已失效") from exc
-    if role == "teacher" and account["role"] == "super_admin":
+    from app.repositories.administrator_roles import is_administrator
+    if is_administrator(role, account, connection):
         raise BotSsoPasswordRequired("请在墨印网页使用账号和密码登录")
 
 
@@ -447,8 +694,37 @@ def confirm_session_intent(session_hash):
     binding = tx.get("bindings/" + value["bindingId"])
     if not binding or binding["status"] != "active" or binding["generation"] != value["bindingGeneration"]:
         raise BotSsoError("登录期间绑定已变更，请重新获取链接")
+    try:
+        response = _binding_response(value["bindingId"], binding)
+    except BotBindingError as exc:
+        raise BotSsoError("登录期间用户代次已变化，请重新获取链接") from exc
+    if response["subjectKey"] != value["subjectKey"]:
+        raise BotSsoError("登录期间绑定主体已变更，请重新获取链接")
     value["status"] = "confirmed"
     tx.put(key, value)
+    return True
+
+
+@command(read_only=True)
+def sso_session_is_current(session_hash: str, account_role: str, account_id: int) -> bool:
+    """Fence an issued browser credential to its confirmed Bot binding lease."""
+    value = current_state().get("sessionIntents/" + session_hash)
+    if (not value or value.get("status") != "confirmed"
+            or value.get("expiresAt", "") <= datetime.now(UTC).isoformat()):
+        return False
+    binding = current_state().get("bindings/" + str(value.get("bindingId") or ""))
+    if (not binding or binding.get("status") != "active"
+            or binding.get("generation") != value.get("bindingGeneration")
+            or binding.get("subjectKey") != value.get("subjectKey")):
+        return False
+    try:
+        response = _binding_response(value["bindingId"], binding)
+        if (response["role"], response["accountId"]) != (account_role, account_id):
+            return False
+        with get_connection() as connection:
+            _require_bot_sso_account(connection, account_role, account_id)
+    except (BotIntegrationError, StateConflict, ValueError, KeyError, TypeError):
+        return False
     return True
 
 
@@ -477,10 +753,17 @@ def consume_sso_token(token):
                     VALUES (?, ?, ?, ?, 'bot_sso')
                 """, values)
             else:
-                conn.execute("""
-                    INSERT INTO student_sessions (student_account_id, token_hash, expires_at, created_at)
-                    VALUES (?, ?, ?, ?)
-                """, values)
+                columns = {item["name"] for item in conn.execute("PRAGMA table_info(student_sessions)")}
+                if "auth_method" in columns:
+                    conn.execute("""
+                        INSERT INTO student_sessions (student_account_id, token_hash, expires_at, created_at, auth_method)
+                        VALUES (?, ?, ?, ?, 'bot_sso')
+                    """, values)
+                else:
+                    conn.execute("""
+                        INSERT INTO student_sessions (student_account_id, token_hash, expires_at, created_at)
+                        VALUES (?, ?, ?, ?)
+                    """, values)
         confirm_session_intent(session_hash)
     except Exception:
         with get_connection() as conn:
@@ -491,9 +774,14 @@ def consume_sso_token(token):
 
 @command
 def revoke_bindings(*, account_role, account_id, actor_id, binding_id=None,
-                    expected_bound_at=None, request_id=None):
+                    expected_bound_at=None, request_id=None, issuer_account_id=None,
+                    issuer_user_id=None, issuer_generation=None, target_user_id=None,
+                    target_user_generation=None, management_record=None):
+    if issuer_account_id is not None:
+        issuer = binding_code_issuer(issuer_account_id, issuer_user_id, issuer_generation, management_record)
+        actor_id = binding_code_audit_actor(issuer, issuer_user_id, issuer_generation)
     tx = current_state()
-    subject = subject_key(account_role, account_id)
+    subject = binding_target_subject(account_role, account_id, target_user_id, target_user_generation)
     request_key = "requests/unbind/" + _hash(json.dumps([subject, actor_id, binding_id, expected_bound_at, request_id]))
     prior = tx.get(request_key) if request_id else None
     if prior:

@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, cast
 
+from fastapi import HTTPException
+
 from app.core.config import settings
 from app.services.audit_model_connections import SCRIPT_PROVIDERS
 from app.core.database import get_connection
@@ -95,7 +97,7 @@ def list_manageable_audit_scripts() -> list[dict[str, object]]:
     return [_management_summary(record) for record in records]
 
 
-def get_audit_script_config(script_id: str, owner_id: int) -> dict[str, object]:
+def get_audit_script_config(script_id: str, owner_id: int | str) -> dict[str, object]:
     record = find_audit_script(script_id)
     state = _ensure_runtime_state(record)
     return {
@@ -115,8 +117,16 @@ def update_audit_script_config(
     parameter_defaults: dict[str, object],
     runtime_settings: dict[str, object],
     max_concurrency: int,
-    actor_id: int,
+    actor_id: int | str,
+    management_record: dict | None = None,
 ) -> dict[str, object]:
+    from app.repositories.administrator_roles import management_actor
+
+    # updated_by remains a nullable compatibility FK; canonical provenance is
+    # recorded in audit_logs and never coerced into a teacher account number.
+    legacy_actor = actor_id if management_record is None else (
+        management_record["accountId"] if management_record["accountType"] == "teacher" else None
+    )
     with _SCRIPT_WRITE_LOCK:
         record = find_audit_script(script_id)
         if record.editor_hash != expected_editor_hash:
@@ -154,6 +164,8 @@ def update_audit_script_config(
         now = utc_now_iso()
         with get_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if management_record is not None:
+                actor_id = management_actor(connection, management_record)
             state = _runtime_state(connection, script_id)
             generation = int(state["generation"]) if state is not None else 1
             connection.execute(
@@ -167,17 +179,19 @@ def update_audit_script_config(
                     updated_by = excluded.updated_by, updated_at = excluded.updated_at
                 """,
                 (script_id, generation, record.content_hash, record.source_sha256,
-                 record.config_sha256, record.config.max_concurrency, actor_id, now),
+                 record.config_sha256, record.config.max_concurrency, legacy_actor, now),
             )
         from app.repositories.audit_jobs import cancel_audit_jobs_for_script
         from app.services.audit_job_worker import signal_audit_job_cancellations
 
         signal_audit_job_cancellations(cancel_audit_jobs_for_script(script_id, "script_updated"))
         try:
-            _atomic_write_json(config_path, next_config)
-            activated = find_audit_script(script_id)
             with get_connection() as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if management_record is not None:
+                    actor_id = management_actor(connection, management_record)
+                _atomic_write_json(config_path, next_config)
+                activated = find_audit_script(script_id)
                 connection.execute(
                     """
                     UPDATE audit_script_runtime_states
@@ -187,7 +201,12 @@ def update_audit_script_config(
                     """,
                     (activated.content_hash, activated.source_sha256,
                      activated.config_sha256, activated.config.max_concurrency,
-                     actor_id, utc_now_iso(), script_id),
+                     legacy_actor, utc_now_iso(), script_id),
+                )
+                connection.execute(
+                    "INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) "
+                    "VALUES (?,'audit_script_config_changed','audit_script',?,?,?)",
+                    (str(actor_id), script_id, json.dumps({"configHash": activated.config_sha256}), utc_now_iso()),
                 )
         except Exception as exc:
             # Restore the file if runtime activation could not commit.
@@ -199,9 +218,9 @@ def update_audit_script_config(
                 with get_connection() as connection:
                     connection.execute(
                         "UPDATE audit_script_runtime_states SET status = ?, error_message = ?, updated_by = ?, updated_at = ? WHERE script_id = ?",
-                        ("ready" if restored else "error", None if restored else "审核脚本配置恢复失败", actor_id, utc_now_iso(), script_id),
+                        ("ready" if restored else "error", None if restored else "审核脚本配置恢复失败", legacy_actor, utc_now_iso(), script_id),
                     )
-            if isinstance(exc, (AuditScriptCatalogError, AuditScriptParameterError)):
+            if isinstance(exc, (AuditScriptCatalogError, AuditScriptParameterError, HTTPException)):
                 raise
             raise AuditScriptWriteError("审核脚本配置激活失败") from exc
         return get_audit_script_config(script_id, actor_id)

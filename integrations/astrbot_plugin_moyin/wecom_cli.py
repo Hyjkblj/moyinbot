@@ -6,11 +6,11 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .notification_errors import NotificationDeliveryError
@@ -206,7 +206,8 @@ class WecomCliSender(WecomCliRunner):
             )
         return matches[0]["chat_id"]
 
-    async def send_to_chat(self, chat_id: str, text: str, *, validate: Callable[[], None] | None = None) -> bool:
+    async def send_to_chat(self, chat_id: str, text: str, *, validate: Callable[[], None] | None = None,
+                           before_send: Callable[[], Awaitable[None]] | None = None) -> bool:
         if not text or len(text.encode("utf-8")) > 20480:
             raise NotificationDeliveryError("通知正文为空或超过 CLI Markdown 字节限制。", retryable=False)
         async with self._lock:
@@ -219,6 +220,11 @@ class WecomCliSender(WecomCliRunner):
             current_chat_id = self._single(await self._sessions(), chat_id)
             if validate is not None:
                 validate()
+            if before_send is not None:
+                await before_send()
+                # Pairings may change while the server revalidates the lease.
+                if validate is not None:
+                    validate()
             try:
                 result = await self._run(
                     "message", "aibot", "send", "--json",
@@ -232,7 +238,8 @@ class WecomCliSender(WecomCliRunner):
         return True
 
     async def send(self, user_id: str, text: str, *, account_id: str, binding_id: str = "", bound_at: str = "",
-                   moyin_user_id: str = "", moyin_user_generation: str = "") -> bool:
+                   moyin_user_id: str = "", moyin_user_generation: str = "",
+                   before_send: Callable[[], Awaitable[None]] | None = None) -> bool:
         try:
             def resolve() -> str:
                 return self.pairings.resolve(user_id, account_id, binding_id=binding_id, bound_at=bound_at,
@@ -246,7 +253,7 @@ class WecomCliSender(WecomCliRunner):
 
             # Bound by the Outbox's 120s lease, including rate waiting and all CLI calls.
             return await asyncio.wait_for(
-                self.send_to_chat(chat_id, text, validate=validate), timeout=100
+                self.send_to_chat(chat_id, text, validate=validate, before_send=before_send), timeout=100
             )
         except asyncio.TimeoutError:
             raise NotificationDeliveryError(

@@ -13,12 +13,13 @@ from .client import MoyinApiError, SenderContext
 from .wecom_group_files import group_mappings, requested_filenames
 
 CREATE = re.compile(r"(?:创建|新建|建立|生成|建一个|建个).{0,12}流程")
-STATUS = re.compile(r"^(?:查询建流程|查询流程草稿)(?:\s+([^\r\n]{1,160}))?\s*$", re.I)
+STATUS = re.compile(r"^(?:查询建流程|查询流程草稿)(?:\s+([^\r\n]{1,160}))?\s*$", re.IGNORECASE)
+PUBLISH = re.compile(r"^(?:发布|正式发布|发布流程草稿)\s+([^\r\n]{1,160})\s*$", re.I)
 CLASS = re.compile(r"(?:学生(?:为|是|：|:)?|面向|对象(?:为|是|：|:)?|给|对(?:于)?|针对)\s*[“「《\"']?"
                    r"([^\s，。！？、；：:》」”\"']{1,64}?班)(?=全体|所有|学生|同学|[\s，。！？、；：:》」”\"']|$)")
 TASK_STATUS_LABELS = {
     "receiving": "正在接收文件", "queued": "排队中", "processing": "处理中",
-    "draft_ready": "草稿已创建", "failed": "未完成", "cancelled": "已取消",
+    "draft_ready": "草稿已创建", "published": "已发布", "failed": "未完成", "cancelled": "已取消",
     "needs_confirmation": "需确认",
 }
 
@@ -26,7 +27,7 @@ TASK_STATUS_LABELS = {
 def is_draft_request(text: str) -> bool:
     """Recognize direct requests only; quotations and attachment text are excluded upstream."""
     text = text.strip()
-    return bool(STATUS.fullmatch(text) or (
+    return bool(STATUS.fullmatch(text) or PUBLISH.fullmatch(text) or (
         CREATE.search(text) and not re.search(
             r"(?:不要|别|不需要|无需|不)(?:为我|帮我|给我|再)?(?:创建|新建|建立|生成|建一个|建个)"
             r"|(?:如何|怎么|能否|是否|能不能).{0,20}(?:创建|新建|建立|生成).{0,12}流程"
@@ -69,11 +70,13 @@ def render_task(result: dict[str, Any]) -> str:
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             raise ValueError("流程任务名单结果异常，请到墨印管理端核对")
         return (f"已创建「{label}」草稿，覆盖当前有效学生 {count} 人。草稿尚未发布。\n"
-                "教师请在墨印管理端按文件名和班级核对后发布。")
+                "管理员请在墨印管理端按文件名和班级核对后发布，或在本群回复“发布 文件名/班级”再次确认。")
+    if status == "published":
+        return f"已正式发布「{label}」，当前有效名单已接收任务并进入通知流程。"
     if status in {"failed", "cancelled", "needs_confirmation"}:
-        reason = result.get("error") or "请经办教师到管理端核对"
+        reason = result.get("error") or "请经办管理员到管理端核对"
         if not isinstance(reason, str):
-            reason = "请经办教师到管理端核对"
+            reason = "请经办管理员到管理端核对"
         return f"「{label}」草稿未完成：{reason[:300]}"
     return f"「{label}」草稿仍在处理中。稍后发送“查询建流程”查看进度。"
 
@@ -92,6 +95,27 @@ async def handle_group_draft(instance: Any, event: Any, text: str):
     status_query = False
     try:
         lookup = STATUS.fullmatch(text.strip())
+        publish = PUBLISH.fullmatch(text.strip())
+        if publish:
+            reference = publish[1].strip()
+            try:
+                task_id = str(uuid.UUID(reference))
+            except ValueError:
+                response = await instance.client.group_draft_tasks(sender, adapter, group)
+                tasks = response.get("tasks", []) if isinstance(response, dict) else []
+                tasks = [task for task in tasks if isinstance(task, dict)] if isinstance(tasks, list) else []
+                key = reference.casefold()
+                matches = [task for task in tasks if task.get("status") == "draft_ready" and key in " ".join((
+                    str(task.get("fileName") or ""), str(task.get("className") or ""), _task_label(task),
+                )).casefold()]
+                if not matches:
+                    raise ValueError("当前群没有匹配的待发布草稿；请先查询建流程记录并核对文件名或班级")
+                if len(matches) != 1:
+                    raise ValueError("匹配到多个待发布草稿，请把文件名和班级写得更具体")
+                task_id = _task_id(matches[0])
+            result = await instance.client.publish_group_draft(sender, task_id, adapter, group)
+            yield event.plain_result(render_task(result))
+            return
         if lookup:
             status_query = True
             query = (lookup[1] or "").strip()

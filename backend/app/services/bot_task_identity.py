@@ -43,7 +43,7 @@ def recheck_receiver(connection, record):
             raise ValueError("binding subject changed")
         # A Bot binding is not a password-authenticated administrator session.
         account = {**dict(row), "auth_method": "bot_binding"}
-        context = _context({**record, "subjectKey": subject}, kind, account)
+        context = _context({**record, "subjectKey": subject}, kind, account, connection)
         _require_unrestricted(context)
         return context
     except StateUnavailable as exc:

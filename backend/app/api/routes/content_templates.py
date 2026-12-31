@@ -11,7 +11,7 @@ from app.core.extension_state import StateUnavailable
 from app.repositories import content_template_jobs as jobs
 from app.repositories.flow_roster import RosterAccessError
 from app.services.content_template_engine import TemplateValidationError, preview
-from app.services.security import get_current_teacher
+from app.services.security import get_current_flow_actor
 from app.api.routes.student_flows import get_workflow_receiver, is_unified_receiver
 
 
@@ -41,7 +41,7 @@ class CheckRequest(BaseModel):
 
 
 @teacher_router.post("/content-templates/preview")
-async def teacher_preview(payload: CheckRequest, response: Response, teacher=Depends(get_current_teacher)):
+async def teacher_preview(payload: CheckRequest, response: Response, user=Depends(get_current_flow_actor)):
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await asyncio.to_thread(preview, payload.source, payload.values)

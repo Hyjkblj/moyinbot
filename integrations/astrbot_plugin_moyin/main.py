@@ -25,7 +25,7 @@ from astrbot.core.star.star_tools import StarTools
 
 from .actions import display_flow_title, display_state, find_flow, render_work
 from .automatic_companion import AutomaticCompanion
-from .client import MoyinApiError, MoyinClient, SenderContext
+from .client import MoyinApiError, MoyinClient, SenderContext, canonical_user_key
 from .companion_reflection import DIMENSIONS, SYSTEM_PROMPT
 from .dialogue_state import DialogueStateStore, binding_version
 from .group_documents import GroupDocuments
@@ -49,10 +49,10 @@ from .nl_entry import (
     was_voice_input,
 )
 from .notification_errors import NotificationDeliveryError
-from .notification_worker import NotificationWorker
+from .notification_worker import NotificationWorker, render_notification
 from .psychology_knowledge import PsychologyKnowledge
-from .student_state import StudentStateStore
 from .sequence_archive import ChatSequenceObserver, SequenceArchive, safe_snapshot
+from .student_state import StudentStateStore
 from .third_party.persistent_memory_adapter import (
     PersistentMemoryAdapter,
     PersistentMemoryUnavailable,
@@ -207,7 +207,7 @@ class Main(star.Star):
             identity = await self.client.me(SenderContext(sender_id, self.client.channel_id))
             if (
                 not isinstance(identity, dict)
-                or identity.get("role") != "student"
+                or (not identity.get("moyinUserId") or not identity.get("moyinUserGeneration"))
                 or identity.get("platform") != self.client.platform
                 or identity.get("corpId") != self.client.channel_id
                 or identity.get("wecomUserId") != sender_id
@@ -254,14 +254,42 @@ class Main(star.Star):
         identity = None
         try:
             candidate = await asyncio.wait_for(self.client.me(sender), timeout=10)
-            if (candidate.get("role") == "student"
-                    and str(candidate.get("accountId")) == str(event.get("accountId"))
-                    and str(candidate.get("bindingId")) == str(event.get("bindingId"))):
+            if (isinstance(candidate, dict)
+                    and (candidate.get("moyinUserId"), candidate.get("moyinUserGeneration"))
+                    == (event.get("moyinUserId") or event.get("moyin_user_id"),
+                        event.get("moyinUserGeneration") or event.get("moyin_user_generation"))
+                    and (candidate.get("role"), candidate.get("accountId"))
+                    == (event.get("accountRole") or event.get("account_role"),
+                        event.get("accountId") or event.get("account_id"))
+                    and (candidate.get("bindingId"), candidate.get("boundAt"), candidate.get("bindingGeneration"))
+                    == (event.get("bindingId"), event.get("boundAt"), event.get("bindingGeneration"))):
                 identity = candidate
         except Exception:
             logger.warning("主动通知归档身份暂不可用，投递继续。")
-        return await self._deliver_with_notification_archive(event, text, sender, identity,
-            lambda: self.notification_worker._send_message(user_id, text))
+        async def deliver():
+            await self._revalidate_notification(event, text)
+            return await self.notification_worker._send_message(user_id, text)
+
+        return await self._deliver_with_notification_archive(event, text, sender, identity, deliver)
+
+    async def _revalidate_notification(self, event: dict[str, Any], text: str) -> None:
+        """Check the current lease and rendered references after transport waiting."""
+        event_id = str(event.get("id") or "")
+        result = await self.client.validate_notification(event_id)
+        event_key = event.get("eventKey") or event_id.rpartition(".")[0] or event_id
+        if not isinstance(result, dict) or result.get("valid") is not True or result.get("eventKey") != event_key:
+            raise NotificationDeliveryError("发送前通知授权已变化，已停止投递。", retryable=False)
+        recipient = result.get("recipient")
+        fields = ("bindingId", "boundAt", "bindingGeneration", "accountRole", "accountId", "userId", "channelId", "platform")
+        if not isinstance(recipient, dict) or any(
+                event.get(field) is None or recipient.get(field) != event[field]
+                or type(recipient[field]) is not type(event[field]) for field in fields):
+            raise NotificationDeliveryError("发送前通知收件人已变化，已停止投递。", retryable=False)
+        preview = result.get("fillingPreview")
+        if preview is not None and (not isinstance(preview, dict) or preview.get("eventKey") != event_key):
+            raise NotificationDeliveryError("发送前填写参考身份已变化，已停止投递。", retryable=False)
+        if render_notification(event, preview) != text:
+            raise NotificationDeliveryError("填写参考已更新，请按当前通知内容重试。")
 
     async def _deliver_with_notification_archive(self, event: dict[str, Any], text: str,
             sender: SenderContext, identity: dict[str, Any] | None,
@@ -367,6 +395,11 @@ class Main(star.Star):
             or str(identity.get("moyinUserGeneration")) != str(event.get("moyinUserGeneration"))
             or not event.get("bindingId")
             or str(identity.get("bindingId")) != str(event["bindingId"])
+            or identity.get("boundAt") != event.get("boundAt")
+            or identity.get("bindingGeneration") != event.get("bindingGeneration")
+            or not event.get("boundAt") or not event.get("bindingGeneration")
+            or identity.get("role") != event.get("accountRole")
+            or identity.get("accountId") != event.get("accountId")
         ):
             raise NotificationDeliveryError("通知的用户代次或绑定已变更，已停止投递。", retryable=False)
         sender = SenderContext(user_id, self.client.channel_id)
@@ -377,6 +410,7 @@ class Main(star.Star):
                 binding_id=str(identity["bindingId"]), bound_at=str(identity.get("boundAt") or ""),
                 moyin_user_id=str(identity.get("moyinUserId") or ""),
                 moyin_user_generation=str(identity.get("moyinUserGeneration") or ""),
+                before_send=lambda: self._revalidate_notification(event, text),
             ))
 
     def _sender(self, event: AstrMessageEvent) -> SenderContext:
@@ -425,23 +459,19 @@ class Main(star.Star):
         )
 
     async def _student(self, event: AstrMessageEvent) -> tuple[SenderContext, dict[str, Any]] | None:
-        """Resolve a bound student without allowing the model to choose identity."""
+        """Resolve a canonical bound user without model-selected identity."""
         try:
             sender = self._sender(event)
             identity = await self.client.me(sender)
         except (MoyinApiError, ValueError):
             return None
-        if not isinstance(identity, dict) or identity.get("role") != "student":
+        if not isinstance(identity, dict) or (not identity.get("moyinUserId") or not identity.get("moyinUserGeneration")):
             return None
         return sender, identity
 
     @staticmethod
     def _local_user_key(identity: dict[str, Any]) -> str:
-        user_id = str(identity.get("moyinUserId") or "").strip()
-        generation = str(identity.get("moyinUserGeneration") or "").strip()
-        if not user_id or not generation:
-            raise ValueError("当前账号缺少统一用户代次")
-        return hashlib.sha256((user_id + "\0" + generation).encode("utf-8")).hexdigest()
+        return canonical_user_key(identity)
 
     async def _bound_user(self, event: AstrMessageEvent) -> tuple[SenderContext, dict[str, Any]] | None:
         """Resolve a bound canonical user for private sequence capture."""
@@ -588,7 +618,7 @@ class Main(star.Star):
         if binding_version(snapshot) != binding_version(identity):
             raise MoyinApiError("当前账号绑定已变更，请重新查询。")
         current = await self.client.me(sender)
-        if current.get("role") != "student" or binding_version(current) != binding_version(identity):
+        if (not current.get("moyinUserId") or not current.get("moyinUserGeneration")) or binding_version(current) != binding_version(identity):
             raise MoyinApiError("当前账号绑定已变更，请重新查询。")
         return {
             "asOf": snapshot.get("asOf"), "source": snapshot.get("source"),
@@ -796,7 +826,8 @@ class Main(star.Star):
             companion_method = getattr(self.client, "companion_context", None)
             if callable(companion_method):
                 companion = await companion_method(sender)
-                if str(companion.get("bindingId")) != str(identity.get("bindingId")):
+                if any(companion.get(field) != identity.get(field) for field in (
+                        "bindingId", "boundAt", "bindingGeneration", "moyinUserId", "moyinUserGeneration")):
                     return
                 if not companion.get("profile", {}).get("enabled", True):
                     memories, affect = [], {"mode": "steady"}
@@ -810,6 +841,7 @@ class Main(star.Star):
             canonical = {
                 str(item["id"]): item for item in memories
                 if isinstance(item, dict) and item.get("status", "active") == "active"
+                and item.get("consentScope", "assistant_context") == "assistant_context"
             }
             state["memories"] = [
                 item.get("content") for item in canonical.values()
@@ -1175,8 +1207,8 @@ class Main(star.Star):
                 self.dialogue.clear(scope)
                 return
             else:
-                if not identity or identity.get("role") != "student":
-                    raise MoyinApiError("请先绑定墨印学生账号，再查询作业。")
+                if not identity or (not identity.get("moyinUserId") or not identity.get("moyinUserGeneration")):
+                    raise MoyinApiError("请先绑定墨印账号，再查询任务。")
                 reply = await self._query_natural_work(event, sender, identity, decision, state, scope, revision)
                 if reply:
                     yield event.plain_result(reply)
@@ -1447,8 +1479,8 @@ class Main(star.Star):
                     yield event.plain_result("用法：/moyin notifications on|off")
                     return
                 identity = identity or await self.client.me(sender)
-                if not isinstance(identity, dict) or identity.get("role") != "student":
-                    yield event.plain_result("只有已绑定的学生账号可以修改主动通知偏好。")
+                if not isinstance(identity, dict) or (not identity.get("moyinUserId") or not identity.get("moyinUserGeneration")):
+                    yield event.plain_result("请先绑定墨印账号再修改主动通知偏好。")
                     return
                 enabled = args[1].lower() in {"on", "开启"}
                 if natural:
@@ -1559,7 +1591,7 @@ class Main(star.Star):
                 return
             if command in {"me", "我"}:
                 identity = identity or await self.client.me(sender)
-                yield event.plain_result(f"当前已绑定（{identity.get('role', 'student')}）。")
+                yield event.plain_result("当前已绑定墨印账号。")
                 return
             if command in {
                 "login", "登录", "open", "打开", "remember", "记住",

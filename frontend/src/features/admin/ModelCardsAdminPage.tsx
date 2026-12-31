@@ -11,7 +11,7 @@ import { MODEL_VENDORS, modelCardsApi, modelConsoleUrl, type ModelCard, type Mod
 const vendorName = (id: ModelVendor) => MODEL_VENDORS.find((vendor) => vendor.id === id)?.name ?? "自定义";
 const emptyDraft: ModelCardDraft = { vendor: "custom", name: "", apiUrl: "", apiKey: "", billingAccessKey: "", billingSecretKey: "", billingConsoleToken: "", billingCookie: "", billingGroupId: "", clearBilling: false, model: "", revision: 0, thinking: { mode: "default", effort: "default", budget: null } };
 
-export function ModelCardsAdminPage({ identity, onBack, embedded = false }: { identity: AuthIdentity; onBack: () => void; embedded?: boolean }) {
+export function ModelCardsAdminPage({ identity, onBack, embedded = false, authorized }: { identity: AuthIdentity; onBack: () => void; embedded?: boolean; authorized?: boolean }) {
   const [data, setData] = useState<ModelCardsState | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,7 +32,8 @@ export function ModelCardsAdminPage({ identity, onBack, embedded = false }: { id
     setError("");
     modelCardsApi.list().then(accept).catch((err: unknown) => setError(err instanceof Error ? err.message : "读取失败")).finally(() => setLoading(false));
   };
-  useEffect(() => { if (identity.role === "super_admin" || identity.role === "teacher") load(); }, [identity.id, identity.role]);
+  const canAccess = authorized ?? Boolean(identity.userId && identity.userGeneration);
+  useEffect(() => { if (canAccess) load(); }, [canAccess, identity.id]);
   useEffect(() => {
     if (!modalOpen) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -69,7 +70,7 @@ export function ModelCardsAdminPage({ identity, onBack, embedded = false }: { id
     catch (err) { setEditorError(err instanceof Error ? err.message : "删除失败"); }
     finally { setBusy(false); }
   };
-  if (identity.role !== "super_admin" && identity.role !== "teacher") return <main className="database-admin-denied"><h1>仅发布者可访问</h1><button onClick={onBack} type="button">返回</button></main>;
+  if (!canAccess) return <main className="database-admin-denied"><h1>当前用户无模型配置权限</h1><button onClick={onBack} type="button">返回</button></main>;
   return <main className="model-admin-page">
     {!embedded && <header className="database-admin-header"><div><strong>大模型配置</strong><small>管理自己的模型连接与密钥</small></div><button disabled={busy} onClick={onBack} type="button">返回教务流程</button></header>}
     <div className="model-admin-content">

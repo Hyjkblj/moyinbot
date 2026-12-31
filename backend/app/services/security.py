@@ -21,6 +21,12 @@ AccountType = Literal["student", "teacher"]
 SYSTEM_ADMIN_CAPABILITIES = ("account.manage", "database.manage", "organization.manage")
 
 
+def _has_column(row, name: str) -> bool:
+    """Check a sqlite Row/dict column without relying on value membership."""
+    keys = row.keys() if hasattr(row, "keys") else row
+    return name in keys
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -59,29 +65,28 @@ def verify_password(password: str, encoded: str) -> bool:
 def create_student_session(
     connection: sqlite3.Connection,
     student_account_id: int,
+    *, auth_method: str = "legacy_unknown",
 ) -> str:
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     now = utc_now()
-    connection.execute(
-        """
-        INSERT INTO student_sessions
-            (student_account_id, token_hash, expires_at, created_at)
-        VALUES (?, ?, ?, ?)
-        """,
-        (
-            student_account_id,
-            token_hash,
-            (now + timedelta(days=SESSION_DAYS)).isoformat(),
-            now.isoformat(),
-        ),
-    )
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(student_sessions)")}
+    if "auth_method" in columns:
+        connection.execute(
+            "INSERT INTO student_sessions (student_account_id,token_hash,expires_at,created_at,auth_method) VALUES (?,?,?,?,?)",
+            (student_account_id, token_hash, (now + timedelta(days=SESSION_DAYS)).isoformat(), now.isoformat(), auth_method),
+        )
+    else:
+        connection.execute(
+            "INSERT INTO student_sessions (student_account_id,token_hash,expires_at,created_at) VALUES (?,?,?,?)",
+            (student_account_id, token_hash, (now + timedelta(days=SESSION_DAYS)).isoformat(), now.isoformat()),
+        )
     return token
 
 
-def create_session(student_account_id: int) -> str:
+def create_session(student_account_id: int, *, auth_method: str = "legacy_unknown") -> str:
     with get_connection() as connection:
-        return create_student_session(connection, student_account_id)
+        return create_student_session(connection, student_account_id, auth_method=auth_method)
 
 
 def create_teacher_session(
@@ -128,15 +133,27 @@ def credential_session_row(
     if account_type not in {"student", "teacher"}:
         return None
     student = account_type == "student"
-    auth_method = "'legacy_unknown'" if student else "s.auth_method"
+    session_columns = {item["name"] for item in connection.execute(f"PRAGMA table_info({account_type}_sessions)")}
+    auth_method = "s.auth_method" if "auth_method" in session_columns else "'legacy_unknown'"
     normal = "AND a.account_kind = 'normal'" if student else ""
-    return connection.execute(
+    row = connection.execute(
         f"""SELECT a.*, s.expires_at AS session_expires_at, {auth_method} AS auth_method
             FROM {account_type}_sessions s
             JOIN {account_type}_accounts a ON a.id = s.{account_type}_account_id
             WHERE s.token_hash = ? AND s.expires_at > ? AND a.status = 'active' {normal}""",
         (token_hash, utc_now_iso()),
     ).fetchone()
+    if row is not None and row["auth_method"] == "bot_sso":
+        from app.core.extension_state import StateUnavailable
+        from app.services.bot_integration import sso_session_is_current
+
+        try:
+            if not sso_session_is_current(token_hash, account_type, int(row["id"])):
+                return None
+        except StateUnavailable as exc:
+            raise HTTPException(503, "机器人登录状态暂不可用，请稍后重试",
+                                headers={"Cache-Control": "no-store"}) from exc
+    return row
 
 
 def browser_credential(
@@ -153,20 +170,23 @@ def credential_identity(account_type: AccountType, row: sqlite3.Row) -> dict[str
     }
     # Keep the legacy numeric id for storage compatibility while exposing the
     # canonical pair to services that need generation-safe ownership.
-    if "user_id" in row.keys() and "user_generation" in row.keys():
+    if _has_column(row, "user_id") and _has_column(row, "user_generation"):
         identity.update(userId=row["user_id"], userGeneration=row["user_generation"])
     if account_type == "student":
         return {**identity, "studentNo": row["student_no"], "phoneBound": bool(row["phone"])}
     return {**identity, "employeeNo": row["employee_no"], "role": row["role"]}
 
 
-def system_role(account_type: AccountType, row: sqlite3.Row) -> str:
-    return "system_admin" if account_type == "teacher" and row["role"] == "super_admin" else "user"
+def system_role(account_type: AccountType, row: sqlite3.Row, connection=None) -> str:
+    from app.repositories.administrator_roles import is_administrator
+
+    return "system_admin" if is_administrator(account_type, row, connection) else "user"
 
 
-def system_capabilities(account_type: AccountType, row: sqlite3.Row) -> list[str]:
+def system_capabilities(account_type: AccountType, row: sqlite3.Row, connection=None) -> list[str]:
     if (
-        system_role(account_type, row) == "system_admin"
+        system_role(account_type, row, connection) == "system_admin"
+        and _has_column(row, "auth_method")
         and row["auth_method"] == "password"
         and not row["must_change_password"]
     ):
@@ -302,7 +322,7 @@ def get_current_runtime_student(
 
 
 def get_teacher_management_access(
-    teacher: dict[str, object] = Depends(get_current_teacher),
+    teacher: Annotated[dict[str, object], Depends(get_current_teacher)],
     *,
     teacher_session: Annotated[str | None, Cookie()] = None,
     oa_session: Annotated[str | None, Cookie()] = None,
@@ -312,7 +332,7 @@ def get_teacher_management_access(
         connection.execute("BEGIN")
         row = browser_credential(connection, "teacher", teacher_session)
         capabilities = (
-            system_capabilities("teacher", row)
+            system_capabilities("teacher", row, connection)
             if row is not None and row["id"] == teacher["id"]
             and browser_credential(connection, "student", oa_session) is None else []
         )
@@ -335,15 +355,42 @@ def get_teacher_management_access(
     return {**teacher, "managementCapabilities": capabilities}
 
 
-def get_current_super_admin(
+def get_current_administrator(
     response: Response,
-    teacher: dict[str, object] = Depends(get_teacher_management_access),
+    moyin_user_session: str | None = Cookie(default=None),
+    teacher_session: str | None = Cookie(default=None),
+    oa_session: str | None = Cookie(default=None),
 ) -> dict[str, object]:
-    if not teacher["managementCapabilities"]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="请使用系统管理员账号和密码登录后访问管理功能",
-            headers={"Cache-Control": "no-store"},
-        )
+    """One management authority; credential source never grants the role."""
+    from app.services.user_identity import read_user_session, require_management_capability
+
     response.headers["Cache-Control"] = "no-store"
-    return teacher
+    if isinstance(moyin_user_session, str) and moyin_user_session:
+        record, context = read_user_session(moyin_user_session)
+        require_management_capability(context, "account.manage")
+        return {**context, "id": context["accountId"], "managementCapabilities": context["capabilities"],
+                "_managementRecord": record}
+    # Compatibility for old management clients using a single password session.
+    if isinstance(teacher_session, str) and teacher_session and not isinstance(oa_session, str):
+        from app.core.extension_state import subject_key
+        from app.services.user_identity import ensure_account_mapping, recheck_user_session
+
+        with closing(get_connection()) as db:
+            row = browser_credential(db, "teacher", teacher_session)
+            subject = subject_key("teacher", row["id"], db) if row is not None else None
+        if row is not None:
+            mapping = ensure_account_mapping("teacher", row["id"], subject)
+            record = {**mapping, "accountId": row["id"], "accountType": "teacher",
+                      "credentialSessionRef": hashlib.sha256(teacher_session.encode()).hexdigest(),
+                      "expiresAt": row["session_expires_at"]}
+            with closing(get_connection()) as db:
+                db.execute("BEGIN")
+                context = recheck_user_session(db, record)
+                require_management_capability(context, "account.manage")
+            return {**context, "id": context["accountId"],
+                    "managementCapabilities": context["capabilities"], "_managementRecord": record}
+    raise HTTPException(403, "请使用管理员账号和密码登录后访问管理功能", headers={"Cache-Control": "no-store"})
+
+
+# Compatibility name only; no second administrator level.
+get_current_super_admin = get_current_administrator

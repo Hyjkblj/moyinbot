@@ -63,7 +63,7 @@ from app.services.object_storage import (
 from app.services.security import (
     flow_owner_id,
     get_current_flow_actor,
-    get_current_super_admin,
+    get_current_administrator,
     get_teacher_management_access,
 )
 from app.services.memory_review_authoring import generate_rule
@@ -144,7 +144,7 @@ def get_audit_scripts() -> list[dict[str, object]]:
 
 @router.get("/audit-scripts/manage")
 def get_manageable_audit_scripts(
-    _teacher: dict[str, object] = Depends(get_current_super_admin),
+    _teacher: dict[str, object] = Depends(get_current_administrator),
 ) -> list[dict[str, object]]:
     return list_manageable_audit_scripts()
 
@@ -177,10 +177,10 @@ def test_audit_script(
 @router.get("/audit-scripts/{script_id}")
 def get_managed_audit_script_config(
     script_id: str,
-    _teacher: dict[str, object] = Depends(get_current_super_admin),
+    _teacher: dict[str, object] = Depends(get_current_administrator),
 ) -> dict[str, object]:
     try:
-        return get_audit_script_config(script_id, int(_teacher["id"]))
+        return get_audit_script_config(script_id, str(_teacher["userId"]))
     except AuditScriptCatalogError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -189,7 +189,7 @@ def get_managed_audit_script_config(
 def put_managed_audit_script_config(
     script_id: str,
     payload: AuditScriptConfigRequest,
-    teacher: dict[str, object] = Depends(get_current_super_admin),
+    teacher: dict[str, object] = Depends(get_current_administrator),
 ) -> dict[str, object]:
     try:
         return update_audit_script_config(
@@ -198,7 +198,8 @@ def put_managed_audit_script_config(
             parameter_defaults=dict(payload.parameterDefaults),
             runtime_settings=dict(payload.runtimeSettings),
             max_concurrency=payload.maxConcurrency,
-            actor_id=int(teacher["id"]),
+            actor_id=str(teacher["userId"]),
+            management_record=teacher["_managementRecord"],
         )
     except AuditScriptConfigConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

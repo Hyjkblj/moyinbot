@@ -38,7 +38,8 @@ def _binding(tx, person):
     key = "bot-" + person["accountType"]
     tx.put("bindings/" + key, {"subjectKey": person["subjectKey"], "status": "active", "boundAt": NOW,
            "lastSeenAt": NOW, "generation": "b1", "platform": "wecom_ai_bot",
-           "channelId": "channel", "externalUserId": key})
+           "channelId": "channel", "externalUserId": key,
+           "moyinUserId": person["userId"], "moyinUserGeneration": person["userGeneration"]})
     return {"role": person["accountType"], "accountId": person["accountId"],
             "moyinUserId": person["userId"], "moyinUserGeneration": person["userGeneration"],
             "subjectKey": person["subjectKey"], "bindingId": key, "boundAt": NOW, "bindingGeneration": "b1",
@@ -134,6 +135,12 @@ def test_bot_task_transaction_rechecks_binding_and_canonical_account(people, con
         column, value = {"generation": ("user_generation", "new"), "password": ("must_change_password", 1), "phone": ("phone", None)}[condition]
         with closing(get_connection()) as db, db:
             db.execute(f"UPDATE teacher_accounts SET {column}=? WHERE id=1", (value,))
+    if condition == "phone":
+        # Phone binding is a personal user requirement. Teacher-origin
+        # management/runtime records are fenced by password and canonical
+        # binding generation instead.
+        assert bound_flow_runtime.assignments(record)
+        return
     with pytest.raises(HTTPException) as error:
         bound_flow_runtime.assignments(record)
     assert error.value.status_code == 403

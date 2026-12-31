@@ -56,7 +56,7 @@ export function TeacherInvitationRegistrationPage({
     try {
       onAccepted(await teacherInvitationApi.accept(token, password));
     } catch (reason) {
-      setSubmitError(reason instanceof Error ? reason.message : "教师账号注册失败");
+      setSubmitError(reason instanceof Error ? reason.message : "用户账号注册失败");
     } finally {
       setSubmitting(false);
     }
@@ -67,8 +67,8 @@ export function TeacherInvitationRegistrationPage({
       <section className="role-auth-brand">
         <span className="oa-brand-mark">OA</span>
         <p>教务流程采集平台</p>
-        <h1>教师账号注册</h1>
-        <div>使用超级管理员签发的一次性邀请完成账号设置。</div>
+        <h1>用户账号注册</h1>
+        <div>使用管理员签发的一次性邀请完成账号设置。</div>
       </section>
       <section className="role-auth-main">
         <div className="role-auth-card teacher-invitation-card">
@@ -78,15 +78,15 @@ export function TeacherInvitationRegistrationPage({
               <h2>邀请链接无效或已失效</h2>
               <p>{loadError}</p>
               <button className="primary-action" onClick={onTeacherLogin} type="button">
-                返回教师登录
+                返回用户登录
               </button>
             </div>
           ) : null}
           {!loading && invitation ? (
             <form onSubmit={submit}>
               <header>
-                <h2>设置教师账号密码</h2>
-                <p>姓名和工号已由超级管理员绑定，不可修改。</p>
+                <h2>设置用户账号密码</h2>
+                <p>姓名和工号已由管理员绑定，不可修改。</p>
               </header>
               <dl className="teacher-invitation-identity">
                 <div><dt>姓名</dt><dd>{invitation.name}</dd></div>
@@ -119,10 +119,10 @@ export function TeacherInvitationRegistrationPage({
               </label>
               <p className="role-auth-error" role="alert">{submitError}</p>
               <button className="primary-action role-auth-submit" disabled={submitting} type="submit">
-                {submitting ? "正在注册" : "注册并进入教师工作台"}
+                {submitting ? "正在注册" : "注册并进入工作台"}
               </button>
               <button className="teacher-invitation-login-link" onClick={onTeacherLogin} type="button">
-                已有教师账号，返回登录
+                已有用户账号，返回登录
               </button>
             </form>
           ) : null}

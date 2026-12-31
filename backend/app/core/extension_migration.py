@@ -155,25 +155,41 @@ def enforce_restore_fences():
     tx = current_state()
     disabled = 0
     revoked_codes = 0
+    revoked_roles = 0
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         for key, tombstone in tx.scan("deletions/"):
             if tombstone["status"] != "purged":
                 continue
             subject = key[10:]
-            aliases = subject_aliases(subject)
+            role, number = subject_identity(subject)
+            row = connection.execute(f"SELECT id FROM {role}_accounts WHERE id=?", (number,)).fetchone()
+            current_matches = row is not None and subject_key(
+                role, number, connection, allow_inactive=True, allow_frozen=True,
+            ) == subject
+            aliases = {subject, *tombstone.get("aliases", [])}
+            if current_matches:
+                aliases.update(subject_aliases(subject))
+            # Canonical grants restored from SQL must not revive a purged
+            # generation, regardless of the old credential namespace.
+            for alias in aliases:
+                if alias.startswith("user:"):
+                    _, user_id, generation = alias.split(":", 2)
+                    revoked_roles += connection.execute(
+                        "DELETE FROM user_administrator_roles WHERE user_id=? AND user_generation=?",
+                        (user_id, generation),
+                    ).rowcount
             for code_key, code in tx.scan("bindCodes/"):
                 if code.get("subjectKey") in aliases or code.get("issuedBy") in aliases:
                     tx.delete(code_key)
                     revoked_codes += 1
-            role, number = subject_identity(subject)
-            row = connection.execute(f"SELECT id FROM {role}_accounts WHERE id=?", (number,)).fetchone()
-            if row is None or subject_key(role, number, connection, allow_inactive=True, allow_frozen=True) != subject:
+            if not current_matches:
                 continue
             connection.execute(f"UPDATE {role}_accounts SET status='disabled' WHERE id=?", (number,))
             connection.execute(f"DELETE FROM {role}_sessions WHERE {role}_account_id=?", (number,))
             disabled += 1
-    return {"restoredAccountsDisabled": disabled, "restoredBindCodesRevoked": revoked_codes}
+    return {"restoredAccountsDisabled": disabled, "restoredBindCodesRevoked": revoked_codes,
+            "restoredAdministratorGrantsRevoked": revoked_roles}
 
 
 @command
@@ -193,9 +209,32 @@ def deletion_summary(role, account_id):
 
 
 @command
-def freeze_subject(role, account_id, deletion_spec=None):
+def freeze_subject(role, account_id, deletion_spec=None, *, expected_subject=None,
+                   user_id=None, user_generation=None, management_record=None):
+    from app.core.database import get_connection
+    from app.core.extension_state import StateConflict
+    from app.repositories.administrator_roles import is_administrator, management_actor
+    from app.repositories.users import resolve_mapping
+    from fastapi import HTTPException
+
     tx = current_state()
-    subject = subject_key(role, account_id, allow_frozen=True, allow_inactive=True)
+    try:
+        with get_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if management_record is not None:
+                management_actor(connection, management_record)
+            subject = subject_key(role, account_id, connection, allow_frozen=True, allow_inactive=True)
+            account = connection.execute(f"SELECT * FROM {role}_accounts WHERE id=?", (account_id,)).fetchone()
+            if expected_subject is not None and subject != expected_subject:
+                raise StateConflict("目标账号代次已变化")
+            if user_id is not None or user_generation is not None:
+                if (account["user_id"], account["user_generation"]) != (user_id, user_generation):
+                    raise StateConflict("目标用户代次已变化")
+                resolve_mapping(user_id, user_generation, subject)
+            if management_record is not None and is_administrator(role, account, connection):
+                raise StateConflict("管理员账号受到保护")
+    except (HTTPException, ValueError) as exc:
+        raise StateConflict("管理会话或目标用户已变化，请重新预览") from exc
     intent = tx.get("deletions/" + subject, {"status": "deleting", "at": datetime.now(UTC).isoformat()})
     intent["aliases"] = sorted(subject_aliases(subject))
     if role == "student":

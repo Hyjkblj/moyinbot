@@ -24,7 +24,7 @@ def validate_node_model(connection, owner_id: str | int | dict[str, object], scr
         raise ValueError("该节点审核脚本不使用大模型")
     if not isinstance(card_id, str) or len(card_id) > 64:
         raise ValueError("模型卡编号无效")
-    owner_predicate, owner_args, _, _, _ = _owner_scope(owner_id)
+    owner_predicate, owner_args, _, _, _ = _owner_scope(owner_id, connection)
     card = connection.execute(
         f"SELECT api_url, encrypted_api_key, model FROM audit_model_cards WHERE id = ? AND ({owner_predicate})",
         (card_id, *owner_args),
@@ -87,8 +87,8 @@ def model_node_usages(connection, owner_id: int | str | dict[str, object]) -> li
     flow_args: tuple[object, ...]
     if isinstance(owner_id, dict) and owner_id.get("userId") and owner_id.get("userGeneration"):
         flow_args = (owner_id["userId"], owner_id["userGeneration"])
-        legacy = owner_id.get("accountId", owner_id.get("id"))
-        if isinstance(legacy, (int, str)) and str(legacy).isdigit():
+        legacy = owner_id["userId"] if owner_id.get("accountType") == "student" else _owner_scope(owner_id, connection)[2]
+        if legacy is not None:
             flow_predicate = f"(({flow_predicate}) OR (f.publisher_user_id IS NULL AND f.owner_id=?))"
             flow_args = (*flow_args, str(legacy))
     else:

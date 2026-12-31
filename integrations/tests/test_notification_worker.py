@@ -49,7 +49,7 @@ def test_render_notification_uses_backend_facts_without_llm():
     )
     assert "高等数学作业" in text
     assert "2026-11-03 23:59" in text
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
     assert "/flows/abc" not in text
 
 
@@ -225,7 +225,7 @@ def test_notification_hides_generated_flow_suffix_and_identifier_routes():
     assert "年鉴表（24软件3班）" in text
     assert "4dd80c4c" not in text
     assert "ff90225b" not in text
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
 
 
 @pytest.mark.asyncio
@@ -410,7 +410,7 @@ def test_supplied_message_still_gets_validated_filling_preview(personal_event, m
     text = render_notification(personal_event, filling_preview())
     assert text.startswith("请完成你的体测登记。")
     assert "参考 7次" in text and "999999" not in text
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
     assert personal_event["payload"]["deadlineAt"] in text
 
 
@@ -425,7 +425,7 @@ def test_unavailable_preview_is_omitted(personal_event, status):
     preview["status"] = status
     text = render_notification(personal_event, preview)
     assert "个人历史" not in text and "：参考 " not in text
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
 
 
 @pytest.mark.parametrize("status", ["insufficient_evidence", "unmapped", "partial", "conflict"])
@@ -493,7 +493,7 @@ def test_long_body_preserves_complete_deadline_and_navigation(personal_event):
     text = render_notification(personal_event, filling_preview())
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert personal_event["payload"]["deadlineAt"] in text
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
     assert "参考 7次" in text
 
 
@@ -506,7 +506,7 @@ def test_many_preview_rows_are_removed_as_complete_lines(personal_event):
     text = render_notification(personal_event, preview)
     assert len(text) <= 4000 and len(text.encode("utf-8")) <= 20480
     assert text.endswith("更多字段请打开填写入口查看。")
-    assert "https://moyin.example/student" in text
+    assert "https://moyin.example/workspace?section=flows&view=received" in text
     assert personal_event["payload"]["deadlineAt"] in text
     lines = [line for line in text.splitlines() if "：参考 " in line]
     assert 0 < len(lines) < 100

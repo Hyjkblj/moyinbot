@@ -2,33 +2,24 @@ import hashlib
 import json
 import logging
 import uuid
-from pathlib import PurePosixPath
 from collections import deque
-from typing import Any, Callable
+from pathlib import PurePosixPath
 from sqlite3 import Connection
+from typing import Any, Callable
 
-from app.domain.node_assets import asset_entries
-from app.domain.node_configuration import REVISION_FIELDS, public_config
 from app.core.config import settings
-from app.repositories.flow_assets import insert_asset
 from app.core.database import get_connection
 from app.domain.answer_sheet import AnswerSheetConfigError
-from app.repositories.flow_runtime_state import (
-    advance_downstream,
-    effective_deadline,
-    version_config,
-    version_deadlines,
-)
+from app.domain.node_assets import asset_entries
+from app.domain.node_configuration import REVISION_FIELDS, public_config
 from app.domain.workflow import FlowValidationError, validate_flow_config, validate_flow_draft
 from app.domain.workflow_revision import (
     PublishedNodeMutationError,
     analyze_revision,
-    assert_valid_revision,
     assert_node_ids_present,
+    assert_valid_revision,
 )
 from app.domain.workflow_runtime import node_by_key, pending_node_status
-from app.repositories.branch_state import node_is_ready
-from app.repositories.flow_templates import TemplateMutationError, validate_version_templates
 from app.repositories.answer_sheet_keys import (
     assert_published_answer_keys_unchanged,
     composite_draft_hash,
@@ -38,15 +29,24 @@ from app.repositories.answer_sheet_keys import (
     validate_answer_sheet_key_map,
     validate_publishable_answer_sheet_keys,
 )
-from app.repositories.published_node_parameters import apply_node_parameters, stored_draft
-from app.repositories.flow_content_assets import (
-    ContentAssetError,
-    validate_content_assets,
-)
+from app.repositories.branch_state import node_is_ready
 from app.repositories.flow_announcement_files import (
     AnnouncementFileError,
     validate_announcement_files,
 )
+from app.repositories.flow_assets import insert_asset
+from app.repositories.flow_content_assets import (
+    ContentAssetError,
+    validate_content_assets,
+)
+from app.repositories.flow_runtime_state import (
+    advance_downstream,
+    effective_deadline,
+    version_config,
+    version_deadlines,
+)
+from app.repositories.flow_templates import TemplateMutationError, validate_version_templates
+from app.repositories.published_node_parameters import apply_node_parameters, stored_draft
 from app.repositories.workflow_groups import require_owned_workflow_group
 from app.services.audit_script_catalog import AuditScriptCatalogError, find_audit_script
 from app.services.audit_script_parameters import (
@@ -54,10 +54,9 @@ from app.services.audit_script_parameters import (
     validate_script_params,
 )
 from app.services.node_models import apply_published_node_models, validate_flow_models
-from app.services.security import utc_now_iso
-from app.services.object_storage import get_object_storage, object_key, timestamped_object_name
 from app.services.notification_events import enqueue_published_events
-
+from app.services.object_storage import get_object_storage, object_key, timestamped_object_name
+from app.services.security import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -989,7 +988,8 @@ def save_draft(
         )
         if cursor.rowcount == 0:
             raise KeyError(flow_id)
-        from app.repositories.flow_imports import review_hash, event as import_event
+        from app.repositories.flow_imports import event as import_event
+        from app.repositories.flow_imports import review_hash
         imported = connection.execute("SELECT * FROM flows WHERE id = ?", (flow_id,)).fetchone()
         if imported and imported["authoring_status"] != "NONE" and imported["authoring_approved_hash"] and imported["authoring_approved_hash"] != review_hash(connection, flow_id, config, supplied_keys):
             connection.execute("""UPDATE flows SET authoring_status = 'PENDING_REVIEW', authoring_approved_hash = NULL,
@@ -1402,11 +1402,12 @@ def _migrate_instances(
 
 def publish_flow(
     flow_id: str,
-    teacher_id: int,
+    teacher_id: int | str,
     expected_draft_config_hash: str | None = None,
     expected_current_version_id: str | None = None,
     supplied_config: dict[str, Any] | None = None,
     supplied_answer_sheet_keys: object | None = None,
+    administrator_authorization: dict[str, str] | None = None,
 ) -> dict[str, object]:
     version_id = str(uuid.uuid4())
     now = utc_now_iso()
@@ -1416,6 +1417,34 @@ def publish_flow(
         flow = _owned_flow(connection, flow_id, teacher_id)
         if flow is None:
             raise KeyError(flow_id)
+        if administrator_authorization is not None:
+            from fastapi import HTTPException
+
+            from app.repositories.administrator_roles import (
+                administrator_grant_revision,
+                is_administrator,
+                target_account,
+            )
+
+            user_id = administrator_authorization.get("userId")
+            generation = administrator_authorization.get("userGeneration")
+            expected_role_revision = administrator_authorization.get("roleRevision")
+            if not user_id or not generation or not expected_role_revision:
+                raise ValueError("群发布管理员授权快照无效")
+            try:
+                kind, account = target_account(connection, user_id, generation)
+            except HTTPException as exc:
+                raise ValueError("群发布管理员用户代次已失效") from exc
+            if (account["status"] != "active" or account["must_change_password"]
+                    or not is_administrator(kind, account, connection)):
+                raise ValueError("群发布管理员授权已撤销")
+            current_role_revision = administrator_grant_revision(connection, kind, account)
+            flow_columns = {item["name"] for item in connection.execute("PRAGMA table_info(flows)")}
+            if (current_role_revision != expected_role_revision
+                    or not {"publisher_user_id", "publisher_user_generation"} <= flow_columns
+                    or flow["publisher_user_id"] != user_id
+                    or flow["publisher_user_generation"] != generation):
+                raise ValueError("群发布管理员权限或用户代次已变更，请重新检查授权")
         if flow["status"] == "archived":
             raise ArchivedFlowError("已归档流程不可发布")
         config = supplied_config if supplied_config is not None else json.loads(flow["draft_config"])
@@ -1461,7 +1490,7 @@ def publish_flow(
         snapshot = canonical_json(published_config)
         config_hash = hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
         draft_hash = composite_draft_hash(config, current_keys)
-        from app.repositories.flow_imports import require_approved, mark_published
+        from app.repositories.flow_imports import mark_published, require_approved
         import_id = require_approved(connection, flow_id, config, current_keys)
         if expected_draft_config_hash is not None and expected_draft_config_hash != draft_hash:
             raise DraftRevisionConflictError("草稿已变更，请重新确认修订影响")

@@ -34,14 +34,28 @@ class PublisherModelNotConfigured(RuntimeError):
     pass
 
 
-def _owner_scope(owner: int | dict[str, object]) -> tuple[str, tuple[object, ...], int | None, str | None, str | None]:
+def _owner_scope(owner: int | dict[str, object], connection=None) -> tuple[str, tuple[object, ...], int | None, str | None, str | None]:
     """Return canonical owner predicate plus a legacy teacher adapter."""
     if isinstance(owner, dict):
         user_id = owner.get("userId")
         generation = owner.get("userGeneration")
         account_id = owner.get("accountId", owner.get("id"))
         if isinstance(user_id, str) and user_id and isinstance(generation, str) and generation:
-            legacy = int(account_id) if isinstance(account_id, (int, str)) and str(account_id).isdigit() else None
+            legacy = None
+            # Numeric IDs are compatible only with the verified teacher row.
+            # A different credential namespace must never inherit its cards.
+            if owner.get("accountType") != "student" and isinstance(account_id, (int, str)) and str(account_id).isdigit():
+                own = connection is None
+                db = connection or get_connection()
+                try:
+                    anchor = db.execute(
+                        "SELECT id FROM teacher_accounts WHERE id=? AND user_id=? AND user_generation=? AND status='active'",
+                        (int(account_id), user_id, generation),
+                    ).fetchone()
+                    legacy = int(anchor["id"]) if anchor is not None else None
+                finally:
+                    if own:
+                        db.close()
             return (
                 "(owner_user_id=? AND owner_user_generation=?) OR (owner_user_id IS NULL AND owner_teacher_id=?)",
                 (user_id, generation, legacy), legacy, user_id, generation,
@@ -125,7 +139,7 @@ def list_model_connections(owner_id: int | dict[str, object]) -> dict[str, objec
     from app.services.model_thinking import thinking_profile
     with get_connection() as connection:
         connection.execute("BEGIN")
-        predicate, args, legacy, user_id, generation = _owner_scope(owner_id)
+        predicate, args, legacy, user_id, generation = _owner_scope(owner_id, connection)
         cards = connection.execute(f"SELECT * FROM audit_model_cards WHERE ({predicate}) ORDER BY name, id", args).fetchall()
         from app.services.node_models import model_node_usages
         # Keep usage lookup on the same canonical owner pair used for card
@@ -154,7 +168,7 @@ def save_model_card(card_id: str | None, *, owner_id: int | dict[str, object], v
         connection.execute("BEGIN IMMEDIATE")
         encrypted = ""
         billing = ""
-        owner_predicate, owner_args, legacy_owner, user_id, generation = _owner_scope(owner_id)
+        owner_predicate, owner_args, legacy_owner, user_id, generation = _owner_scope(owner_id, connection)
         if card_id is not None:
             row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({owner_predicate})", (card_id, *owner_args)).fetchone()
             if row is None or row["revision"] != revision:
@@ -201,7 +215,7 @@ def save_model_card(card_id: str | None, *, owner_id: int | dict[str, object], v
 def delete_model_card(card_id: str, revision: int, owner_id: int | dict[str, object]) -> None:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        predicate, args, _, _, _ = _owner_scope(owner_id)
+        predicate, args, _, _, _ = _owner_scope(owner_id, connection)
         row = connection.execute(f"SELECT revision FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
         if row is None or row["revision"] != revision:
             raise ModelConfigConflict("模型卡已被修改或删除，请重新读取")
@@ -233,7 +247,7 @@ def test_model_config(script_id: str, card_id: str | None, owner_id: int | dict[
     if kind is None:
         return {}
     with get_connection() as connection:
-        predicate, args, _, _, _ = _owner_scope(owner_id)
+        predicate, args, _, _, _ = _owner_scope(owner_id, connection)
         row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
         raise PublisherModelNotConfigured("请先选择你自己的可用审核模型卡")
@@ -243,7 +257,7 @@ def test_model_config(script_id: str, card_id: str | None, owner_id: int | dict[
 def owned_model_config(card_id: str, owner_id: int | dict[str, object]) -> dict[str, object]:
     """Resolve a teacher's model for server-side authoring; never serialize credentials."""
     with get_connection() as connection:
-        predicate, args, _, _, _ = _owner_scope(owner_id)
+        predicate, args, _, _, _ = _owner_scope(owner_id, connection)
         row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or not row["encrypted_api_key"] or not row["api_url"] or not row["model"]:
         raise PublisherModelNotConfigured("请先选择你自己的可用模型卡")
@@ -289,7 +303,7 @@ def query_model_balance(card_id: str, revision: int, owner_id: int | dict[str, o
     from cryptography.fernet import InvalidToken
     from app.services.model_balance import fetch_balance
     with get_connection() as connection:
-        predicate, args, _, _, _ = _owner_scope(owner_id)
+        predicate, args, _, _, _ = _owner_scope(owner_id, connection)
         row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or row["revision"] != revision:
         raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")
@@ -330,7 +344,7 @@ def test_model_connection(card_id: str, revision: int, owner_id: int | dict[str,
     from cryptography.fernet import InvalidToken
     from app.services.model_diagnostics import probe_model
     with get_connection() as connection:
-        predicate, args, _, _, _ = _owner_scope(owner_id)
+        predicate, args, _, _, _ = _owner_scope(owner_id, connection)
         row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
     if row is None or row["revision"] != revision:
         raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")
@@ -349,7 +363,7 @@ def discover_models(card_id: str | None, revision: int, vendor: str, api_url: st
     key = api_key.strip()
     if card_id:
         with get_connection() as connection:
-            predicate, args, _, _, _ = _owner_scope(owner_id)
+            predicate, args, _, _, _ = _owner_scope(owner_id, connection)
             row = connection.execute(f"SELECT * FROM audit_model_cards WHERE id = ? AND ({predicate})", (card_id, *args)).fetchone()
         if row is None or row["revision"] != revision:
             raise ModelConfigConflict("模型卡已被修改或删除，请刷新后重试")

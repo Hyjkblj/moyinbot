@@ -31,8 +31,8 @@ export function ProfilePage({ identity, accountType, systemRole = "user", canCon
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   const isTeacher = accountType === "teacher";
-  const admin = systemRole === "system_admin" || identity.role === "super_admin";
-  const roleName = admin ? "系统管理员" : "用户";
+  const admin = systemRole === "system_admin";
+  const roleName = admin ? "管理员" : "用户";
   const accountLabel = "用户编号";
   const accountValue = identity.employeeNo ?? identity.studentNo ?? "—";
   const initial = Array.from(identity.name.trim())[0] ?? "用";

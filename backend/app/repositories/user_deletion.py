@@ -27,7 +27,8 @@ def scope(db, kind, account_id):
     account = db.execute(f'SELECT * FROM {kind}_accounts WHERE id = ?', (account_id,)).fetchone()
     if account is None:
         raise HTTPException(404, detail='用户不存在')
-    if (kind == 'teacher' and account['role'] == 'super_admin') or (kind == 'student' and account['account_kind'] != 'normal'):
+    from app.repositories.administrator_roles import is_administrator
+    if is_administrator(kind, account, db) or (kind == 'student' and account['account_kind'] != 'normal'):
         raise HTTPException(409, detail='系统账号受到保护')
     data = {}
 
@@ -53,6 +54,8 @@ def scope(db, kind, account_id):
         select('flow_roster_entries', 'student_no = ?', (account['student_no'],))
     unified_user = account['user_id'] if 'user_id' in account.keys() else None
     unified_generation = account['user_generation'] if unified_user else None
+    if unified_generation:
+        select('teacher_invitations', 'created_by=?', (f'user:{unified_user}:{unified_generation}',))
     unified_schema = unified_generation and any(
         row['name'] == 'publisher_user_id' for row in db.execute('PRAGMA table_info(flows)')
     )
@@ -200,10 +203,29 @@ def _combined_digest(sql_digest, json_digest):
     return hashlib.sha256((sql_digest + ":" + json_digest).encode()).hexdigest()
 
 
-def preview(kind, account_id):
+def _management_target(db, kind, account_id, user_id, generation, management_record):
+    if management_record is not None:
+        from app.services.user_identity import recheck_user_session, require_management_capability
+        require_management_capability(recheck_user_session(db, management_record), "account.manage")
+    if user_id is not None or generation is not None or management_record is not None:
+        from app.repositories.administrator_roles import target_account
+        if user_id is None and generation is None:
+            account = db.execute(f'SELECT user_id,user_generation FROM {kind}_accounts WHERE id=?', (account_id,)).fetchone()
+            if account is None:
+                raise HTTPException(404, '用户不存在')
+            user_id, generation = account['user_id'], account['user_generation']
+        if not user_id or not generation:
+            raise HTTPException(409, '目标用户缺少规范身份映射')
+        target_kind, row = target_account(db, user_id, generation)
+        if (target_kind, row["id"]) != (kind, account_id):
+            raise HTTPException(409, "目标账号已变化")
+
+
+def preview(kind, account_id, *, user_id=None, user_generation=None, management_record=None):
     from app.core.extension_migration import deletion_summary
     with get_connection() as db:
         db.execute('BEGIN')
+        _management_target(db, kind, account_id, user_id, user_generation, management_record)
         account, data = scope(db, kind, account_id)
         result = summarize(account, data, kind)
     extension = deletion_summary(kind, account_id)
@@ -213,35 +235,53 @@ def preview(kind, account_id):
     return result
 
 
-def start(kind, account_id, confirmation, digest, remove_allowlist):
+def start(kind, account_id, confirmation, digest, remove_allowlist, *, user_id=None, user_generation=None, management_record=None):
     from app.core.extension_migration import deletion_summary, freeze_subject, purge_subject
     from app.core.extension_state import checkpoint_state
     with get_connection() as db:
         db.execute('BEGIN')
+        _management_target(db, kind, account_id, user_id, user_generation, management_record)
         account, data = scope(db, kind, account_id)
         summary = summarize(account, data, kind)
+        target_pair = (account['user_id'], account['user_generation'])
+        from app.core.extension_state import subject_key
+        expected_subject = subject_key(kind, account_id, db, allow_frozen=True, allow_inactive=True)
     extension = deletion_summary(kind, account_id)
     if confirmation != summary['account'] or digest != _combined_digest(summary['digest'], extension['digest']):
         raise HTTPException(409, detail='确认账号不匹配或关联数据已变化，请重新预览')
     spec = {'sqlDigest': summary['digest'], 'removeAllowlist': bool(remove_allowlist), 'jobId': str(uuid.uuid4())}
-    subject = freeze_subject(kind, account_id, spec)
-    result = delete_frozen_sql(subject, spec)
+    spec.update(userId=target_pair[0], userGeneration=target_pair[1])
+    if management_record is not None:
+        spec['auditActor'] = f"user:{management_record['userId']}:{management_record['userGeneration']}"
+    from app.core.extension_state import StateConflict
+    try:
+        subject = freeze_subject(kind, account_id, spec, expected_subject=expected_subject,
+                                 user_id=target_pair[0], user_generation=target_pair[1],
+                                 management_record=management_record)
+    except (StateConflict, ValueError) as exc:
+        raise HTTPException(409, detail='管理权限或目标用户已变化，请重新预览') from exc
+    result = delete_frozen_sql(subject, spec, management_record=management_record)
     purge_subject(subject)
     checkpoint_state(compact_deleted=True)
     return result
 
 
-def delete_frozen_sql(subject, spec):
+def delete_frozen_sql(subject, spec, *, management_record=None):
     from app.core.extension_state import subject_identity, subject_key
     kind, account_id = subject_identity(subject)
     with get_connection() as db:
         db.execute('BEGIN IMMEDIATE')
+        if management_record is not None:
+            from app.repositories.administrator_roles import management_actor
+            management_actor(db, management_record)
         existing = db.execute(f'SELECT id FROM {kind}_accounts WHERE id=?', (account_id,)).fetchone()
         if existing is None:
             return {'id': spec['jobId'], 'status': 'pending'}
         if subject_key(kind, account_id, db, allow_frozen=True, allow_inactive=True) != subject:
             raise HTTPException(409, detail='原账号代次已改变，拒绝删除新账号')
         account, data = scope(db, kind, account_id)
+        if 'userId' in spec and (account['user_id'], account['user_generation']) != (spec['userId'], spec['userGeneration']):
+            raise HTTPException(409, detail='目标用户代次已变化，拒绝删除')
         summary = summarize(account, data, kind)
         if summary['digest'] != spec['sqlDigest']:
             raise HTTPException(409, detail='关联数据已变化，账号已冻结，请重新预览后确认删除')
@@ -265,4 +305,9 @@ def delete_frozen_sql(subject, spec):
             db.execute('DELETE FROM registration_allowlist WHERE student_no=?', (summary['account'],))
         db.execute('INSERT INTO user_deletion_jobs(id,status,keys_json,created_at) VALUES (?,?,?,?)',
             (spec['jobId'], 'pending', json.dumps(summary['keys']), utc_now_iso()))
+        if spec.get('auditActor'):
+            db.execute("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) "
+                       "VALUES (?,'user_deleted','user',?,?,?)", (spec['auditActor'], spec.get('userId'),
+                       json.dumps({'userId': spec.get('userId'), 'userGeneration': spec.get('userGeneration'),
+                                   'jobId': spec['jobId']}), utc_now_iso()))
     return {'id': spec['jobId'], 'status': 'pending'}

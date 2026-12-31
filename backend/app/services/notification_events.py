@@ -7,15 +7,15 @@ does not read AstrBot state.  Delivery is handled by the AstrBot worker.
 from __future__ import annotations
 
 import asyncio
-import logging
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from app.repositories.flow_roster import student_roster_match_sql
 from app.core.database import get_connection
 from app.repositories.bot_outbox import enqueue_event, enqueue_event_for_user
+from app.repositories.flow_roster import student_roster_match_sql
 from app.repositories.flow_runtime_state import effective_deadline
 
 logger = logging.getLogger(__name__)
@@ -31,8 +31,10 @@ _ACTIVE_NODE_STATUSES = {
 
 
 def _apply_affect_best_effort(
-    account_id: int,
+    account_id: int | None,
     *,
+    user_id: str | None = None,
+    user_generation: str | None = None,
     event_type: str,
     source_ref: str,
     reason: dict[str, Any],
@@ -45,11 +47,27 @@ def _apply_affect_best_effort(
     """
     from app.core.extension_state import subject_key
     def append(conn):
-        subject = subject_key("student", account_id, conn)
+        if user_id is not None or user_generation is not None:
+            rows = conn.execute(
+                """SELECT 'student' AS kind,id FROM student_accounts
+                   WHERE user_id=? AND user_generation=? AND status='active' AND account_kind='normal'
+                   UNION ALL SELECT 'teacher' AS kind,id FROM teacher_accounts
+                   WHERE user_id=? AND user_generation=? AND status='active'""",
+                (user_id, user_generation, user_id, user_generation),
+            ).fetchall()
+            if len(rows) != 1:
+                raise ValueError("表达状态目标用户代次已失效")
+            subject = subject_key(rows[0]["kind"], rows[0]["id"], conn)
+        else:
+            subject = subject_key("student", account_id, conn)
+        from app.repositories.bot_outbox import _canonical_subject
+
+        pair = _canonical_subject(subject, conn)
         key = hashlib.sha256(json.dumps([subject,event_type,source_ref]).encode()).hexdigest()
         if conn.execute("SELECT 1 FROM audit_logs WHERE action='extension.affect' AND entity_type='bot_event' AND entity_id=?", (key,)).fetchone():
             return
-        value = {"subjectKey": subject, "eventType": event_type, "sourceRef": source_ref, "reason": reason}
+        value = {"subjectKey": subject, "canonicalSubject": pair,
+                 "eventType": event_type, "sourceRef": source_ref, "reason": reason}
         conn.execute("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,after_data,created_at) VALUES ('system','extension.affect','bot_event',?,?,?)",
             (key, json.dumps(value, ensure_ascii=False), datetime.now(UTC).isoformat()))
     if connection is not None:
@@ -114,10 +132,12 @@ def enqueue_published_events(
             event = enqueue_event_for_user("published", f"published:{flow_version_id}:{user_id}:{generation}", user_id, generation, payload, connection=connection)
         if event.get("created"):
             created += 1
-        if account_id is not None:
-            _apply_affect_best_effort(account_id, event_type="published",
-                source_ref=f"published:{flow_version_id}:{account_id}",
-                reason={"flowId": flow_id, "flowVersionId": flow_version_id}, connection=connection)
+        _apply_affect_best_effort(account_id, event_type="published",
+            user_id=user_id if account_id is None else None,
+            user_generation=generation if account_id is None else None,
+            source_ref=(f"published:{flow_version_id}:{account_id}" if account_id is not None
+                        else f"published:{flow_version_id}:{user_id}:{generation}"),
+            reason={"flowId": flow_id, "flowVersionId": flow_version_id}, connection=connection)
     return created
 
 
@@ -172,6 +192,11 @@ def enqueue_review_event(
         _apply_affect_best_effort(int(row["student_account_id"]), event_type="approved" if status == "approved" else "review_rejected", source_ref=business_key, reason={"submissionId": submission_id, "status": status}, connection=connection)
     else:
         enqueue_event_for_user(event_type, business_key, row["receiver_user_id"], row["receiver_user_generation"], payload, connection=connection)
+        _apply_affect_best_effort(None, user_id=row["receiver_user_id"],
+            user_generation=row["receiver_user_generation"],
+            event_type="approved" if status == "approved" else "review_rejected",
+            source_ref=business_key, reason={"submissionId": submission_id, "status": status},
+            connection=connection)
     return True
 
 
@@ -245,12 +270,13 @@ def generate_deadline_events(now: datetime | None = None) -> int:
                 event = enqueue_event_for_user(event_type, business_key, row["receiver_user_id"], row["receiver_user_generation"], payload, connection=connection)
             if event.get("created"):
                 created += 1
-            if row["student_account_id"] is not None:
-                _apply_affect_best_effort(int(row["student_account_id"]),
-                    event_type="overdue" if window == "overdue" else "due_soon",
-                    source_ref=business_key,
-                    reason={"nodeInstanceId": row["node_instance_id"], "deadlineAt": deadline,
-                            "window": window, "overdueHours": max(0.0, -remaining / 3600.0)}, connection=connection)
+            _apply_affect_best_effort(row["student_account_id"],
+                user_id=row["receiver_user_id"] if row["student_account_id"] is None else None,
+                user_generation=row["receiver_user_generation"] if row["student_account_id"] is None else None,
+                event_type="overdue" if window == "overdue" else "due_soon",
+                source_ref=business_key,
+                reason={"nodeInstanceId": row["node_instance_id"], "deadlineAt": deadline,
+                        "window": window, "overdueHours": max(0.0, -remaining / 3600.0)}, connection=connection)
     return created
 
 

@@ -257,7 +257,7 @@ def _issue_password_session(
         if kind == "teacher":
             token = create_teacher_session(int(current["id"]), auth_method="password", connection=connection)
         else:
-            token = create_student_session(connection, int(current["id"]))
+            token = create_student_session(connection, int(current["id"]), auth_method="password")
         row = browser_credential(connection, kind, token)
         if row is None:
             raise RuntimeError("新会话未能建立")
@@ -411,7 +411,7 @@ def register(
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="该学号已注册") from exc
 
-    token = create_session(student_id)
+    token = create_session(student_id, auth_method="password")
     replace_browser_session(response, request, "student", token)
     return {
         "id": student_id,
@@ -484,7 +484,7 @@ def change_student_password(
             "DELETE FROM student_sessions WHERE student_account_id = ?",
             (int(row["id"]),),
         )
-        token = create_student_session(connection, int(row["id"]))
+        token = create_student_session(connection, int(row["id"]), auth_method="password")
 
     set_session_cookie(response, token)
     return {
@@ -534,7 +534,7 @@ def accept_invitation(
         if str(exc) == INVALID_INVITATION_MESSAGE:
             raise HTTPException(status_code=404, detail=INVALID_INVITATION_MESSAGE) from exc
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    session_token = create_teacher_session(int(identity["id"]))
+    session_token = create_teacher_session(int(identity["id"]), auth_method="password")
     replace_browser_session(response, request, "teacher", session_token)
     return identity
 

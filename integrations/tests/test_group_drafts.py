@@ -140,6 +140,61 @@ def test_pending_task_can_be_queried_without_redownloading_or_creating(group_cre
     plugin.group_file_reader.recent_files.assert_not_awaited()
 
 
+def test_explicit_publish_uses_task_id_and_does_not_read_attachment(group_creator):
+    plugin = group_creator
+    plugin.client.publish_group_draft = AsyncMock(return_value={
+        "id": TASK_ID, "status": "published", "fileName": "年鉴表.docx", "className": "24软件3班",
+    })
+    result = replies(plugin, event("发布 " + TASK_ID))[-1]
+    assert "已正式发布「年鉴表（24软件3班）」" in result
+    assert TASK_ID not in result and FLOW_ID not in result
+    plugin.client.publish_group_draft.assert_awaited_once()
+    assert plugin.client.publish_group_draft.await_args.args[1:] == (
+        TASK_ID, "test-adapter", "group-a",
+    )
+    plugin.client.create_group_draft.assert_not_awaited()
+    plugin.group_file_reader.recent_files.assert_not_awaited()
+
+
+def test_publish_requires_an_explicit_task_id(group_creator):
+    plugin = group_creator
+    plugin.client.publish_group_draft = AsyncMock()
+    result = replies(plugin, event("发布 年鉴表"))[-1]
+    assert "没有匹配的待发布草稿" in result
+    plugin.client.publish_group_draft.assert_not_awaited()
+    plugin.client.create_group_draft.assert_not_awaited()
+
+
+def test_publish_by_filename_resolves_one_current_group_draft(group_creator):
+    plugin = group_creator
+    plugin.client.group_draft_tasks.return_value = {"tasks": [
+        {"id": TASK_ID, "status": "draft_ready", "fileName": "年鉴表.docx", "className": "24软件3班"},
+        {"id": "88ac3282-5eac-47d1-9ab7-7b17299894a4", "status": "failed",
+         "fileName": "旧通知.docx", "className": "24软件2班"},
+    ]}
+    plugin.client.publish_group_draft = AsyncMock(return_value={
+        "id": TASK_ID, "status": "published", "fileName": "年鉴表.docx", "className": "24软件3班",
+    })
+    result = replies(plugin, event("发布 24软件3班"))[-1]
+    assert "已正式发布「年鉴表（24软件3班）」" in result
+    assert TASK_ID not in result
+    plugin.client.publish_group_draft.assert_awaited_once()
+    assert plugin.client.publish_group_draft.await_args.args[1:] == (TASK_ID, "test-adapter", "group-a")
+
+
+def test_publish_by_filename_requires_unambiguous_draft(group_creator):
+    plugin = group_creator
+    plugin.client.publish_group_draft = AsyncMock()
+    plugin.client.group_draft_tasks.return_value = {"tasks": [
+        {"id": TASK_ID, "status": "draft_ready", "fileName": "通知一.docx", "className": "24软件3班"},
+        {"id": "88ac3282-5eac-47d1-9ab7-7b17299894a4", "status": "draft_ready",
+         "fileName": "通知二.docx", "className": "24软件3班"},
+    ]}
+    result = replies(plugin, event("发布 24软件3班"))[-1]
+    assert "匹配到多个待发布草稿" in result
+    plugin.client.publish_group_draft.assert_not_awaited()
+
+
 def test_status_query_can_filter_by_file_and_keep_legacy_uuid_support(group_creator):
     plugin = group_creator
     plugin.client.group_draft_tasks.return_value = {"tasks": [

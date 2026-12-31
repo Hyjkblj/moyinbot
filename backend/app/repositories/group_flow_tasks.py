@@ -43,41 +43,78 @@ def _scope(scope: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def _teacher(teacher_id: int, expected: str | None = None, connection=None) -> str:
+def _administrator_account(anchor, connection):
+    if isinstance(anchor, str) and anchor.startswith("u_"):
+        matches = []
+        for kind in ("student", "teacher"):
+            row = connection.execute(f"SELECT * FROM {kind}_accounts WHERE user_id=?", (anchor,)).fetchone()
+            if row is not None:
+                matches.append((kind, row))
+        if len(matches) != 1:
+            raise GroupFlowError("管理员主体映射不唯一或已失效")
+        return matches[0]
+    row = connection.execute("SELECT * FROM teacher_accounts WHERE id=?", (int(anchor),)).fetchone()
+    return "teacher", row
+
+
+def _teacher(teacher_id: int | str, expected: str | None = None, connection=None) -> str:
+    from app.repositories.administrator_roles import is_administrator
+    from app.repositories.users import resolve_mapping
+
     own = connection is None
-    connection = connection or get_connection()
+    db = connection or get_connection()
     try:
-        try:
-            subject = subject_key("teacher", int(teacher_id), connection=connection)
-        except ValueError as exc:
-            raise GroupFlowError("经办教师已失效") from exc
-        row = connection.execute("SELECT must_change_password, role FROM teacher_accounts WHERE id=?", (teacher_id,)).fetchone()
-        if (row is None or row[0] or row[1] not in {"teacher", "super_admin"}
-                or (expected is not None and subject != expected)):
-            raise GroupFlowError("经办教师已失效或需先修改初始密码")
+        kind, row = _administrator_account(teacher_id, db)
+        if row is None or not is_administrator(kind, row, db) or row["must_change_password"]:
+            raise GroupFlowError("经办管理员已失效或需先修改初始密码")
+        subject = subject_key(kind, row["id"], connection=db)
+        if expected is not None and expected != subject:
+            raise GroupFlowError("管理员账号代次已变化")
+        if not row["user_id"] or not row["user_generation"]:
+            raise GroupFlowError("管理员尚未完成统一身份映射")
+        resolve_mapping(row["user_id"], row["user_generation"], subject)
         return subject
+    except (ValueError, KeyError, TypeError) as exc:
+        raise GroupFlowError("经办管理员身份已失效") from exc
     finally:
         if own:
-            connection.close()
+            db.close()
 
 
-def _teacher_pair(teacher_id: int, connection=None) -> tuple[str | None, str | None]:
-    """Return the canonical owner pair for a legacy teacher grant."""
+def _teacher_pair(teacher_id: int | str, connection=None) -> tuple[str | None, str | None]:
     own = connection is None
-    connection = connection or get_connection()
+    db = connection or get_connection()
     try:
-        columns = {row["name"] for row in connection.execute("PRAGMA table_info(teacher_accounts)")}
-        if not {"user_id", "user_generation"} <= columns:
-            return None, None
-        row = connection.execute(
-            "SELECT user_id,user_generation FROM teacher_accounts WHERE id=?", (int(teacher_id),)
-        ).fetchone()
-        if row is None:
-            return None, None
-        return row["user_id"], row["user_generation"]
+        _, row = _administrator_account(teacher_id, db)
+        return (row["user_id"], row["user_generation"]) if row else (None, None)
     finally:
         if own:
-            connection.close()
+            db.close()
+
+
+def _administrator_grant_revision(teacher_id: int | str, connection) -> str:
+    """Fence a group grant to the exact administrator-role grant generation."""
+    from app.repositories.administrator_roles import administrator_grant_revision
+
+    kind, row = _administrator_account(teacher_id, connection)
+    if row is None:
+        raise GroupFlowError("经办管理员已失效")
+    revision = administrator_grant_revision(connection, kind, row)
+    if not revision:
+        raise GroupFlowError("经办管理员授权已撤销")
+    return revision
+
+
+def _sender_binding(scope, user_id, generation):
+    from app.services.bot_integration import BotBindingError, resolve_binding
+
+    try:
+        binding = resolve_binding(corp_id=scope["channelId"], platform="wecom_ai_bot", wecom_user_id=scope["senderId"])
+    except BotBindingError as exc:
+        raise GroupFlowError("群发送者须先绑定当前管理员账号") from exc
+    if (binding["moyinUserId"], binding["moyinUserGeneration"]) != (user_id, generation):
+        raise GroupFlowError("群发送者绑定与经办管理员不一致")
+    return binding
 
 
 def _canonical_teacher(teacher_id: int, user_id=None, user_generation=None, connection=None):
@@ -94,13 +131,24 @@ def _grant(scope, class_name: str | None = None, *, expected_revision=None, conn
     scope = _scope(scope)
     grant = current_state().get(GRANTS + _hash(scope))
     if grant is None or not grant.get("enabled"):
-        raise GroupFlowError("当前群发送者尚未获得创建流程授权，请由经办教师配置")
+        raise GroupFlowError("当前群发送者尚未获得创建流程授权，请由经办管理员配置")
     if expected_revision is not None and grant["revision"] != expected_revision:
         raise GroupFlowError("群创建授权已变更，请重新发起")
     _teacher(grant["teacherId"], grant["teacherSubject"], connection)
+    if connection is None:
+        with get_connection() as db:
+            role_revision = _administrator_grant_revision(grant["teacherId"], db)
+    else:
+        role_revision = _administrator_grant_revision(grant["teacherId"], connection)
+    if grant.get("administratorGrantRevision") != role_revision:
+        raise GroupFlowError("管理员授权已撤销或重新授予，群创建授权需重新配置")
     user_id, generation = _canonical_teacher(grant["teacherId"], connection=connection)
     if (grant.get("teacherUserId"), grant.get("teacherUserGeneration")) != (user_id, generation):
         raise GroupFlowError("群任务授权主体或用户代次已变化，请重新配置")
+    binding = _sender_binding(scope, user_id, generation)
+    if (grant.get("bindingId"), grant.get("bindingGeneration"), grant.get("boundAt")) != (
+            binding["bindingId"], binding["bindingGeneration"], binding["boundAt"]):
+        raise GroupFlowError("群授权的绑定已变化，请管理员重新配置")
     if class_name is not None and class_name not in grant["classNames"]:
         raise GroupFlowError("该班级不在当前发送者的授权范围内")
     return grant
@@ -118,8 +166,9 @@ def _public(task):
 
 
 @command
-def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], enabled: bool = True,
-              *, user_id: str | None = None, user_generation: str | None = None):
+def set_grant(teacher_id: int | str, scope: dict[str, str], class_names: list[str], enabled: bool = True,
+              *, user_id: str | None = None, user_generation: str | None = None,
+              management_record: dict | None = None):
     scope = _scope(scope)
     subject = _teacher(teacher_id)
     canonical_id, canonical_generation = _canonical_teacher(
@@ -131,25 +180,49 @@ def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], en
     classes = sorted({name.strip() for name in class_names})
     key = GRANTS + _hash(scope)
     existing = current_state().get(key)
-    if existing is not None and existing["teacherSubject"] != subject:
-        raise GroupFlowError("该来源授权属于其他教师，不能覆盖")
+    if enabled and existing is not None and existing["teacherSubject"] != subject:
+        raise GroupFlowError("该来源授权属于其他管理员，不能覆盖")
+    if not enabled and existing is None:
+        raise GroupFlowError("群创建授权不存在，无需停用")
     if enabled:
         with get_connection() as connection:
             available = {item["className"] for item in _roster_classes(connection)}
         if not set(classes).issubset(available):
             raise GroupFlowError("所选班级没有当前有效已注册学生，请先核对系统名单")
     with get_connection() as connection:
+        connection.execute("BEGIN")
+        if management_record is not None:
+            from fastapi import HTTPException
+
+            from app.repositories.administrator_roles import management_actor
+            try:
+                actor = management_actor(connection, management_record)
+            except HTTPException as exc:
+                raise GroupFlowError("管理会话或权限已变化，请重新登录") from exc
+            if actor != f"user:{canonical_id}:{canonical_generation}":
+                raise GroupFlowError("管理会话与授权用户不一致")
+        _teacher(teacher_id, subject, connection=connection)
         current_id, current_generation = _canonical_teacher(teacher_id, connection=connection)
         if (current_id, current_generation) != (canonical_id, canonical_generation):
             raise GroupFlowError("经办用户代次已变化")
-    result = {**scope, "teacherId": int(teacher_id), "teacherUserId": canonical_id,
+        admin_grant_revision = _administrator_grant_revision(teacher_id, connection)
+    binding = _sender_binding(scope, canonical_id, canonical_generation) if enabled else None
+    result = {**scope, "bindingId": binding["bindingId"] if binding else None,
+              "bindingGeneration": binding["bindingGeneration"] if binding else None,
+              "boundAt": binding["boundAt"] if binding else None,
+              "teacherId": teacher_id, "teacherUserId": canonical_id,
               "teacherUserGeneration": canonical_generation,
               "teacherSubject": subject, "subjectKey": subject,
+              "administratorGrantRevision": admin_grant_revision,
               "classNames": classes, "enabled": bool(enabled), "revision": uuid.uuid4().hex,
               "updatedAt": utc_now_iso()}
+    if not enabled:
+        # Revoking a stale grant must never silently transfer its ownership.
+        result = {**existing, "enabled": False, "revision": result["revision"],
+                  "updatedAt": result["updatedAt"]}
     current_state().put(key, result)
     current_state().put("pendingAudits/" + uuid.uuid4().hex, {
-        "actorId": str(teacher_id), "action": "group_flow_grant_changed", "entityId": _hash(scope),
+        "actorId": f"user:{canonical_id}:{canonical_generation}", "action": "group_flow_grant_changed", "entityId": _hash(scope),
         "subjectKey": subject, "at": utc_now_iso(),
         "details": {"enabled": bool(enabled), "classNames": classes, **scope},
     })
@@ -157,14 +230,28 @@ def set_grant(teacher_id: int, scope: dict[str, str], class_names: list[str], en
 
 
 @command
-def list_grants(teacher_id: int, *, user_id: str | None = None, user_generation: str | None = None):
+def list_grants(teacher_id: int | str, *, user_id: str | None = None, user_generation: str | None = None):
     subject = _teacher(teacher_id)
     canonical_id, canonical_generation = _canonical_teacher(
         teacher_id, user_id=user_id, user_generation=user_generation)
-    return [{k: v for k, v in grant.items() if k not in {"teacherSubject", "subjectKey"}}
-            for _, grant in current_state().scan(GRANTS)
-            if (grant.get("teacherUserId"), grant.get("teacherUserGeneration"))
-            == (canonical_id, canonical_generation) and grant.get("teacherSubject") == subject]
+    result = []
+    for _, grant in current_state().scan(GRANTS):
+        if grant.get("teacherSubject") != subject:
+            continue
+        stored_pair = (grant.get("teacherUserId"), grant.get("teacherUserGeneration"))
+        if stored_pair not in {(None, None), (canonical_id, canonical_generation)}:
+            continue
+        item = {k: v for k, v in grant.items() if k not in {"teacherSubject", "subjectKey"}}
+        item["authorizationStatus"] = "disabled"
+        if grant.get("enabled"):
+            try:
+                _grant({field: grant.get(field) for field in SCOPE_FIELDS})
+            except GroupFlowError as exc:
+                item.update(authorizationStatus="requires_reconfiguration", authorizationReason=str(exc))
+            else:
+                item["authorizationStatus"] = "active"
+        result.append(item)
+    return result
 
 
 @command
@@ -289,7 +376,7 @@ def claim_task():
         try:
             _grant(task, task["className"], expected_revision=task["grantRevision"])
         except ValueError:
-            task.update(status="failed", error="创建授权或经办教师已失效，请重新配置后发起", updatedAt=utc_now_iso())
+            task.update(status="failed", error="创建授权或经办管理员已失效，请重新配置后发起", updatedAt=utc_now_iso())
             current_state().put(key, task)
             continue
         token = uuid.uuid4().hex
@@ -330,7 +417,7 @@ def _native_config(task, text, asset_id):
     return {"nodes": [
         {**common, "id": "read-notice", "kind": "announcement", "title": "阅读通知与下载原文", "x": 220, "y": 100,
          "requirement": text + f"\n\n原始通知附件：[{filename}](asset://{asset_id})"
-                        + "\n\n群内创建要求（教师发布前核对；固定结构以外的要求未自动应用）：\n"
+                        + "\n\n群内创建要求（管理员发布前核对；固定结构以外的要求未自动应用）：\n"
                         + _escape_notice(task["instruction"])},
         {**common, "id": "submit-file", "kind": "file", "title": "上传本人填写文件", "x": 220, "y": 400,
          "requirement": "请阅读上一步通知，按要求填写后上传本人文件。原始通知不作为你的提交记录。",
@@ -385,8 +472,8 @@ def commit_draft(task_id: str, token: str, text: str):
                 raise GroupFlowError("先前创建的草稿已被删除，不会自动恢复，请重新发起")
             now = utc_now_iso()
             title = f"{PurePosixPath(task['fileName']).stem[:65]}（{task['className'][:30]}）-{task_id[:8]}"
-            description = ("群文档生成草稿，待教师核对后发布。截止时间未自动设置；文件格式 PDF/DOCX、5 MiB 为待核对默认值。"
-                           "完整群内创建要求保留在阅读通知节点末尾，须由教师逐项核对。")
+            description = ("群文档生成草稿，待管理员核对后发布。截止时间未自动设置；文件格式 PDF/DOCX、5 MiB 为待核对默认值。"
+                           "完整群内创建要求保留在阅读通知节点末尾，须由管理员逐项核对。")
             if has_publisher_identity:
                 connection.execute(
                     """INSERT INTO flows
@@ -406,7 +493,8 @@ def commit_draft(task_id: str, token: str, text: str):
                          storage_key=task["storageKey"], original_name=task["fileName"], content_type=task["mediaType"],
                          size_bytes=task["sizeBytes"], sha256=task["sha256"], etag=task["etag"],
                          created_by=teacher_id, created_at=now)
-            roster, changes = import_roster_transaction(connection, flow_id, teacher_id, [], "群任务班级选择",
+            roster, changes = import_roster_transaction(connection, flow_id, {"accountId": teacher_id,
+                                                         "userId": task["teacherUserId"], "userGeneration": task["teacherUserGeneration"]}, [], "群任务班级选择",
                                                          class_names=[task["className"]])
             student_count = roster["activeCount"]
             connection.execute(
@@ -423,5 +511,50 @@ def commit_draft(task_id: str, token: str, text: str):
     task.pop("leaseToken", None)
     task.pop("leaseUntil", None)
     task.pop("error", None)
+    current_state().put(PREFIX + task_id, task)
+    return _public(task)
+
+
+@command
+def publish_draft(task_id: str, scope: dict[str, str]):
+    """Explicitly publish a reviewed group draft after a second authorization check."""
+    task = _owned_task(task_id, scope)
+    status = task.get("status")
+    if status not in {"draft_ready", "published"}:
+        raise GroupFlowError("当前群任务尚未生成可发布草稿")
+    grant = _grant(scope, task["className"], expected_revision=task["grantRevision"])
+    # SQL publication commits before this JSON owner command acknowledges the
+    # task state. If that acknowledgement is lost, reconcile the existing
+    # published version instead of attempting a second publish with a stale
+    # expected version baseline.
+    with get_connection() as connection:
+        published = connection.execute(
+            """SELECT v.id FROM flows f JOIN flow_versions v ON v.flow_id=f.id
+               WHERE f.id=? AND f.owner_id=? AND f.kind='normal'
+                 AND f.status='published' AND v.status='published'
+               ORDER BY v.version_no DESC LIMIT 1""",
+            (task["flowId"], str(task["teacherId"])),
+        ).fetchone()
+    if published is not None:
+        task.update(status="published", flowVersionId=published["id"], updatedAt=utc_now_iso())
+        task.pop("error", None)
+        current_state().put(PREFIX + task_id, task)
+        return _public(task)
+    if status == "published":
+        raise GroupFlowError("任务发布回执与正式版本不一致，请管理员核对流程")
+    try:
+        from app.repositories.workflows import publish_flow
+
+        result = publish_flow(
+            task["flowId"], task["teacherId"],
+            administrator_authorization={
+                "userId": task["teacherUserId"],
+                "userGeneration": task["teacherUserGeneration"],
+                "roleRevision": grant["administratorGrantRevision"],
+            },
+        )
+    except (KeyError, ValueError) as exc:
+        raise GroupFlowError("草稿发布校验未通过，流程仍保持草稿状态") from exc
+    task.update(status="published", flowVersionId=result.get("flowVersionId"), updatedAt=utc_now_iso())
     current_state().put(PREFIX + task_id, task)
     return _public(task)

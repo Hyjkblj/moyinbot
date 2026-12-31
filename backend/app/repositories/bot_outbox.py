@@ -9,7 +9,13 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.database import get_connection
-from app.core.extension_state import command, current_state, subject_key, subject_identity, validate_subject
+from app.core.extension_state import (
+    command,
+    current_state,
+    subject_identity,
+    subject_key,
+    validate_subject,
+)
 
 RETRY_BASE_SECONDS = 30
 RETRY_MAX_SECONDS = 6 * 60 * 60
@@ -33,25 +39,35 @@ def _event_key(subject, event_type, business_key):
     return hashlib.sha256(json.dumps([subject, event_type, business_key], separators=(",", ":")).encode()).hexdigest()
 
 
+def _canonical_subject(subject, connection):
+    role, number = subject_identity(subject)
+    if subject_key(role, number, connection) != subject:
+        return None
+    row = connection.execute(f"SELECT user_id,user_generation FROM {role}_accounts WHERE id=?", (number,)).fetchone()
+    return {"userId": row["user_id"], "userGeneration": row["user_generation"]} if row and row["user_id"] and row["user_generation"] else None
+
+
+def _canonical_current(value):
+    pair = value.get("canonicalSubject")
+    if pair is None:
+        return True
+    from app.repositories.users import resolve_user_subject
+    try:
+        return resolve_user_subject(pair["userId"], pair["userGeneration"])["subjectKey"] == value["subjectKey"]
+    except (ValueError, KeyError):
+        return False
+
+
 def _public(event_id, value):
     role, number = subject_identity(value["subjectKey"])
     lease = value.get("lease", {})
     canonical = {}
-    try:
-        with get_connection() as connection:
-            row = connection.execute(
-                f"SELECT user_id,user_generation FROM {role}_accounts WHERE id=?",
-                (number,),
-            ).fetchone()
-        if row is not None and row["user_id"] and row["user_generation"]:
-            canonical = {
-                "moyin_user_id": str(row["user_id"]),
-                "moyin_user_generation": str(row["user_generation"]),
-            }
-    except Exception:
-        # JSON outbox reads must remain available during an older schema
-        # bootstrap. The subject key still carries the account-generation fence.
-        canonical = {}
+    pair = value.get("canonicalSubject")
+    if isinstance(pair, dict) and pair.get("userId") and pair.get("userGeneration"):
+        canonical = {
+            "moyin_user_id": pair["userId"],
+            "moyin_user_generation": pair["userGeneration"],
+        }
     return {"id": event_id, "event_type": value["eventType"], "business_key": value["businessKey"],
         "account_role": role, "account_id": number, "payload": value["payload"], "status": value["status"],
         "subject_key": value["subjectKey"], **canonical,
@@ -74,7 +90,8 @@ def enqueue_event(event_type, business_key, account_role, account_id, payload, *
         existing = connection.execute("SELECT id FROM audit_logs WHERE action = 'extension.notification' AND entity_type = 'bot_event' AND entity_id = ? LIMIT 1", (key,)).fetchone()
         if existing is None:
             event = {"subjectKey": subject, "eventType": event_type, "businessKey": business_key,
-                "payload": payload, "availableAt": _iso(available_at or _now()), "maxAttempts": max_attempts}
+                "payload": payload, "availableAt": _iso(available_at or _now()), "maxAttempts": max_attempts,
+                "canonicalSubject": _canonical_subject(subject, connection)}
             connection.execute("INSERT INTO audit_logs (actor_id,action,entity_type,entity_id,after_data,created_at) VALUES ('system','extension.notification','bot_event',?,?,?)",
                 (key, json.dumps(event, ensure_ascii=False, separators=(",", ":")), now))
         return {"id": key, "created_at": now, "updated_at": now, "created": existing is None}
@@ -109,7 +126,7 @@ def enqueue_event_for_user(event_type, business_key, user_id, user_generation, p
     )
 
 
-def _insert(subject, event_type, business_key, payload, available_at=None, max_attempts=8, event_id=None):
+def _insert(subject, event_type, business_key, payload, available_at=None, max_attempts=8, event_id=None, canonical_subject=None):
     tx = current_state()
     validate_subject(subject)
     dedupe = _event_key(subject, event_type, business_key)
@@ -125,6 +142,7 @@ def _insert(subject, event_type, business_key, payload, available_at=None, max_a
     value = {"subjectKey": subject, "eventType": event_type, "businessKey": business_key,
         "payload": payload, "status": "pending", "attempts": 0,
         "nextAttemptAt": available_at or now, "createdAt": now, "updatedAt": now}
+    value["canonicalSubject"] = canonical_subject
     if max_attempts != 8:
         value["maxAttempts"] = max_attempts
     tx.put("outbox/" + event_id, value)
@@ -133,7 +151,10 @@ def _insert(subject, event_type, business_key, payload, available_at=None, max_a
 
 @command
 def enqueue_json_event(event_type, business_key, account_role, account_id, payload, *, available_at=None, max_attempts=8):
-    return _insert(subject_key(account_role, account_id), event_type, business_key, payload, available_at, max_attempts)
+    subject = subject_key(account_role, account_id)
+    with get_connection() as db:
+        pair = _canonical_subject(subject, db)
+    return _insert(subject, event_type, business_key, payload, available_at, max_attempts, canonical_subject=pair)
 
 
 @command
@@ -210,16 +231,23 @@ def ingest_business_events(limit=300):
             _insert(
                 subject, event["eventType"], event["businessKey"],
                 event["payload"], event.get("availableAt"),
-                event.get("maxAttempts", 8),
+                event.get("maxAttempts", 8), canonical_subject=event.get("canonicalSubject"),
             )
         else:
             from app.repositories.student_companion import apply_personality_event
-            role, number = subject_identity(subject)
-            if role == "student":
+            with get_connection() as connection:
+                canonical = _canonical_subject(subject, connection)
+            if (canonical is not None
+                    and (event.get("canonicalSubject") is None or event["canonicalSubject"] == canonical)
+                    and _canonical_current({"subjectKey": subject, "canonicalSubject": canonical})):
+                _, number = subject_identity(subject)
                 apply_personality_event(
                     number, event_type=event["eventType"],
                     source_ref=event["sourceRef"], reason=event["reason"],
+                    user_id=canonical["userId"], user_generation=canonical["userGeneration"],
                 )
+            else:
+                cancel_audit(audit_id, action, event, "canonical_user_mapping_missing")
         deferred_key = _DEFERRED_AUDIT_PREFIX + str(audit_id)
         if tx.get(deferred_key) is not None:
             tx.delete(deferred_key)
@@ -250,6 +278,27 @@ def ingest_business_events(limit=300):
 
 
 def _reminder_current(value):
+    if not _canonical_current(value):
+        return False
+    role, _account_id = subject_identity(value["subjectKey"])
+    if role != "student" and value["eventType"] in {"published", "deadline_reminder", "deadline_overdue", "review_approved", "review_rejected"}:
+        from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS
+        with get_connection() as db:
+            pair = _canonical_subject(value["subjectKey"], db)
+            if pair is None:
+                return False
+            payload = value["payload"]
+            authorized = db.execute(MEMBERS + f"""SELECT 1 FROM members m
+                JOIN flows f ON f.id=m.flow_id AND f.status='published'
+                JOIN flow_versions v ON v.flow_id=f.id AND v.id=? AND v.status='published'
+                LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND {MEMBER_INSTANCE}
+                WHERE m.member_key=? AND f.id=?
+                AND (? IS NULL OR i.id=?)
+                AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id) LIMIT 1""",
+                (payload.get("flowVersionId"), f"user:{pair['userId']}:{pair['userGeneration']}", payload.get("flowId"),
+                 payload.get("flowInstanceId"), payload.get("flowInstanceId"))).fetchone()
+            if authorized is None:
+                return False
     from app.repositories.personal_filling import FILLING_EVENT_TYPES, notification_target
     if value["eventType"] in FILLING_EVENT_TYPES:
         try:
@@ -270,11 +319,16 @@ def _reminder_current(value):
         return True
     from app.repositories.flow_runtime_state import effective_deadline
     with get_connection() as conn:
-        row = conn.execute("SELECT n.status, n.node_key, i.id AS instance_id, i.flow_version_id, i.student_account_id FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id WHERE n.id=? AND v.status='published' AND f.status='published'", (payload.get("nodeInstanceId"),)).fetchone()
+        row = conn.execute("SELECT n.status, n.node_key, i.id AS instance_id, i.flow_version_id, i.student_account_id, i.receiver_user_id, i.receiver_user_generation FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id JOIN flow_versions v ON v.id=i.flow_version_id JOIN flows f ON f.id=v.flow_id WHERE n.id=? AND v.status='published' AND f.status='published'", (payload.get("nodeInstanceId"),)).fetchone()
         if row is None or row["status"] not in {"available", "draft", "in_progress", "rejected", "audit_error", "scheduled"}:
             return False
-        if subject_key("student", row["student_account_id"], conn) != value["subjectKey"]:
-            return False
+        if row["student_account_id"] is not None:
+            if subject_key("student", row["student_account_id"], conn) != value["subjectKey"]:
+                return False
+        else:
+            pair = _canonical_subject(value["subjectKey"], conn)
+            if pair is None or (row["receiver_user_id"], row["receiver_user_generation"]) != (pair["userId"], pair["userGeneration"]):
+                return False
         deadline = effective_deadline(conn, row["instance_id"], row["flow_version_id"], row["node_key"])
         if deadline != payload.get("deadlineAt"):
             return False
@@ -348,6 +402,14 @@ def claim_events(*, channel_id, worker_id, platform=None, limit=20, lease_second
             tx.put(key, row)
         if row["status"] != "pending" or row["nextAttemptAt"] > _iso(now):
             continue
+        if row.get("canonicalSubject") is None:
+            # Historical messages have no proof of their original canonical
+            # generation. Keep them for reviewed migration instead of deriving
+            # a new identity from today's SQL row or spending delivery attempts.
+            if row.get("lastError") != "canonical_identity_requires_review":
+                row.update(lastError="canonical_identity_requires_review", updatedAt=_iso(now))
+                tx.put(key, row)
+            continue
         try:
             role, number = subject_identity(row["subjectKey"])
             same = subject_key(role, number, allow_frozen=True, allow_inactive=True) == row["subjectKey"]
@@ -375,6 +437,11 @@ def claim_events(*, channel_id, worker_id, platform=None, limit=20, lease_second
         if not binding:
             continue
         binding_id, bound = binding
+        from app.services.bot_integration import BotBindingError, _binding_response
+        try:
+            _binding_response(binding_id, bound)
+        except BotBindingError:
+            continue
         if not _allowed(key[7:], row, bound["platform"], now):
             continue
         token = uuid.uuid4().hex
@@ -401,6 +468,13 @@ def _leased(handle, worker_id):
     if not dot or not row or row["status"] != "leased" or lease.get("workerId") != worker_id or lease.get("token") != token or lease["until"] <= _iso(_now()) or not binding or binding["status"] != "active" or binding["generation"] != lease["bindingGeneration"]:
         raise OutboxConflictError("通知租约已失效或不属于当前领取")
     validate_subject(row["subjectKey"])
+    if not _canonical_current(row):
+        raise OutboxConflictError("通知用户代次已变化")
+    from app.services.bot_integration import BotBindingError, _binding_response
+    try:
+        _binding_response(lease["bindingId"], binding)
+    except BotBindingError as exc:
+        raise OutboxConflictError("通知绑定用户已变化") from exc
     if binding["subjectKey"] != row["subjectKey"]:
         raise OutboxConflictError("通知绑定主体已变化")
     return event_id, row
@@ -433,6 +507,9 @@ def validate_delivery(event_id, worker_id, *, include_filling_context=False):
 @command
 def ack_event(event_id, worker_id):
     event_id, value = _leased(event_id, worker_id)
+    # Acknowledgement is the transport's report of a completed send. Retain
+    # that fact even when the task changed while the message was in flight.
+    value["sourceCurrentAtAck"] = _reminder_current(value)
     value.update(status="sent", sentAt=_iso(_now()), updatedAt=_iso(_now()))
     value.pop("lease", None)
     value.pop("lastError", None)
@@ -443,6 +520,11 @@ def ack_event(event_id, worker_id):
 @command
 def fail_event(event_id, worker_id, error, *, retryable=True):
     event_id, value = _leased(event_id, worker_id)
+    if not _reminder_current(value):
+        value.update(status="cancelled", lastError="source_changed_before_retry", updatedAt=_iso(_now()))
+        value.pop("lease", None)
+        current_state().put("outbox/" + event_id, value)
+        return _public(event_id, value)
     retry = retryable and value["attempts"] < value.get("maxAttempts", 8)
     value.update(status="pending" if retry else "dead_letter", lastError=str(error)[:500], updatedAt=_iso(_now()))
     if retry:

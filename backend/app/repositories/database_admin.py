@@ -157,6 +157,7 @@ def update_admin_row(
     changes: dict[str, Any],
     reason: str,
     actor_id: int | str,
+    *, management_record: dict | None = None,
 ) -> dict[str, object]:
     with get_connection() as connection:
         policy = _policy(connection, table)
@@ -181,14 +182,19 @@ def update_admin_row(
     with get_connection() as connection:
         _policy(connection, table)
         connection.execute("BEGIN IMMEDIATE")
+        if management_record is not None:
+            from app.repositories.administrator_roles import management_actor
+            actor_id = management_actor(connection, management_record, "database.manage")
         where_clause += " AND " + _legacy_task_row_scope(connection, table)
         before = connection.execute(
             f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
         ).fetchone()
         if before is None:
             raise KeyError(table)
-        if table == "teacher_accounts" and before["role"] == "super_admin":
-            raise DatabaseAdminError("系统管理员账号受保护")
+        if table in {"student_accounts", "teacher_accounts"}:
+            from app.repositories.administrator_roles import is_administrator
+            if is_administrator(table.removesuffix("_accounts"), before, connection):
+                raise DatabaseAdminError("管理员账号受保护")
         if table == 'flows' and before['kind'] == 'template':
             raise DatabaseAdminError('固定模板不可在数据库编辑器中修改，请使用模板库管理上下架')
         connection.execute(
@@ -224,6 +230,7 @@ def delete_admin_row(
     key: dict[str, Any],
     reason: str,
     actor_id: int | str,
+    *, management_record: dict | None = None,
 ) -> dict[str, object]:
     if table in {"student_accounts", "teacher_accounts"}:
         raise DatabaseAdminError("请在用户管理中预览并确认删除账号")
@@ -254,6 +261,9 @@ def delete_admin_row(
             if not policy.deletable:
                 raise DatabaseAdminError("该数据表仅供查看，不能删除记录")
             connection.execute("BEGIN IMMEDIATE")
+            if management_record is not None:
+                from app.repositories.administrator_roles import management_actor
+                actor_id = management_actor(connection, management_record, "database.manage")
             where_clause += " AND " + _legacy_task_row_scope(connection, table)
             before = connection.execute(
                 f"SELECT * FROM {_quoted_identifier(table)} WHERE {where_clause}", key_values
@@ -296,6 +306,7 @@ def reset_student_password(
     *,
     expected_user_id: str | None = None,
     expected_user_generation: str | None = None,
+    management_record: dict | None = None,
 ) -> dict[str, object]:
     if not reason.strip():
         raise DatabaseAdminError("请填写重置原因")
@@ -303,11 +314,12 @@ def reset_student_password(
     _backup_database()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        from app.repositories.administrator_roles import is_administrator, management_actor, target_account
+        if management_record is not None:
+            actor_id = management_actor(connection, management_record, "database.manage")
         account = connection.execute(
             """
-            SELECT id, student_no, name, account_kind, must_change_password,
-                   user_id, user_generation
-            FROM student_accounts
+            SELECT * FROM student_accounts
             WHERE id = ?
             """,
             (student_id,),
@@ -316,10 +328,15 @@ def reset_student_password(
             raise KeyError(student_id)
         if account["account_kind"] != "normal":
             raise DatabaseAdminError("预览学生账号不能重置密码")
+        if account["status"] != "active" or is_administrator("student", account, connection):
+            raise DatabaseAdminError("管理员或停用账号不可初始化密码")
         if expected_user_id is not None or expected_user_generation is not None:
             if (account["user_id"], account["user_generation"]) != (
                 expected_user_id, expected_user_generation,
             ):
+                raise KeyError(student_id)
+            kind, target = target_account(connection, expected_user_id, expected_user_generation)
+            if kind != "student" or target["id"] != student_id:
                 raise KeyError(student_id)
 
         session_count = int(

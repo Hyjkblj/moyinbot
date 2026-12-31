@@ -8,6 +8,19 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 
+def bound_identity(*, role="student", account_id=1, **overrides):
+    return {
+        "role": role,
+        "accountId": account_id,
+        "moyinUserId": "u_test_user",
+        "moyinUserGeneration": "generation-test-1",
+        "bindingId": "binding-test-1",
+        "bindingGeneration": "binding-generation-1",
+        "boundAt": "2026-12-30T00:00:00+00:00",
+        **overrides,
+    }
+
+
 @dataclass
 class FakeEvent:
     message_str: str
@@ -48,9 +61,9 @@ def plugin(monkeypatch, tmp_path):
         platform="weixin_oc",
         channel_id="test-channel",
         adapter_id="test-adapter",
-        bind=AsyncMock(return_value={"role": "student", "accountId": 1}),
+        bind=AsyncMock(return_value=bound_identity()),
         unbind=AsyncMock(),
-        me=AsyncMock(return_value={"role": "student", "accountId": 1}),
+        me=AsyncMock(return_value=bound_identity()),
         flows=AsyncMock(return_value=[]),
         instances=AsyncMock(return_value=[]),
         enter_flow=AsyncMock(return_value={"id": "instance-001"}),
@@ -73,7 +86,7 @@ def invoke(plugin, event):
 def test_progress_prompt_only_uses_student_facts(plugin):
     from integrations.astrbot_plugin_moyin.client import SenderContext
 
-    identity = {"role": "student", "accountId": 1, "bindingId": "binding-1", "boundAt": "epoch-1"}
+    identity = bound_identity(bindingId="binding-1", boundAt="epoch-1")
     plugin.client.me.return_value = identity
     plugin.client.business_snapshot = AsyncMock(return_value={
         **identity, "source": "oa_runtime", "asOf": "2026-11-06T00:00:00+00:00",
@@ -151,7 +164,7 @@ def test_stubuddy_context_is_temporary_and_bound_to_the_wecom_private_chat(plugi
     plugin.client.platform = "wecom_ai_bot"
     plugin.config = {}
     plugin.client.me = AsyncMock(return_value={
-        "role": "student", "accountId": 1, "bindingId": "binding-a", "bindingGeneration": "generation-a",
+        **bound_identity(bindingId="binding-a", bindingGeneration="generation-a"),
         "stubuddyContinuationEnabled": True,
     })
     plugin.client.stubuddy_context = AsyncMock(return_value=[
@@ -191,9 +204,7 @@ def test_file_metadata_is_added_to_bound_llm_context(plugin, tmp_path):
     from astrbot.core.message.components import File
     from test_nl_entry_pipeline import _event
 
-    plugin.client.me.return_value = {
-        "role": "student", "accountId": 1, "bindingId": "binding-a",
-    }
+    plugin.client.me.return_value = bound_identity(bindingId="binding-a")
     file_path = tmp_path / "作业.pdf"
     file_path.write_bytes(b"pdf-bytes")
     request = SimpleNamespace(extra_user_content_parts=[])
@@ -325,23 +336,26 @@ def test_confirmed_unbind_only_revokes_the_authenticated_sender(plugin):
     plugin.client.sso_url.assert_not_awaited()
 
 
-def test_wecom_notify_only_pairs_authenticated_student_in_private_chat(plugin):
+def test_wecom_notify_pairs_any_authenticated_canonical_user_in_private_chat(plugin):
     plugin.client.platform = "wecom_ai_bot"
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-1", "boundAt": "epoch-1"}
+    plugin.client.me.return_value = bound_identity(bindingId="binding-1", boundAt="epoch-1")
     store = SimpleNamespace(consume=Mock(), revoke=Mock())
     plugin.wecom_cli_sender = SimpleNamespace(pairings=store)
     private = FakeEvent("/moyin notify abc", platform="wecom_ai_bot")
     assert "配对成功" in invoke(plugin, private)[0]
-    store.consume.assert_called_once_with("student-user", "1", "abc", binding_id="binding-1", bound_at="epoch-1")
+    store.consume.assert_called_once_with(
+        "student-user", "1", "abc", binding_id="binding-1", bound_at="epoch-1",
+        moyin_user_id="u_test_user", moyin_user_generation="generation-test-1",
+    )
     store.consume.reset_mock()
     plugin.client.me.reset_mock()
     group = FakeEvent("/moyin notify abc", platform="wecom_ai_bot", private=False)
     assert "私聊" in invoke(plugin, group)[0]
     store.consume.assert_not_called()
     plugin.client.me.assert_not_awaited()
-    plugin.client.me.return_value = {"role": "teacher", "accountId": 1}
-    assert "只有已绑定的学生" in invoke(plugin, private)[0]
-    store.consume.assert_not_called()
+    plugin.client.me.return_value = bound_identity(role="teacher", bindingId="binding-admin")
+    assert "配对成功" in invoke(plugin, private)[0]
+    assert store.consume.call_args.kwargs["moyin_user_id"] == "u_test_user"
 
 
 @pytest.mark.asyncio
@@ -352,29 +366,38 @@ async def test_wecom_notification_stale_binding_does_not_send(plugin):
 
     plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock(return_value=True))
     plugin.client.platform = "wecom_ai_bot"
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current", "boundAt": "epoch-1"}
+    plugin.client.me.return_value = bound_identity(bindingId="current", boundAt="epoch-1")
     plugin.client.notification_preferences = AsyncMock(return_value=[{
         "channel": "wecom_ai_bot", "enabled": True, "maxPerDay": 3,
     }])
-    event = {"userId": "student-user", "accountRole": "student", "accountId": 1, "bindingId": "old"}
+    event = {**bound_identity(bindingId="old", boundAt="epoch-1"), "userId": "student-user", "accountRole": "student"}
     with pytest.raises(NotificationDeliveryError) as error:
         await plugin._send_cli_notification(event, "作业通知")
     assert error.value.retryable is False
     plugin.wecom_cli_sender.send.assert_not_awaited()
     event["bindingId"] = "current"
     assert await plugin._send_cli_notification(event, "作业通知")
-    plugin.wecom_cli_sender.send.assert_awaited_once_with("student-user", "作业通知", account_id="1", binding_id="current", bound_at="epoch-1")
+    plugin.wecom_cli_sender.send.assert_awaited_once()
+    send_args, send_kwargs = plugin.wecom_cli_sender.send.await_args
+    assert send_args == ("student-user", "作业通知")
+    assert send_kwargs.pop("before_send")
+    assert send_kwargs == {
+        "account_id": "1", "binding_id": "current", "bound_at": "epoch-1",
+        "moyin_user_id": "u_test_user", "moyin_user_generation": "generation-test-1",
+    }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preferences", [[], [{"channel": "wecom_ai_bot", "enabled": False}]])
 async def test_wecom_notification_without_opt_in_never_sends(plugin, preferences):
-    from integrations.astrbot_plugin_moyin.notification_errors import NotificationDeliveryError
+    from integrations.astrbot_plugin_moyin.notification_errors import (
+        NotificationDeliveryError,
+    )
     plugin.client.platform = "wecom_ai_bot"
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "current", "boundAt": "epoch-1"}
+    plugin.client.me.return_value = bound_identity(bindingId="current", boundAt="epoch-1")
     plugin.client.notification_preferences = AsyncMock(return_value=preferences)
     plugin.wecom_cli_sender = SimpleNamespace(send=AsyncMock())
-    event = {"userId": "student-user", "accountRole": "student", "accountId": 1, "bindingId": "current"}
+    event = {**bound_identity(bindingId="current"), "userId": "student-user", "accountRole": "student"}
     with pytest.raises(NotificationDeliveryError):
         await plugin._send_cli_notification(event, "作业通知")
     plugin.wecom_cli_sender.send.assert_not_awaited()
@@ -434,9 +457,7 @@ def test_memory_is_viewed_by_natural_language_and_voice_transcript(plugin):
 def test_normal_chat_response_hook_automatically_schedules_memory(plugin):
     plugin.config = {"automatic_companion_enabled": True}
     plugin.automatic_companion = SimpleNamespace(schedule=Mock())
-    plugin.client.me.return_value = {
-        "role": "student", "accountId": 1, "bindingId": "binding-a", "boundAt": "time-1",
-    }
+    plugin.client.me.return_value = bound_identity(bindingId="binding-a", boundAt="time-1")
     event = FakeEvent("我准备周五复习几何")
     response = SimpleNamespace(role="assistant", completion_text="可以分成两次复习", tools_call_name=[])
     asyncio.run(plugin.capture_moyin_conversation(event, response))
@@ -449,7 +470,7 @@ def test_normal_chat_response_hook_automatically_schedules_memory(plugin):
 
 
 def test_semantic_recall_uses_active_canonical_text_and_injects_personal_style(plugin):
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-a"}
+    plugin.client.me.return_value = bound_identity(bindingId="binding-a")
     plugin.client.memories = AsyncMock()
     plugin.client.affect_state = AsyncMock()
     memories = [{"id": str(i), "content": f"普通偏好{i}", "status": "active"} for i in range(8)]
@@ -458,7 +479,8 @@ def test_semantic_recall_uses_active_canonical_text_and_injects_personal_style(p
         {"id": "proposed", "content": "未经验证的推测", "status": "proposed"},
     ])
     plugin.client.companion_context = AsyncMock(return_value={
-        "bindingId": "binding-a", "profile": {"enabled": True, "warmth": .55, "detail": .45},
+        **bound_identity(bindingId="binding-a"),
+        "profile": {"enabled": True, "warmth": .55, "detail": .45},
         "memories": memories, "affect": {"mode": "supportive"},
     })
     plugin.memory_index = SimpleNamespace(enabled=True, recall=AsyncMock(return_value=[
@@ -476,11 +498,12 @@ def test_semantic_recall_uses_active_canonical_text_and_injects_personal_style(p
 
 def test_disabling_personalization_does_not_fall_back_to_legacy_memory(plugin):
     plugin.state.remember("1", "旧缓存个人内容")
-    plugin.client.me.return_value = {"role": "student", "accountId": 1, "bindingId": "binding-a"}
+    plugin.client.me.return_value = bound_identity(bindingId="binding-a")
     plugin.client.memories = AsyncMock()
     plugin.client.affect_state = AsyncMock()
     plugin.client.companion_context = AsyncMock(return_value={
-        "bindingId": "binding-a", "profile": {"enabled": False}, "memories": [],
+        **bound_identity(bindingId="binding-a"),
+        "profile": {"enabled": False}, "memories": [],
     })
     plugin.memory_index = SimpleNamespace(enabled=True, recall=AsyncMock())
     request = SimpleNamespace(extra_user_content_parts=[])

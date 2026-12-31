@@ -424,26 +424,55 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
     if context["eventType"] not in FILLING_EVENT_TYPES:
         return None
     role, account_id = subject_identity(context["subjectKey"])
-    if role != "student":
-        return None
     if subject_key(role, account_id, connection) != context["subjectKey"]:
         raise FillingTargetUnavailable("通知账号代次已变化")
     payload = context["payload"]
-    row = connection.execute(
-        f"""SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
-                  i.status AS instance_status, a.must_change_password, a.phone
-           FROM student_accounts a
-           JOIN flow_roster_entries r ON {student_roster_match_sql()} AND r.status='active'
-           JOIN flows f ON f.id=r.flow_id AND f.status='published' AND f.kind='normal'
-           JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
-           LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.student_account_id=a.id
-           WHERE a.id=? AND a.status='active' AND a.account_kind='normal'
-             AND f.id=? AND v.id=?
-             AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
-                               WHERE vv.flow_id=f.id AND vv.status='published')
-             AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
-        (account_id, payload.get("flowId"), payload.get("flowVersionId")),
-    ).fetchone()
+    if role == "student":
+        row = connection.execute(
+            f"""SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
+                      i.status AS instance_status, a.must_change_password, a.phone
+               FROM student_accounts a
+               JOIN flow_roster_entries r ON {student_roster_match_sql()} AND r.status='active'
+               JOIN flows f ON f.id=r.flow_id AND f.status='published' AND f.kind='normal'
+               JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+               LEFT JOIN flow_instances i ON i.flow_version_id=v.id AND i.student_account_id=a.id
+               WHERE a.id=? AND a.status='active' AND a.account_kind='normal'
+                 AND f.id=? AND v.id=?
+                 AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                                   WHERE vv.flow_id=f.id AND vv.status='published')
+                 AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+            (account_id, payload.get("flowId"), payload.get("flowVersionId")),
+        ).fetchone()
+    else:
+        from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS
+
+        account = connection.execute(
+            "SELECT user_id,user_generation,must_change_password,phone FROM teacher_accounts "
+            "WHERE id=? AND status='active'", (account_id,),
+        ).fetchone()
+        canonical = context.get("canonicalSubject") or {}
+        expected_pair = (context.get("userId") or canonical.get("userId"),
+                         context.get("userGeneration") or canonical.get("userGeneration"))
+        if account is None or (account["user_id"], account["user_generation"]) != expected_pair:
+            raise FillingTargetUnavailable("通知账号代次已变化")
+        member_key = f"user:{account['user_id']}:{account['user_generation']}"
+        row = connection.execute(
+            MEMBERS + f""" SELECT f.id AS flow_id, v.id AS version_id, i.id AS instance_id,
+                      i.status AS instance_status, ? AS must_change_password, ? AS phone
+               FROM members m
+               JOIN flows f ON f.id=m.flow_id AND f.status='published' AND f.kind='normal'
+               JOIN flow_versions v ON v.flow_id=f.id AND v.status='published'
+               LEFT JOIN flow_instances i ON i.flow_version_id=v.id
+                 AND i.receiver_user_id=m.receiver_user_id
+                 AND i.receiver_user_generation=m.receiver_user_generation
+                 AND {MEMBER_INSTANCE}
+               WHERE m.member_key=? AND f.id=? AND v.id=?
+                 AND v.version_no=(SELECT MAX(vv.version_no) FROM flow_versions vv
+                                   WHERE vv.flow_id=f.id AND vv.status='published')
+                 AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
+            (account["must_change_password"], account["phone"], member_key,
+             payload.get("flowId"), payload.get("flowVersionId")),
+        ).fetchone()
     if row is None:
         raise FillingTargetUnavailable("通知目标已失效或不再有访问权限")
     # Approval notifications remain useful after the whole flow completed.
@@ -472,7 +501,8 @@ def notification_target(connection, context: dict, *, now: datetime | None = Non
     node_id = payload.get("nodeInstanceId")
     if event_type != "published":
         stored = next((item for item in nodes if item["id"] == node_id), None)
-        if (stored is None or payload.get("nodeKey") != stored["node_key"]
+        if (stored is None or (payload.get("nodeKey") is not None
+                               and payload.get("nodeKey") != stored["node_key"])
                 or payload.get("flowInstanceId", instance_id) != instance_id):
             raise FillingTargetUnavailable("通知节点不属于当前学生目标")
         if event_type.startswith("review_"):

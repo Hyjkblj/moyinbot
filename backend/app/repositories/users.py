@@ -67,12 +67,28 @@ def ensure_mapping(account_type: str, account_id: int, expected_subject: str) ->
             raise StateConflict("用户映射记录不一致")
         return mapping
     if row["user_id"] is not None or row["user_generation"] is not None:
-        raise StateConflict("既有用户锚点缺少对应映射")
-    mapping = {
-        "userId": "u_" + uuid4().hex,
-        "userGeneration": "g_" + uuid4().hex,
-        "subjectKey": subject,
-    }
+        # An accepted invitation reserves a canonical pair before the account
+        # exists. Materialize only that consumed, account-specific reservation;
+        # never repair arbitrary pre-existing anchors by inventing an alias.
+        with closing(get_connection()) as connection:
+            invitation = connection.execute(
+                """SELECT 1 FROM teacher_invitations WHERE status='used'
+                   AND used_by_teacher_id=? AND user_id=? AND user_generation=?
+                   AND employee_no=? AND name=?""",
+                (account_id, row["user_id"], row["user_generation"],
+                 row["employee_no"], row["name"]),
+            ).fetchone() if account_type == "teacher" else None
+        if not invitation or not row["user_id"] or not row["user_generation"]:
+            raise StateConflict("既有用户锚点缺少对应映射")
+        mapping = {"userId": row["user_id"], "userGeneration": row["user_generation"], "subjectKey": subject}
+        if tx.get("users/" + mapping["userId"]) is not None:
+            raise StateConflict("邀请用户映射已存在，拒绝覆盖")
+    else:
+        mapping = {
+            "userId": "u_" + uuid4().hex,
+            "userGeneration": "g_" + uuid4().hex,
+            "subjectKey": subject,
+        }
     tx.put(alias_key, mapping)
     tx.put("users/" + mapping["userId"], mapping)
     return mapping

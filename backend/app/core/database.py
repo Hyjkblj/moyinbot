@@ -1224,6 +1224,13 @@ def initialize_database() -> None:
         _apply_scan_file_metadata_migration(connection)
         _apply_flow_preview_migration(connection)
         _apply_unified_identity_anchors(connection)
+        from app.repositories.administrator_roles import (
+            initialize as initialize_administrator_roles,
+        )
+        initialize_administrator_roles(connection)
+        student_session_columns = {row["name"] for row in connection.execute("PRAGMA table_info(student_sessions)")}
+        if "auth_method" not in student_session_columns:
+            connection.execute("ALTER TABLE student_sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'legacy_unknown'")
         _apply_audit_hot_reload_migration(connection)
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(node_instances)")}
         if "attempt_reset_no" not in columns:
@@ -1272,6 +1279,11 @@ def initialize_database() -> None:
         remove_manual_source_reviews(connection)
     with get_connection() as connection:
         remove_manual_node_rejections(connection)
+    # The confirmation migration reads flow_roster_entries.assignment_revision.
+    # Older deployments reach this point before the private-task migration has
+    # added that column, so install the canonical assignment columns first.
+    from app.core.private_task_migration import migrate_private_tasks
+    migrate_private_tasks()
     from app.core.memory_consistency_migration import ensure_confirmations
     ensure_confirmations()
     # Table-rebuilding migrations can remove triggers. Reinstall the current
@@ -1299,7 +1311,8 @@ def initialize_database() -> None:
                             JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id={row}.node_instance_id);
                     END;
                 """)
-    from app.core.private_task_migration import migrate_private_tasks
+    # Reinstalled graph triggers must retain the NULL account guard for
+    # canonical receivers; this idempotent pass does not rebuild tables again.
     migrate_private_tasks()
     with get_connection() as connection:
         _backfill_memory_assignment_revisions(connection)
@@ -1310,7 +1323,9 @@ def initialize_database() -> None:
     from app.core.unified_memory_migration import migrate_unified_memory
     migrate_unified_memory()
     from app.core.flow_actor_migration import (
-        migrate_export_owner_generation, migrate_flow_actors, migrate_flow_group_owner_generation,
+        migrate_export_owner_generation,
+        migrate_flow_actors,
+        migrate_flow_group_owner_generation,
         migrate_flow_group_owners,
     )
     migrate_flow_actors()
@@ -1318,7 +1333,8 @@ def initialize_database() -> None:
     migrate_flow_group_owners()
     migrate_flow_group_owner_generation()
     from app.core.academic_flow_identity_migration import (
-        migrate_academic_flow_publishers, migrate_bound_student_assignments,
+        migrate_academic_flow_publishers,
+        migrate_bound_student_assignments,
         repair_bound_assignment_legacy_accounts,
     )
     migrate_academic_flow_publishers()
@@ -1554,9 +1570,8 @@ def _apply_super_admin_role_migration(connection: sqlite3.Connection) -> None:
     if applied is not None:
         return
 
-    connection.execute(
-        "UPDATE teacher_accounts SET role = 'super_admin' WHERE employee_no = '04170'"
-    )
+    # A historical employee number is not an administrator grant. Existing
+    # super_admin rows stay compatible; new bootstrap grants come from config.
     connection.execute(
         "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
         (migration_id, datetime.now(UTC).isoformat()),

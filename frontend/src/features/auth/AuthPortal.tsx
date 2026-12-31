@@ -153,7 +153,7 @@ export function AuthPortal({
           >
             {mode !== "login" ? (
             <header className="role-auth-form-header">
-              <h2>{role === "teacher" ? "发布者" : "用户"}{mode === "register" ? "注册" : "登录"}</h2>
+              <h2>{"用户"}{mode === "register" ? "注册" : "登录"}</h2>
             </header>
             ) : null}
             <div
@@ -238,7 +238,7 @@ export function AuthPortal({
               <div className="role-auth-links" role="group" aria-label="选择已验证的账号">
                 {candidates.map(candidate => (
                   <button disabled={submitting} key={candidate.choice} onClick={() => void submit(candidate.choice)} type="button">
-                    {candidate.displayName} · {candidate.systemRole === "system_admin" ? "系统管理员" : candidate.choice === "teacher" ? "工号账号" : "学号账号"}
+                    {candidate.displayName} · {candidate.systemRole === "system_admin" ? "管理员" : candidate.choice === "teacher" ? "工号账号" : "学号账号"}
                   </button>
                 ))}
               </div>
@@ -357,7 +357,7 @@ export function ForgotPasswordPlaceholder({
     <main className="forgot-placeholder-page">
       <section>
         <span className="oa-brand-mark">OA</span>
-        <p>{role === "teacher" ? "发布者账户" : "用户账户"}</p>
+        <p>{"用户账户"}</p>
         <h1>密码找回功能待开发</h1>
         <div>当前暂不支持在线重置密码，请联系系统管理员处理。</div>
         <button className="primary-action" onClick={onBack}>返回登录</button>

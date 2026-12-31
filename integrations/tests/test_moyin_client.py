@@ -207,13 +207,16 @@ def test_group_draft_upload_signs_exact_full_bytes_and_unicode_request_fields():
         data = b"PK-full-original" * 6000
 
         def handle(request):
-            assert request.content == data and len(request.content) > 65_536
-            assert request.url.params["class_name"] == "24软件3班"
-            assert request.url.params["filename"] == "年鉴表填写注意事项.docx"
-            assert request.headers["content-type"] == "application/octet-stream"
+            assert request.url.query == b""
+            assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+            assert 'filename="年鉴表填写注意事项.docx"'.encode() in request.content
+            assert "24软件3班".encode() in request.content
+            assert "先读通知，再收本人文件".encode() in request.content
+            assert data in request.content
+            assert len(request.content) > len(data)
             canonical = json.dumps([
                 "moyin-bot-v1", "POST", request.url.raw_path.decode("ascii"),
-                hashlib.sha256(data).hexdigest(), "test-channel", "test-user", "wecom_ai_bot",
+                hashlib.sha256(request.content).hexdigest(), "test-channel", "test-user", "wecom_ai_bot",
                 request.headers["X-Moyin-Bot-Timestamp"], request.headers["X-Moyin-Bot-Nonce"],
             ], ensure_ascii=True, separators=(",", ":")).encode()
             expected = hmac.new(CONFIG["bot_api_key"].encode(), canonical, hashlib.sha256).hexdigest()

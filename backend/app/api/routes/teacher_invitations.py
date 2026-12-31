@@ -16,9 +16,9 @@ def management_user(
     response: Response,
     moyin_user_session: str | None = Cookie(default=None),
 ) -> dict:
-    user = read_user_session(moyin_user_session)[1]
+    record, user = read_user_session(moyin_user_session)
     response.headers["Cache-Control"] = "no-store"
-    return require_management_capability(user, "account.manage")
+    return {**require_management_capability(user, "account.manage"), "_managementRecord": record}
 
 
 router = APIRouter(dependencies=[Depends(management_user)])
@@ -46,6 +46,7 @@ def create_invitation(
             employee_no=payload.employeeNo,
             expires_at=payload.expiresAt.isoformat(),
             actor_id=str(admin["userId"]),
+            management_record=admin["_managementRecord"],
         )
     except TeacherInvitationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -60,6 +61,7 @@ def revoke_invitation(
         return revoke_teacher_invitation(
             invitation_id=invitation_id,
             actor_id=str(admin["userId"]),
+            management_record=admin["_managementRecord"],
         )
     except TeacherInvitationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

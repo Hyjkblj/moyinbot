@@ -16,6 +16,9 @@ from app.services.bot_integration import (
     BotSsoError,
     consume_bind_code,
     consume_sso_token,
+    create_bind_code,
+    create_sso_token,
+    resolve_binding,
     revoke_bindings,
 )
 from app.services.bot_request_auth import create_bot_signature
@@ -218,6 +221,8 @@ def test_super_admin_reads_only_current_scoped_student_binding(bot_client: TestC
         "platform": "wecom_ai_bot",
         "channelId": "wecom-main-01",
         "userId": "student-wecom-1",
+        "moyinUserId": binding["moyinUserId"],
+        "moyinUserGeneration": binding["moyinUserGeneration"],
         "bindingId": binding["bindingId"],
         "boundAt": binding["boundAt"],
         "bindingGeneration": binding["bindingGeneration"],
@@ -228,7 +233,7 @@ def test_super_admin_reads_only_current_scoped_student_binding(bot_client: TestC
 
 @pytest.mark.parametrize(
     ("identity", "status_code"),
-    [("anonymous", 401), ("worker", 401), ("student", 401), ("teacher", 403)],
+    [("anonymous", 403), ("worker", 403), ("student", 403), ("teacher", 403)],
 )
 def test_operator_binding_query_requires_super_admin_session(
     bot_client: TestClient, identity: str, status_code: int
@@ -359,7 +364,7 @@ def test_operator_binding_query_rejects_invalid_channel(
 
 @pytest.mark.parametrize(
     ("field", "value", "status_code"),
-    [("must_change_password", 1, 403), ("status", "disabled", 401)],
+    [("must_change_password", 1, 403), ("status", "disabled", 403)],
 )
 def test_operator_binding_query_respects_super_admin_account_gates(
     bot_client: TestClient, field: str, value: object, status_code: int
@@ -473,10 +478,12 @@ def test_binding_consumption_rechecks_disabled_account(bot_client: TestClient) -
     response = _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code})
     assert response.status_code == 409
     with get_connection() as connection:
-        assert (
-            connection.execute("SELECT used_at FROM bot_bind_codes").fetchone()["used_at"] is None
-        )
-        assert connection.execute("SELECT COUNT(*) FROM wecom_identity_bindings").fetchone()[0] == 0
+        connection.execute("UPDATE student_accounts SET status = 'active' WHERE id = 1")
+    # A denied consume did not burn the one-use owner code.
+    retried = _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code})
+    assert retried.status_code == 200, retried.text
+    with get_connection() as connection:
+        assert connection.execute("SELECT status FROM student_accounts WHERE id=1").fetchone()[0] == "active"
 
 
 @pytest.mark.parametrize(
@@ -504,7 +511,7 @@ def test_sso_rejects_cross_role_and_normalization_bypasses(
     _private_response(response)
 
 
-def test_teacher_only_issues_own_binding_code(bot_client: TestClient) -> None:
+def test_only_administrator_issues_binding_codes_for_explicit_targets(bot_client: TestClient) -> None:
     _login(bot_client, ordinary=True)
     assert (
         bot_client.post(
@@ -518,8 +525,10 @@ def test_teacher_only_issues_own_binding_code(bot_client: TestClient) -> None:
         ).status_code
         == 403
     )
+    _login(bot_client)
+    assert _issue(bot_client, role="student", account="20260001", name="学生")
     assert _issue(bot_client, role="teacher", account="00002", name="普通教师")
-    assert bot_client.post("/api/bot/accounts/student/1/revoke").status_code == 403
+    assert bot_client.post("/api/bot/accounts/student/1/revoke").status_code == 200
 
 
 @pytest.mark.parametrize("admin", [False, True])
@@ -662,34 +671,40 @@ def test_concurrent_binding_consumption_has_exactly_one_winner(bot_client: TestC
         except BotBindingError:
             return False
 
+    users = ["student-1", "student-2"]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(consume, ["student-1", "student-2"])) == [False, True]
-    with get_connection() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM wecom_identity_bindings").fetchone()[0] == 1
+        outcomes = dict(zip(users, pool.map(consume, users), strict=True))
+    assert sorted(outcomes.values()) == [False, True]
+    winner = next(user_id for user_id, accepted in outcomes.items() if accepted)
+    from app.services.bot_integration import resolve_binding
+
+    resolved = resolve_binding(corp_id="corp-test", platform="wecom", wecom_user_id=winner)
+    assert resolved["accountId"] == 1
+    loser = next(user_id for user_id, accepted in outcomes.items() if not accepted)
+    with pytest.raises(BotBindingError):
+        resolve_binding(corp_id="corp-test", platform="wecom", wecom_user_id=loser)
 
 
 def test_expired_credentials_are_rejected_without_consumption(bot_client: TestClient) -> None:
-    _login(bot_client)
-    code = _issue(bot_client)
-    with get_connection() as connection:
-        connection.execute("UPDATE bot_bind_codes SET expires_at = '2000-01-01T00:00:00+00:00'")
+    code, _ = create_bind_code(account_role="student", account_id=1,
+                               created_by_teacher_id=1, ttl_seconds=1)
+    time.sleep(1.05)
     assert (
         _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code
         == 409
     )
-    fresh = _issue(bot_client)
-    assert (
-        _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": fresh}).status_code
-        == 200
-    )
-    url = _sso_url(bot_client)
-    with get_connection() as connection:
-        connection.execute("UPDATE bot_sso_tokens SET expires_at = '2000-01-01T00:00:00+00:00'")
-    assert _consume_sso(bot_client, url).status_code == 401
-    with get_connection() as connection:
-        assert (
-            connection.execute("SELECT used_at FROM bot_sso_tokens").fetchone()["used_at"] is None
-        )
+    with pytest.raises(BotBindingError):
+        resolve_binding(corp_id="corp-test", platform="wecom", wecom_user_id="wecom-user-1")
+
+    _login(bot_client)
+    code = _issue(bot_client)
+    assert _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code == 200
+    binding = _request(bot_client, "GET", "/api/bot/me").json()
+    token, _ = create_sso_token(account_role="student", account_id=1,
+                                binding_id=binding["bindingId"], redirect_path="/student", ttl_seconds=1)
+    time.sleep(1.05)
+    with pytest.raises(BotSsoError):
+        consume_sso_token(token)
 
 
 @pytest.mark.parametrize(
@@ -717,7 +732,7 @@ def test_production_sso_requires_fixed_https_origin(
 
 
 def test_teacher_sso_preserves_password_reset_gate_and_admin_role(bot_client: TestClient) -> None:
-    _login(bot_client, ordinary=True)
+    _login(bot_client)
     code = _issue(bot_client, role="teacher", account="00002", name="普通教师")
     assert (
         _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code
@@ -752,11 +767,13 @@ def test_bound_system_admin_receives_password_login_link(bot_client: TestClient)
     assert _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code == 200
     url = _sso_url(bot_client, "/admin/database")
     assert url == "/login"
-    assert bot_client.get("/api/admin/database/tables").status_code == 200
+    # This fixture intentionally leaves unified_identity_read disabled, and the
+    # database console requires a unified user session even for an administrator.
+    assert bot_client.get("/api/admin/database/tables").status_code == 503
 
 
 def test_bot_sso_cannot_issue_a_session_after_account_becomes_admin(bot_client: TestClient) -> None:
-    _login(bot_client, ordinary=True)
+    _login(bot_client)
     code = _issue(bot_client, role="teacher", account="00002", name="普通教师")
     assert _request(bot_client, "POST", "/api/bot/bind/consume", payload={"code": code}).status_code == 200
     url = _sso_url(bot_client)
@@ -768,4 +785,4 @@ def test_bot_sso_cannot_issue_a_session_after_account_becomes_admin(bot_client: 
     response = _consume_sso(bot_client, url)
     assert response.status_code == 401
     assert "set-cookie" not in response.headers
-    assert bot_client.get("/api/admin/users").status_code == 401
+    assert bot_client.get("/api/admin/users").status_code == 503

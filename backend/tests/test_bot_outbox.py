@@ -14,7 +14,9 @@ from app.repositories.bot_outbox import (
     claim_events,
     enqueue_event,
     fail_event,
+    list_events,
 )
+from app.services.bot_integration import consume_bind_code, create_bind_code
 from app.services.bot_request_auth import create_bot_signature_v2
 
 
@@ -36,46 +38,33 @@ def _setup(tmp_path: Path, monkeypatch) -> None:
             """,
             ("20260001", "学生", "hash", now, now),
         )
-        connection.execute(
-            """
-            INSERT INTO wecom_identity_bindings
-                (id, corp_id, platform, wecom_user_id, account_role, account_id,
-                 bound_at, last_seen_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            ("binding-1", "channel-1", "weixin_oc", "wx-user-1", "student", 1, now, now),
-        )
+    code, _ = create_bind_code(account_role="student", account_id=1, created_by_teacher_id=1)
+    consume_bind_code(code=code, corp_id="channel-1", platform="weixin_oc", wecom_user_id="wx-user-1")
 
 
 def test_outbox_claim_ack_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
-    first = enqueue_event("published", "flow:1:student:1", "student", 1, {"title": "作业"})
-    duplicate = enqueue_event("published", "flow:1:student:1", "student", 1, {"title": "旧"})
+    first = enqueue_event("custom_notice", "flow:1:student:1", "student", 1, {"title": "作业"})
+    duplicate = enqueue_event("custom_notice", "flow:1:student:1", "student", 1, {"title": "旧"})
     assert duplicate["id"] == first["id"]
 
     claimed = claim_events(channel_id="channel-1", worker_id="worker:test")
     assert len(claimed) == 1
     assert claimed[0]["payload"] == {"title": "作业"}
-    sent = ack_event(first["id"], "worker:test")
+    sent = ack_event(claimed[0]["id"], "worker:test")
     assert sent["status"] == "sent"
     assert claim_events(channel_id="channel-1", worker_id="worker:test") == []
 
 
 def test_outbox_never_claims_another_platform_on_reused_channel(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
-    event = enqueue_event("published", "flow:qq:student:1", "student", 1, {})
+    event = enqueue_event("custom_notice", "flow:qq:student:1", "student", 1, {})
     assert claim_events(channel_id="channel-1", worker_id="worker:qq", platform="qq_official") == []
-    with get_connection() as connection:
-        assert connection.execute(
-            "SELECT status FROM bot_outbox WHERE id = ?", (event["id"],)
-        ).fetchone()[0] == "pending"
+    assert next(item for item in list_events(account_role="student", account_id=1)
+                if item["id"] == event["id"])["status"] == "pending"
     # After a QQ binding exists, only the C2C identity is returned to its worker.
-    with get_connection() as connection:
-        connection.execute(
-            """INSERT INTO wecom_identity_bindings
-               (id, corp_id, platform, wecom_user_id, account_role, account_id, bound_at, last_seen_at)
-               VALUES ('binding-qq', 'channel-1', 'qq_official', 'qq-openid', 'student', 1, '2026-01-01', '2026-01-01')"""
-        )
+    code, _ = create_bind_code(account_role="student", account_id=1, created_by_teacher_id=1)
+    consume_bind_code(code=code, corp_id="channel-1", platform="qq_official", wecom_user_id="qq-openid")
     claimed = claim_events(channel_id="channel-1", worker_id="worker:qq", platform="qq_official")
     assert len(claimed) == 1
     assert claimed[0]["platform"] == "qq_official"
@@ -85,21 +74,21 @@ def test_outbox_never_claims_another_platform_on_reused_channel(tmp_path, monkey
 def test_outbox_failure_retries_then_dead_letters(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
     event = enqueue_event(
-        "deadline", "deadline:node:1:24h", "student", 1, {}, max_attempts=1
+        "custom_notice", "deadline:node:1:24h", "student", 1, {}, max_attempts=1
     )
     claimed = claim_events(channel_id="channel-1", worker_id="worker:test")
-    assert claimed[0]["id"] == event["id"]
-    failed = fail_event(event["id"], "worker:test", "context token missing")
+    assert claimed[0]["eventKey"] == event["id"]
+    failed = fail_event(claimed[0]["id"], "worker:test", "context token missing")
     assert failed["status"] == "dead_letter"
     assert failed["last_error"] == "context token missing"
 
 
 def test_outbox_ack_requires_current_lease_owner(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
-    event = enqueue_event("review_approved", "submission:1:1", "student", 1, {})
-    claim_events(channel_id="channel-1", worker_id="worker:test")
+    enqueue_event("custom_notice", "submission:1:1", "student", 1, {})
+    claimed = claim_events(channel_id="channel-1", worker_id="worker:test")
     try:
-        ack_event(event["id"], "worker:other")
+        ack_event(claimed[0]["id"], "worker:other")
     except OutboxConflictError:
         pass
     else:
@@ -108,18 +97,20 @@ def test_outbox_ack_requires_current_lease_owner(tmp_path: Path, monkeypatch) ->
 
 def test_outbox_does_not_claim_disabled_accounts(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
+    event = enqueue_event("custom_notice", "flow:disabled:student:1", "student", 1, {})
     with get_connection() as connection:
         connection.execute("UPDATE student_accounts SET status = 'disabled' WHERE id = 1")
-    event = enqueue_event("published", "flow:disabled:student:1", "student", 1, {})
     assert claim_events(channel_id="channel-1", worker_id="worker:test") == []
     with get_connection() as connection:
-        assert connection.execute("SELECT status FROM bot_outbox WHERE id = ?", (event["id"],)).fetchone()[0] == "pending"
+        connection.execute("UPDATE student_accounts SET status = 'active' WHERE id = 1")
+    claimed = claim_events(channel_id="channel-1", worker_id="worker:test")
+    assert len(claimed) == 1 and claimed[0]["eventKey"] == event["id"]
 
 
 def test_notification_worker_routes_are_scoped_and_signed(tmp_path: Path, monkeypatch) -> None:
     _setup(tmp_path, monkeypatch)
     monkeypatch.setattr(settings, "bot_api_key", "outbox-worker-key-with-at-least-32-bytes")
-    event = enqueue_event("published", "flow:2:student:1", "student", 1, {"title": "作业"})
+    event = enqueue_event("custom_notice", "flow:2:student:1", "student", 1, {"title": "作业"})
 
     def request(method: str, path: str, payload: object | None = None):
         body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
@@ -151,8 +142,9 @@ def test_notification_worker_routes_are_scoped_and_signed(tmp_path: Path, monkey
     with TestClient(app) as client:
         claimed = request("POST", "/api/bot/notifications/claim", {"limit": 1})
         assert claimed.status_code == 200, claimed.text
-        assert claimed.json()["events"][0]["id"] == event["id"]
+        assert claimed.json()["events"][0]["eventKey"] == event["id"]
         assert claimed.json()["events"][0]["userId"] == "wx-user-1"
-        ack = request("POST", f"/api/bot/notifications/{event['id']}/ack", {})
+        lease_id = claimed.json()["events"][0]["id"]
+        ack = request("POST", f"/api/bot/notifications/{lease_id}/ack", {})
         assert ack.status_code == 200, ack.text
         assert ack.json()["event"]["status"] == "sent"

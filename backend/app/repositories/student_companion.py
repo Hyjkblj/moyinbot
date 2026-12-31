@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.core.extension_state import command, current_state, subject_key
+from app.core.extension_state import StateConflict, command, current_state, subject_key
 
 ALLOWED_MEMORY_TYPES = {"preference", "fact", "learning_event", "goal", "support_signal"}
 ALLOWED_SOURCE_TYPES = {"explicit_command", "confirmed_chat", "business_event", "manual", "legacy_json", "chat_extraction"}
@@ -24,6 +24,19 @@ EVENT_DELTAS = {
 MAX_MEMORY_BYTES = 32768
 MAX_MEMORY_ITEMS = 1000
 MAX_MEMORY_TOTAL_BYTES = 2_000_000
+
+
+def personal_subject(account_id, user_id=None, user_generation=None, *, connection=None):
+    if user_id is None and user_generation is None:
+        return subject_key("student", account_id, connection=connection)
+    from app.repositories.users import resolve_user_subject
+
+    if not user_id or not user_generation:
+        raise StateConflict("用户主体不完整")
+    mapping = resolve_user_subject(user_id, user_generation)
+    if int(mapping["subjectKey"].split(":", 2)[1]) != int(account_id):
+        raise StateConflict("账号映射已变化")
+    return mapping["subjectKey"]
 
 
 def _now() -> str:
@@ -93,8 +106,8 @@ def _check_capacity(subject: str, memory_id: str, value: dict[str, Any]) -> None
 
 @command
 def list_memories(account_id: int, *, include_proposed: bool = False, limit: int = 50,
-                  connection: sqlite3.Connection | None = None) -> list[dict[str, Any]]:
-    subject = subject_key("student", account_id, connection=connection)
+                  connection: sqlite3.Connection | None = None, user_id=None, user_generation=None) -> list[dict[str, Any]]:
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     statuses = {"active", "proposed"} if include_proposed else {"active"}
     now = _now()
     rows = [(key, value) for key, value in _memories(subject)
@@ -107,8 +120,8 @@ def list_memories(account_id: int, *, include_proposed: bool = False, limit: int
 def create_memory(account_id: int, *, content: Any, memory_type: str = "preference",
                   source_type: str = "explicit_command", source_ref: str | None = None,
                   confidence: float = 1., status: str = "proposed", consent_scope: str = "assistant_context",
-                  valid_until: str | None = None, connection: sqlite3.Connection | None = None) -> dict[str, Any]:
-    subject = subject_key("student", account_id, connection=connection)
+                  valid_until: str | None = None, connection: sqlite3.Connection | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     if memory_type not in ALLOWED_MEMORY_TYPES or source_type not in ALLOWED_SOURCE_TYPES:
         raise ValueError("记忆类型或来源无效")
     if status not in {"active", "proposed"}:
@@ -150,10 +163,10 @@ def _retire_memory_parts(subject: str, parent_ref: str, status: str, at: str) ->
 
 @command
 def set_memory_status(account_id: int, memory_id: str, status: str,
-                      connection: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+                      connection: sqlite3.Connection | None = None, *, user_id=None, user_generation=None) -> dict[str, Any] | None:
     if status not in {"proposed", "active", "superseded", "deleted"}:
         raise ValueError("记忆状态无效")
-    subject = subject_key("student", account_id, connection=connection)
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     tx = current_state()
     key = _memory_prefix(subject) + memory_id
     old = tx.get(key)
@@ -185,8 +198,8 @@ def set_memory_status(account_id: int, memory_id: str, status: str,
 
 @command
 def update_memory(account_id: int, memory_id: str, *, content: Any, confidence: float | None = None,
-                  connection: sqlite3.Connection | None = None) -> dict[str, Any] | None:
-    subject = subject_key("student", account_id, connection=connection)
+                  connection: sqlite3.Connection | None = None, user_id=None, user_generation=None) -> dict[str, Any] | None:
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     content = _content(content)
     tx = current_state()
     key = _memory_prefix(subject) + memory_id
@@ -237,20 +250,20 @@ def _affect(subject: str) -> dict[str, Any]:
 
 
 @command
-def get_affect_state(account_id: int, connection: sqlite3.Connection | None = None) -> dict[str, Any]:
-    subject = subject_key("student", account_id, connection=connection)
+def get_affect_state(account_id: int, connection: sqlite3.Connection | None = None, *, user_id=None, user_generation=None) -> dict[str, Any]:
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     return {"accountId": account_id, **_affect(subject)}
 
 
 @command
 def apply_personality_event(account_id: int, *, event_type: str, source_ref: str | None,
                             reason: dict[str, Any] | None = None, actor_type: str = "moyin_rule",
-                            connection: sqlite3.Connection | None = None) -> dict[str, Any]:
+                            connection: sqlite3.Connection | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
     if event_type not in EVENT_DELTAS:
         raise ValueError("性格事件类型无效")
     if actor_type not in {"moyin_rule", "student", "teacher", "operator"}:
         raise ValueError("性格事件操作者无效")
-    subject = subject_key("student", account_id, connection=connection)
+    subject = personal_subject(account_id, user_id, user_generation, connection=connection)
     tx = current_state()
     current = _affect(subject)
     prior = tx.get(_affect_dedupe_key(subject, event_type, source_ref))
@@ -296,8 +309,8 @@ def _channel(channel: str) -> str:
 
 
 @command
-def get_notification_preferences(account_id: int) -> list[dict[str, Any]]:
-    subject = subject_key("student", account_id)
+def get_notification_preferences(account_id: int, *, user_id=None, user_generation=None) -> list[dict[str, Any]]:
+    subject = personal_subject(account_id, user_id, user_generation)
     rows = current_state().scan(f"subjects/{subject}/notifications/")
     return [_preference_row(key.rsplit("/", 1)[-1], row, account_id) for key, row in sorted(rows)]
 
@@ -305,7 +318,7 @@ def get_notification_preferences(account_id: int) -> list[dict[str, Any]]:
 @command
 def upsert_notification_preferences(account_id: int, *, channel: str, enabled: bool, event_types: list[str],
                                     quiet_start: str | None, quiet_end: str | None, timezone: str, max_per_day: int,
-                                    escalation_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+                                    escalation_policy: dict[str, Any] | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
     channel = _channel(channel)
     for value in (quiet_start, quiet_end):
         if value is not None and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
@@ -316,7 +329,7 @@ def upsert_notification_preferences(account_id: int, *, channel: str, enabled: b
         ZoneInfo(timezone)
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise ValueError("通知时区无效") from exc
-    subject = subject_key("student", account_id)
+    subject = personal_subject(account_id, user_id, user_generation)
     now = _now()
     value = {"enabled": bool(enabled), "eventTypes": sorted({str(item)[:80] for item in event_types}),
              "quietStart": quiet_start, "quietEnd": quiet_end, "timezone": timezone,
@@ -327,9 +340,9 @@ def upsert_notification_preferences(account_id: int, *, channel: str, enabled: b
 
 @command
 def set_notification_enabled(account_id: int, *, channel: str, enabled: bool, binding_id: str,
-                              bound_at: str, request_id: str | None = None) -> dict[str, Any]:
+                              bound_at: str, request_id: str | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
     channel = _channel(channel)
-    subject = subject_key("student", account_id)
+    subject = personal_subject(account_id, user_id, user_generation)
     tx = current_state()
     binding = tx.get("bindings/" + binding_id)
     if (binding is None or binding["status"] != "active" or binding["subjectKey"] != subject or binding["boundAt"] != bound_at):

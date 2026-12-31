@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core import extension_state
-from app.core.config import settings
+from app.core.config import SuperAdminConfig, settings
 from app.core.database import get_connection, initialize_database
 from app.repositories import memory_flow_sessions
 
@@ -16,6 +16,13 @@ from app.repositories import memory_flow_sessions
 @pytest.fixture
 def query_state(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "app.db"))
+    # The production bootstrap requires an explicit administrator.  Keep this
+    # isolated fixture self-contained without depending on a developer .env.
+    monkeypatch.setattr(
+        settings,
+        "super_admins",
+        [SuperAdminConfig(name="测试管理员", account="99999", password="test-admin-password")],
+    )
     created = "2026-11-28T10:00:00.000Z"
     try:
         initialize_database()

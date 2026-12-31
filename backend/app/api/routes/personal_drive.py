@@ -1,25 +1,22 @@
-"""Compatibility endpoints for the teacher material library."""
+"""Personal-drive endpoints for canonical users with legacy owner compatibility."""
 
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 
 from app.api.routes.private_tasks import PrivateTaskRoute
 from app.core.config import settings
 from app.repositories import personal_drive
 from app.services import drive_operations
 from app.services.object_storage import ObjectStorageError, get_object_storage
-from app.services.security import get_current_teacher
+from app.services.security import get_current_flow_actor
 
 router = APIRouter(route_class=PrivateTaskRoute)
 
 
-def _actor(
-    teacher: Annotated[dict, Depends(get_current_teacher)],
-    teacher_session: str | None = Cookie(default=None),
-):
-    return personal_drive.legacy_actor(teacher_session, int(teacher["id"]))
+def _actor(actor: Annotated[dict, Depends(get_current_flow_actor)]):
+    return actor
 
 
 DriveActor = Annotated[dict, Depends(_actor)]

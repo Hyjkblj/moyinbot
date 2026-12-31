@@ -21,9 +21,9 @@ def database_manager(
     response: Response,
     moyin_user_session: str | None = Cookie(default=None),
 ) -> dict:
-    user = read_user_session(moyin_user_session)[1]
+    record, user = read_user_session(moyin_user_session)
     response.headers["Cache-Control"] = "no-store"
-    return require_management_capability(user, "database.manage")
+    return {**require_management_capability(user, "database.manage"), "_managementRecord": record}
 
 
 router = APIRouter(dependencies=[Depends(database_manager)])
@@ -95,6 +95,7 @@ def patch_table_row(
             payload.changes,
             payload.reason,
             str(admin["userId"]),
+            management_record=admin["_managementRecord"],
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="数据表或记录不存在") from exc
@@ -114,6 +115,7 @@ def delete_table_row(
             payload.key,
             payload.reason,
             str(admin["userId"]),
+            management_record=admin["_managementRecord"],
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="数据表或记录不存在") from exc
@@ -144,6 +146,7 @@ def reset_password(
             actor_id=str(admin["userId"]),
             expected_user_id=account["user_id"],
             expected_user_generation=account["user_generation"],
+            management_record=admin["_managementRecord"],
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="学生账号不存在") from exc

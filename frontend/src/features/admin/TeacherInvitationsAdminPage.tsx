@@ -30,9 +30,11 @@ function formatDate(value: string | null) {
 
 export function TeacherInvitationsAdminPage({
   identity,
+  authorized = false,
   onBack,
 }: {
   identity: AuthIdentity;
+  authorized?: boolean;
   onBack: () => void;
 }) {
   const [invitations, setInvitations] = useState<TeacherInvitationRecord[]>([]);
@@ -53,7 +55,7 @@ export function TeacherInvitationsAdminPage({
     try {
       setInvitations(await teacherInvitationAdminApi.list());
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "教师邀请读取失败");
+      setError(reason instanceof Error ? reason.message : "用户邀请读取失败");
     } finally {
       setLoading(false);
     }
@@ -63,10 +65,10 @@ export function TeacherInvitationsAdminPage({
     void load();
   }, []);
 
-  if (identity.role !== "super_admin") {
+  if (!authorized || !identity.userId || !identity.userGeneration) {
     return (
       <main className="database-admin-denied">
-        <h1>无权管理教师邀请</h1>
+        <h1>无权管理用户邀请</h1>
         <button onClick={onBack}>返回首页</button>
       </main>
     );
@@ -88,7 +90,7 @@ export function TeacherInvitationsAdminPage({
     event.preventDefault();
     setFormError("");
     if (!form.name.trim() || !/^\d{5}$/.test(form.employeeNo)) {
-      setFormError("请填写教师姓名和 5 位数字工号");
+      setFormError("请填写用户姓名和 5 位数字工号");
       return;
     }
     const expiry = new Date(form.expiresAt);
@@ -108,9 +110,9 @@ export function TeacherInvitationsAdminPage({
         result,
         ...current.filter((item) => item.id !== result.id),
       ]);
-      setNotice("教师邀请已生成；链接关闭后将不再显示");
+      setNotice("用户邀请已生成；链接关闭后将不再显示");
     } catch (reason) {
-      setFormError(reason instanceof Error ? reason.message : "教师邀请生成失败");
+      setFormError(reason instanceof Error ? reason.message : "用户邀请生成失败");
     } finally {
       setCreating(false);
     }
@@ -123,10 +125,10 @@ export function TeacherInvitationsAdminPage({
     try {
       const revoked = await teacherInvitationAdminApi.revoke(revokeTarget.id);
       setInvitations((current) => current.map((item) => item.id === revoked.id ? revoked : item));
-      setNotice(`已撤销 ${revoked.name}（${revoked.employeeNo}）的教师邀请`);
+      setNotice(`已撤销 ${revoked.name}（${revoked.employeeNo}）的用户邀请`);
       setRevokeTarget(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "教师邀请撤销失败");
+      setError(reason instanceof Error ? reason.message : "用户邀请撤销失败");
     } finally {
       setRevoking(false);
     }
@@ -142,8 +144,8 @@ export function TeacherInvitationsAdminPage({
         <div>
           <span className="oa-brand-mark">TI</span>
           <div>
-            <strong>教师邀请</strong>
-            <small>超级管理员 · {identity.name}（{identity.employeeNo}）</small>
+            <strong>用户邀请</strong>
+            <small>管理员 · {identity.name}（{identity.employeeNo}）</small>
           </div>
         </div>
         <button onClick={onBack}>返回首页</button>
@@ -151,7 +153,7 @@ export function TeacherInvitationsAdminPage({
       <section className="teacher-invitations-panel">
         <div className="teacher-invitations-toolbar">
           <div>
-            <p>教师账号发放</p>
+            <p>用户账号发放</p>
             <h1>一次性注册邀请</h1>
           </div>
           <button className="primary-action" onClick={openCreate}>+ 生成邀请</button>
@@ -194,9 +196,9 @@ export function TeacherInvitationsAdminPage({
             </tbody>
           </table>
           {!loading && invitations.length === 0 ? (
-            <p className="database-empty">尚未生成教师邀请</p>
+            <p className="database-empty">尚未生成用户邀请</p>
           ) : null}
-          {loading ? <p className="database-empty">正在读取教师邀请</p> : null}
+          {loading ? <p className="database-empty">正在读取用户邀请</p> : null}
         </div>
       </section>
 
@@ -205,7 +207,7 @@ export function TeacherInvitationsAdminPage({
           <section aria-modal="true" className="teacher-invitation-dialog" role="dialog">
             <header>
               <div>
-                <h2>{created ? "邀请链接已生成" : "生成教师邀请"}</h2>
+                <h2>{created ? "邀请链接已生成" : "生成用户邀请"}</h2>
                 <p>{created ? "该链接仅在本次弹窗中显示，请立即复制。" : "姓名和工号将绑定到本次邀请。"}</p>
               </div>
               <DialogCloseButton aria-label="关闭" onClick={closeCreate} type="button" />
@@ -213,7 +215,7 @@ export function TeacherInvitationsAdminPage({
             {created ? (
               <div className="teacher-invitation-result">
                 <dl>
-                  <div><dt>教师</dt><dd>{created.name}</dd></div>
+                  <div><dt>用户</dt><dd>{created.name}</dd></div>
                   <div><dt>工号</dt><dd>{created.employeeNo}</dd></div>
                   <div><dt>有效期至</dt><dd>{formatDate(created.expiresAt)}</dd></div>
                 </dl>
@@ -224,7 +226,7 @@ export function TeacherInvitationsAdminPage({
                 <button
                   className="primary-action"
                   onClick={() => void navigator.clipboard.writeText(inviteUrl).then(
-                    () => setNotice("教师邀请链接已复制"),
+                    () => setNotice("用户邀请链接已复制"),
                     () => setFormError("复制失败，请手动复制链接"),
                   )}
                   type="button"
@@ -236,7 +238,7 @@ export function TeacherInvitationsAdminPage({
             ) : (
               <form onSubmit={submitCreate}>
                 <label htmlFor="teacher-invitation-name">
-                  <span>教师姓名</span>
+                  <span>用户姓名</span>
                   <input
                     id="teacher-invitation-name"
                     onChange={(event) => setForm({ ...form, name: event.target.value })}
@@ -285,7 +287,7 @@ export function TeacherInvitationsAdminPage({
           <section aria-modal="true" className="teacher-invitation-dialog compact" role="alertdialog">
             <header>
               <div>
-                <h2>撤销教师邀请</h2>
+                <h2>撤销用户邀请</h2>
                 <p>撤销后，该注册链接将立即失效。</p>
               </div>
             </header>

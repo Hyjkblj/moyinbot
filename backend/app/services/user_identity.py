@@ -84,6 +84,8 @@ def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> 
             )
         elif anchors != target:
             raise StateConflict("用户锚点不一致")
+        from app.repositories.administrator_roles import preserve_bootstrap_grant
+        preserve_bootstrap_grant(connection, account_type, users.account_row(connection, account_type, account_id))
         if account_type == "student":
             from app.repositories.flow_roster import bind_legacy_student_roster
 
@@ -91,11 +93,14 @@ def ensure_account_mapping(account_type: str, account_id: int, subject: str) -> 
     return mapping
 
 
-def _context(record: dict, account_type: str, row) -> UserContext:
+def _context(record: dict, account_type: str, row, connection=None) -> UserContext:
+    role = system_role(account_type, row, connection)
     restricted = []
     if row["must_change_password"]:
         restricted.append("change_password_required")
-    if not row["phone"]:
+    # Apply the same account setup contract to both credential namespaces.
+    # The bootstrap/password administrator path must remain reachable.
+    if role != "system_admin" and not row["phone"]:
         restricted.append("phone_binding_required")
     return {
         "userId": record["userId"],
@@ -108,8 +113,8 @@ def _context(record: dict, account_type: str, row) -> UserContext:
         "accountGeneration": record["subjectKey"].rsplit(":", 1)[-1],
         "displayName": row["name"],
         "accountStatus": row["status"],
-        "systemRole": system_role(account_type, row),
-        "capabilities": system_capabilities(account_type, row),
+        "systemRole": role,
+        "capabilities": system_capabilities(account_type, row, connection),
         "organizationMemberships": [],
         "organizationRevision": None,
         "restrictedActions": restricted,
@@ -192,7 +197,7 @@ def recheck_user_session(connection, record: dict) -> UserContext:
         row = _bound_credential(connection, record)
     except ValueError as exc:
         raise _session_required() from exc
-    context = _context(record, record["accountType"], row)
+    context = _context(record, record["accountType"], row, connection)
     _require_unrestricted(context)
     return context
 
@@ -208,8 +213,8 @@ def read_user_session(token: str | None) -> tuple[dict, dict]:
             raise _session_required()
         with closing(get_connection()) as connection:
             row = _bound_credential(connection, record)
+            context = _context(record, record["accountType"], row, connection)
         users.resolve_mapping(record["userId"], record["userGeneration"], record["subjectKey"])
-        context = _context(record, record["accountType"], row)
         if settings.unified_task_visibility:
             # Membership is an authorization input for task visibility. Keep
             # it in the server-issued context so routes do not reconstruct it

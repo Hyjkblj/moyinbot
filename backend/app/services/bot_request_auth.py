@@ -193,6 +193,10 @@ async def verify_bot_request(request: Request) -> dict[str, str]:
         # This raw-body endpoint has no FastAPI body model that preloads bytes.
         # Bound both declared and streamed length before buffering an upload.
         limit = 50 * 1024 * 1024
+        if request.url.path == "/api/bot/group-flow-tasks":
+            # The signed multipart envelope adds bounded metadata around the
+            # 50 MiB file. The route independently enforces the exact file cap.
+            limit += 64 * 1024
         declared = request.headers.get("content-length")
         if declared is not None and (not declared.isdecimal() or int(declared) > limit):
             raise HTTPException(status_code=413, detail="Bot 请求内容过大")

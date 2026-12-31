@@ -11,8 +11,18 @@ from typing import Any
 
 from app.core.extension_state import command, current_state, subject_key
 from app.repositories.student_companion import (
-    ALLOWED_MEMORY_TYPES, _affect_dedupe_key, _check_capacity, _discard_turns, _json, _memories,
-    _memory_prefix, create_memory, get_affect_state, list_memories, set_memory_status,
+    ALLOWED_MEMORY_TYPES,
+    _affect_dedupe_key,
+    _check_capacity,
+    _discard_turns,
+    _json,
+    _memories,
+    _memory_prefix,
+    create_memory,
+    get_affect_state,
+    list_memories,
+    personal_subject,
+    set_memory_status,
 )
 
 PROFILE_FIELDS = ("warmth", "directness", "initiative", "detail")
@@ -33,8 +43,8 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _binding(account_id: int, binding_id: str, expected_bound_at: str | None = None) -> dict[str, Any]:
-    subject = subject_key("student", account_id)
+def _binding(account_id: int, binding_id: str, expected_bound_at: str | None = None, *, user_id=None, user_generation=None) -> dict[str, Any]:
+    subject = personal_subject(account_id, user_id, user_generation)
     row = current_state().get("bindings/" + binding_id)
     if (row is None or row["status"] != "active" or row["subjectKey"] != subject
             or (expected_bound_at is not None and row["boundAt"] != expected_bound_at)):
@@ -113,19 +123,24 @@ def _prune(subject: str) -> None:
             tx.delete(key)
 
 
-def _context(account_id: int, binding_id: str) -> dict[str, Any]:
-    binding = _binding(account_id, binding_id)
+def _context(account_id: int, binding_id: str, *, user_id=None, user_generation=None) -> dict[str, Any]:
+    binding = _binding(account_id, binding_id, user_id=user_id, user_generation=user_generation)
     subject = binding["subjectKey"]
     profile = _profile(_ensure_profile(subject))
     result: dict[str, Any] = {
-        "bindingId": binding_id, "boundAt": binding["boundAt"], "profile": profile,
-        "affect": get_affect_state(account_id), "memories": [], "turns": [],
+        "bindingId": binding_id, "boundAt": binding["boundAt"], "bindingGeneration": binding["generation"],
+        "moyinUserId": user_id, "moyinUserGeneration": user_generation, "profile": profile,
+        "affect": get_affect_state(account_id, user_id=user_id, user_generation=user_generation), "memories": [], "turns": [],
         "pendingTurnIds": [], "deletedMemories": [],
     }
     if not profile["enabled"]:
         result["affect"] = {"mode": "steady", "intensity": 0}
         return result
-    result["memories"] = list_memories(account_id, include_proposed=True, limit=100)
+    result["memories"] = [
+        item for item in list_memories(account_id, include_proposed=True, limit=100,
+                                       user_id=user_id, user_generation=user_generation)
+        if item.get("consentScope", "assistant_context") == "assistant_context"
+    ]
     rows = [(key, row) for key, row in _turns(subject)
             if row["bindingId"] == binding_id and row["bindingGeneration"] == binding["generation"]]
     rows.sort(key=lambda item: int(item[1]["seq"]), reverse=True)
@@ -135,31 +150,32 @@ def _context(account_id: int, binding_id: str) -> dict[str, Any]:
         for key, row in reversed(rows[:24])
     ]
     result["pendingTurnIds"] = [row["id"] for row in result["turns"] if not row["processed"]]
-    deleted = [(key, row) for key, row in _memories(subject) if row["status"] == "deleted"]
+    deleted = [(key, row) for key, row in _memories(subject) if row["status"] == "deleted"
+               and row.get("consentScope", "assistant_context") == "assistant_context"]
     deleted.sort(key=lambda item: item[1]["updatedAt"], reverse=True)
     result["deletedMemories"] = [{"id": key, "content": row["content"]} for key, row in deleted[:50]]
     return result
 
 
 @command
-def get_companion_context(account_id: int, binding_id: str) -> dict[str, Any]:
-    binding = _binding(account_id, binding_id)
+def get_companion_context(account_id: int, binding_id: str, *, user_id=None, user_generation=None) -> dict[str, Any]:
+    binding = _binding(account_id, binding_id, user_id=user_id, user_generation=user_generation)
     _prune(binding["subjectKey"])
-    return _context(account_id, binding_id)
+    return _context(account_id, binding_id, user_id=user_id, user_generation=user_generation)
 
 
 @command
 def append_companion_turn(account_id: int, binding_id: str, *, source_ref: str, user_text: str,
-                          assistant_text: str = "", expected_bound_at: str | None = None) -> dict[str, Any]:
+                          assistant_text: str = "", expected_bound_at: str | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
     if not source_ref.strip() or len(source_ref) > 200 or not user_text.strip() or len(user_text) > 8000:
         raise ValueError("对话轮次格式无效")
     if len(assistant_text) > 8000:
         raise ValueError("助手回复过长")
-    binding = _binding(account_id, binding_id, expected_bound_at)
+    binding = _binding(account_id, binding_id, expected_bound_at, user_id=user_id, user_generation=user_generation)
     subject = binding["subjectKey"]
     profile = _ensure_profile(subject)
     if not profile["enabled"] or SENSITIVE.search(user_text):
-        return {**_context(account_id, binding_id), "skipped": True, "duplicate": False}
+        return {**_context(account_id, binding_id, user_id=user_id, user_generation=user_generation), "skipped": True, "duplicate": False}
     if SENSITIVE.search(assistant_text):
         assistant_text = ""
     tx = current_state()
@@ -177,13 +193,13 @@ def append_companion_turn(account_id: int, binding_id: str, *, source_ref: str, 
     elif prior["userText"] != user_text.strip() or prior["assistantText"] != assistant_text.strip():
         raise ReflectionConflictError("同一对话来源不能重复提交不同内容")
     _prune(subject)
-    return {**_context(account_id, binding_id), "duplicate": prior is not None, "skipped": False}
+    return {**_context(account_id, binding_id, user_id=user_id, user_generation=user_generation), "duplicate": prior is not None, "skipped": False}
 
 
 @command
 def set_companion_enabled(account_id: int, binding_id: str, enabled: bool, *,
-                           expected_bound_at: str | None = None) -> dict[str, Any]:
-    binding = _binding(account_id, binding_id, expected_bound_at)
+                           expected_bound_at: str | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
+    binding = _binding(account_id, binding_id, expected_bound_at, user_id=user_id, user_generation=user_generation)
     subject = binding["subjectKey"]
     row = _ensure_profile(subject)
     if bool(row["enabled"]) != bool(enabled):
@@ -192,7 +208,7 @@ def set_companion_enabled(account_id: int, binding_id: str, enabled: bool, *,
         })
     if not enabled:
         _discard_turns(subject)
-    return _context(account_id, binding_id)
+    return _context(account_id, binding_id, user_id=user_id, user_generation=user_generation)
 
 
 def _evidence(subject: str, binding_id: str, generation: str, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -227,7 +243,7 @@ def _target(subject: str, memory_id: str, expected_version: int | None) -> dict[
 
 
 def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
-                   reflection_id: str, action: dict[str, Any]) -> tuple[list[str], list[str]]:
+                   reflection_id: str, action: dict[str, Any], *, user_id=None, user_generation=None) -> tuple[list[str], list[str]]:
     subject = binding["subjectKey"]
     _evidence(subject, binding_id, binding["generation"], action.get("evidence") or [])
     kind = str(action.get("action") or "")
@@ -244,7 +260,7 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
         targets = [_target(subject, item, versions.get(item)) for item in ids]
     if kind == "retire":
         memory_id = targets[0]["id"]
-        set_memory_status(account_id, memory_id, "superseded")
+        set_memory_status(account_id, memory_id, "superseded", user_id=user_id, user_generation=user_generation)
         return [memory_id], []
     content = str(action.get("content") or "").strip()
     if not content or len(content) > 1000 or SENSITIVE.search(content) or DIAGNOSTIC.search(content):
@@ -274,12 +290,12 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
         # JSON command is atomic, so a later validation failure rolls these
         # status changes back together with the new memory.
         for target in targets:
-            set_memory_status(account_id, target["id"], "superseded")
+            set_memory_status(account_id, target["id"], "superseded", user_id=user_id, user_generation=user_generation)
     record = create_memory(account_id, content=content, memory_type=memory_type, source_type="chat_extraction",
-                           source_ref=reflection_id, confidence=confidence, status=status, valid_until=expires)
+                           source_ref=reflection_id, confidence=confidence, status=status, valid_until=expires, user_id=user_id, user_generation=user_generation)
     memory_id = record["id"]
     if record["status"] == "proposed" and status == "active":
-        set_memory_status(account_id, memory_id, "active")
+        set_memory_status(account_id, memory_id, "active", user_id=user_id, user_generation=user_generation)
     invalidated = []
     if kind == "merge":
         for target in targets:
@@ -292,11 +308,11 @@ def _memory_action(account_id: int, binding: dict[str, Any], binding_id: str,
 def apply_chat_reflection(account_id: int, binding_id: str, *, source_turn_ids: list[str], expected_version: int,
                            memory_actions: list[dict[str, Any]], affect: dict[str, Any] | None = None,
                            profile: dict[str, Any] | None = None, expected_bound_at: str | None = None,
-                           expected_affect_version: int | None = None) -> dict[str, Any]:
+                           expected_affect_version: int | None = None, user_id=None, user_generation=None) -> dict[str, Any]:
     ids = sorted(set(source_turn_ids))
     if not ids or len(ids) > 24 or len(ids) != len(source_turn_ids) or len(memory_actions) > 12:
         raise ValueError("反思来源轮次无效")
-    binding = _binding(account_id, binding_id, expected_bound_at)
+    binding = _binding(account_id, binding_id, expected_bound_at, user_id=user_id, user_generation=user_generation)
     subject = binding["subjectKey"]
     tx = current_state()
     current = _ensure_profile(subject)
@@ -311,7 +327,7 @@ def apply_chat_reflection(account_id: int, binding_id: str, *, source_turn_ids: 
     if previous is None and receipt is not None:
         previous = receipt["result"]
     if previous is not None:
-        context = _context(account_id, binding_id)
+        context = _context(account_id, binding_id, user_id=user_id, user_generation=user_generation)
         changed = {item["id"]: item for item in context["memories"]}
         return {**context, "duplicate": True, "applied": False,
                 "invalidatedMemoryIds": previous["invalidatedMemoryIds"],
@@ -329,7 +345,7 @@ def apply_chat_reflection(account_id: int, binding_id: str, *, source_turn_ids: 
     invalidated: list[str] = []
     changed_ids: list[str] = []
     for action in memory_actions:
-        removed, changed = _memory_action(account_id, binding, binding_id, reflection_id, action)
+        removed, changed = _memory_action(account_id, binding, binding_id, reflection_id, action, user_id=user_id, user_generation=user_generation)
         invalidated.extend(removed)
         changed_ids.extend(changed)
     before = _profile(current)
@@ -353,7 +369,7 @@ def apply_chat_reflection(account_id: int, binding_id: str, *, source_turn_ids: 
         if mode not in {"steady", "supportive", "gentle", "encouraging", "focused", "concerned"}:
             raise ValueError("对话表达模式无效")
         intensity = _number(affect.get("intensity", .2))
-        state = get_affect_state(account_id)
+        state = get_affect_state(account_id, user_id=user_id, user_generation=user_generation)
         if expected_affect_version is not None and state["version"] != expected_affect_version:
             raise ReflectionConflictError("情绪状态已更新，请重新反思")
         # Older clients do not identify the affect snapshot used by their
@@ -383,7 +399,7 @@ def apply_chat_reflection(account_id: int, binding_id: str, *, source_turn_ids: 
         "profileBefore": before, "profileAfter": _profile(updated_profile), "result": result, "createdAt": _now(),
     })
     _prune(subject)
-    context = _context(account_id, binding_id)
+    context = _context(account_id, binding_id, user_id=user_id, user_generation=user_generation)
     changed = {item["id"]: item for item in context["memories"]}
     return {**context, "applied": True, "duplicate": False, "styleChanged": style_changed,
             "invalidatedMemoryIds": result["invalidatedMemoryIds"],

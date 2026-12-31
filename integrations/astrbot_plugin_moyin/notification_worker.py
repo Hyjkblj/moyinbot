@@ -58,12 +58,13 @@ def render_notification(
     deadline = _text_value(payload, "deadlineAt", "deadline", "effectiveDeadline")
     link = _text_value(payload, "url", "h5Url", "loginUrl")
     open_command = _text_value(payload, "openCommand")
+    entry_path = "/workspace?section=flows&view=received"
     if link:
         try:
             parsed_link = urlsplit(link)
             port = parsed_link.port
         except ValueError:
-            link = "/student"
+            link = entry_path
         else:
             if (parsed_link.scheme in {"http", "https"} and parsed_link.hostname
                     and parsed_link.username is None and parsed_link.password is None):
@@ -71,9 +72,9 @@ def render_notification(
                 if ":" in host:
                     host = f"[{host}]"
                 authority = host + (f":{port}" if port is not None else "")
-                link = f"{parsed_link.scheme}://{authority}/student"
+                link = f"{parsed_link.scheme}://{authority}{entry_path}"
             else:
-                link = "/student"
+                link = entry_path
     elif open_command:
         open_command = "/moyin flows"
     supplied_url = re.search(r"https?://\S+", supplied, flags=re.I) if supplied else None
