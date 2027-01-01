@@ -19,19 +19,12 @@ from app.repositories.student_progress import _instance_snapshot, _now
 
 
 def task_performance(account_id=None, *, user_id=None, user_generation=None):
-    if user_id is not None or user_generation is not None:
-        if not user_id or not user_generation:
-            raise ValueError("用户主体无效")
-        from app.repositories.users import resolve_account_id_for_user
-        account_id = resolve_account_id_for_user(user_id, user_generation)
-    if account_id is None:
-        raise ValueError("缺少学生账号")
     as_of = _now()
     flows = []
     with get_connection() as conn:
         conn.execute("BEGIN")
         conn.execute("PRAGMA query_only=ON")
-        for context in visible_contexts(conn, account_id, as_of):
+        for context in visible_contexts(conn, account_id, as_of, user_id=user_id, user_generation=user_generation):
             row = context["row"]
             facts = _instance_snapshot(conn, row, as_of)
             config = context["config"]

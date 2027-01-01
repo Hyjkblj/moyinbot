@@ -169,6 +169,8 @@ class WecomPairingStore:
             db.row_factory = None
             if current and all(current.get(key) == value for key, value in {
                 "user_id": user_id, "chat_id": chat_id, "binding_id": binding_id, "bound_at": bound_at,
+                "moyin_user_id": moyin_user_id or None,
+                "moyin_user_generation": moyin_user_generation or None,
             }.items()):
                 db.execute("DELETE FROM challenges WHERE scope = ? AND (chat_id = ? OR account_id = ?)",
                            (self.scope, chat_id, account_id))
@@ -207,7 +209,9 @@ class WecomPairingStore:
             ).fetchone()
         if row is None:
             raise NotificationDeliveryError("学生尚未完成主动通知配对，请联系管理员发起配对。")
-        if row[3] and (str(row[3]), str(row[4])) != (moyin_user_id, moyin_user_generation):
+        if (row[3] or row[4] or moyin_user_id or moyin_user_generation) and (
+                not moyin_user_id or not moyin_user_generation
+                or (row[3], row[4]) != (moyin_user_id, moyin_user_generation)):
             raise NotificationDeliveryError("通知映射的用户代次已变更，请重新确认配对。", retryable=False)
         if not binding_id or not bound_at or (row[1], row[2]) != (binding_id, bound_at):
             raise NotificationDeliveryError("通知映射的账号绑定已变更或尚未核实，请重新确认配对。", retryable=False)

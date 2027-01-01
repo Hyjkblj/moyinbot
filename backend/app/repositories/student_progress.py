@@ -156,7 +156,8 @@ def _instance_snapshot(connection: Any, row: Any, as_of: datetime) -> dict[str, 
     elif pace30 > 0:
         estimate = (as_of + timedelta(days=remaining / pace30)).isoformat()
     return {
-        "accountId": int(row["student_account_id"]),
+        "accountId": int(row["student_account_id"]) if "student_account_id" in row.keys()
+            and row["student_account_id"] is not None else None,
         "flowId": row["flow_id"],
         "flowInstanceId": instance_id,
         "flowVersionId": row["flow_version_id"],

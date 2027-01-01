@@ -1,0 +1,23 @@
+{
+  "mobileTested": false,
+  "productionDataWritten": false,
+  "browser": "Chromium",
+  "steps": [
+    "canonical-receiver-ui-login",
+    "formal-task-visible",
+    "field-events-accepted",
+    "draft-saved",
+    "draft-restored-after-reload",
+    "formal-submit-from-browser",
+    "personal-task-performance-real-data",
+    "learning-opt-in-real-data",
+    "timeline-real-submission",
+    "same-numeric-id-different-subject-isolated",
+    "stale-generation-409",
+    "account-switch-clears-private-view"
+  ],
+  "httpFailures": [],
+  "consoleErrors": [],
+  "reusedPreparedAccounts": true,
+  "passed": true
+}

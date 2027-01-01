@@ -8,6 +8,8 @@ import type { AuthIdentity, StudentFlowSummary } from "./authApi";
 import { authApi } from "./authApi";
 import { StudentFlowRow } from "./StudentFlowRow";
 import { StudentMemory } from "./StudentMemory";
+import { StudentObservations } from "./StudentObservations";
+import type { StudentObservationSection } from "./StudentObservations";
 import "./studentAccount.css";
 
 type StudentAccountPageProps = {
@@ -33,7 +35,7 @@ const SORT_OPTIONS: { value: SortMode; label: string }[] = [
 ];
 
 export function StudentAccountPage(props: StudentAccountPageProps) {
-  return <StudentAccountContent key={props.identity.id} {...props} />;
+  return <StudentAccountContent key={`${props.identity.userId ?? props.identity.id}:${props.identity.userGeneration ?? "legacy"}`} {...props} />;
 }
 
 function StudentAccountContent({ identity, section: activeSection, onOpenFlow }: StudentAccountPageProps) {
@@ -45,7 +47,9 @@ function StudentAccountContent({ identity, section: activeSection, onOpenFlow }:
   const [flowFilter, setFlowFilter] = useState<StatusFilter>("all");
   const [flowSort, setFlowSort] = useState<SortMode>("manual");
   const [openListMenu, setOpenListMenu] = useState<"status" | "sort" | null>(null);
-  const orderKey = `student-flow-order:${identity.id}`;
+  const subjectKey = `${identity.userId ?? identity.id}:${identity.userGeneration ?? "legacy"}`;
+  const [memoryTab, setMemoryTab] = useState<"memory" | StudentObservationSection>("memory");
+  const orderKey = `user-flow-order:${subjectKey}`;
   const [flowOrder, setFlowOrder] = useState<string[]>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(orderKey) ?? "[]");
@@ -190,8 +194,17 @@ function StudentAccountContent({ identity, section: activeSection, onOpenFlow }:
         <h1>我的记忆</h1>
       </div>
       {notice ? <p className="role-auth-error" role="alert">{notice}</p> : null}
+      <div className="personal-observation-tabs" role="tablist" aria-label="个人记录">
+        {([['memory', '记忆图谱'], ['tasks', '任务表现'], ['learning', '学习表现'], ['timeline', '个人时间线']] as const).map(([key, label]) =>
+          <button key={key} type="button" role="tab" id={`student-tab-${key}`} aria-selected={memoryTab === key}
+            aria-controls={`student-panel-${key}`} onClick={() => setMemoryTab(key)}>{label}</button>)}
+      </div>
       <div className="student-account-content student-account-panels">
-        <StudentMemory hidden={false} />
+        <div id="student-panel-memory" role="tabpanel" aria-labelledby="student-tab-memory" hidden={memoryTab !== "memory"}>
+          <StudentMemory hidden={memoryTab !== "memory"} />
+        </div>
+        {memoryTab !== "memory" && <StudentObservations accountId={subjectKey} activeSection={memoryTab}
+          onOpenFlow={flowId => { void openFlow(flowId); }} opening={Boolean(openingFlowId)} />}
       </div>
     </section>
   </div>;

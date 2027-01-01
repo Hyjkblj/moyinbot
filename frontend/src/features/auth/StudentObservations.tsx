@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { LearningPerformance } from "./LearningPerformance";
 import { PersonalTimeline } from "./PersonalTimeline";
 import { TaskPerformance } from "./TaskPerformance";
-import { loadObservation } from "./observationTypes";
+import { loadObservation, observationHeaders } from "./observationTypes";
 import type { Observations, StudentObservationSection } from "./observationTypes";
 import "./studentObservations.css";
 
 export type { StudentObservationSection } from "./observationTypes";
 
 export function StudentObservations({ accountId, activeSection, onOpenFlow, opening }: {
-  accountId: number; activeSection: StudentObservationSection | null;
+  accountId: string; activeSection: StudentObservationSection | null;
   onOpenFlow: (flowId: string) => void; opening: boolean;
 }) {
   const [data, setData] = useState<Observations | null>(null);
@@ -21,17 +21,23 @@ export function StudentObservations({ accountId, activeSection, onOpenFlow, open
     const controller = new AbortController();
     generation.current++;
     setData(null); setError(""); setPreferenceBusy(false);
-    loadObservation<Observations>("/api/student/observations", controller.signal).then(setData)
+    loadObservation<Observations>("/api/workspace/observations", controller.signal, accountId).then(setData)
       .catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => { controller.abort(); generation.current++; };
   }, [accountId, refresh]);
+  useEffect(() => {
+    const recheck = () => { setData(null); setRefresh(value => value + 1); };
+    window.addEventListener("focus", recheck);
+    window.addEventListener("storage", recheck);
+    return () => { window.removeEventListener("focus", recheck); window.removeEventListener("storage", recheck); };
+  }, [accountId]);
   const updatePreference = async (enabled: boolean) => {
     if (preferenceBusy) return;
     const expected = generation.current;
     setPreferenceBusy(true); setError("");
     try {
-      const response = await fetch("/api/student/observations/preferences", { method: "PUT", credentials: "include", cache: "no-store",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+      const response = await fetch("/api/workspace/observations/preferences", { method: "PUT", credentials: "include", cache: "no-store",
+        headers: { "Content-Type": "application/json", ...observationHeaders(accountId) }, body: JSON.stringify({ enabled }) });
       if (!response.ok) throw new Error("设置未能保存，请重试。");
       if (expected === generation.current) { setData(null); setRefresh(value => value + 1); }
     } catch (reason) { if (expected === generation.current) setError(reason instanceof Error ? reason.message : "设置未能保存。"); }

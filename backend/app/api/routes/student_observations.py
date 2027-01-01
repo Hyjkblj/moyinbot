@@ -1,4 +1,4 @@
-"""Only current student sessions can read the four safe presentation sections."""
+"""Current users can read only their own authorized private projections."""
 import json
 from typing import Annotated
 
@@ -21,7 +21,6 @@ from app.repositories.student_assessment import (
 from app.repositories.student_insight_timeline import insights_timeline, submission_activity
 from app.repositories.student_observations import behavior_metrics, task_performance
 from app.services.local_semantic_model import release_status
-from app.services.security import get_current_student
 
 
 class PrivateObservationRoute(APIRoute):
@@ -44,19 +43,28 @@ class PrivateObservationRoute(APIRoute):
 
 
 router = APIRouter(route_class=PrivateObservationRoute)
-CurrentStudent = Annotated[dict, Depends(get_current_student)]
+
+
+def current_observation_user(request: Request, user: Annotated[dict, Depends(get_private_workflow_receiver)]):
+    expected = request.headers.get("x-moyin-user-generation")
+    if expected is not None and expected != user.get("userGeneration"):
+        raise HTTPException(409, "当前账号已切换，请重新打开个人记录")
+    return user
+
+
+CurrentUser = Annotated[dict, Depends(current_observation_user)]
 CaptureUser = Annotated[dict, Depends(get_private_workflow_receiver)]
 
 
 @router.get("/observations")
-def observations(request: Request, response: Response, student: CurrentStudent):
+def observations(request: Request, response: Response, student: CurrentUser):
     response.headers["Cache-Control"] = "no-store"
     if "x-flow-preview-token" in request.headers:
-        raise HTTPException(403, "教师预览不提供个人观察", headers={"Cache-Control": "no-store"})
-    account_id = int(student["id"])
+        raise HTTPException(403, "流程预览不提供个人观察", headers={"Cache-Control": "no-store"})
+    account_id = student.get("id")
     identity = {"user_id": student.get("userId"), "user_generation": student.get("userGeneration")}
-    preference = assessment_preference_projection(account_id)
-    learning = collect_learning_analysis(account_id)["projection"] if preference["enabled"] else {
+    preference = assessment_preference_projection(account_id, **identity)
+    learning = collect_learning_analysis(account_id, **identity)["projection"] if preference["enabled"] else {
         "status": "disabled", "message": "开启个人学习评估后，可查看私人的学习表现分析。",
         "categories": [], "mastery": None, "practice": {}, "subsequentAttempts": {},
         "scoreSeries": [], "behaviorMetrics": []}
@@ -65,9 +73,9 @@ def observations(request: Request, response: Response, student: CurrentStudent):
     if preference["enabled"]:
         learning["behaviorMetrics"] = behavior_metrics(task)
         learning["behaviorScope"] = "current_visible_task_snapshot"
-    emotion = emotion_projection(account_id, model["fingerprint"], model["status"] == "approved")
+    emotion = emotion_projection(account_id, model["fingerprint"], model["status"] == "approved", **identity)
     # A concurrent opt-out invalidates this response as well as stored results.
-    if assessment_preference_projection(account_id)["version"] != preference["version"]:
+    if assessment_preference_projection(account_id, **identity)["version"] != preference["version"]:
         raise HTTPException(409, "个人评估设置已变化，请刷新后查看")
     return {"taskPerformance": task,
         "assessmentPreference": preference,
@@ -77,63 +85,66 @@ def observations(request: Request, response: Response, student: CurrentStudent):
 
 
 @router.put("/observations/preferences")
-def update_assessment_preference(body: dict, response: Response, student: CurrentStudent):
+def update_assessment_preference(body: dict, response: Response, student: CurrentUser):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return set_assessment_preference(int(student["id"]), body.get("enabled"))
+        return set_assessment_preference(student.get("id"), body.get("enabled"),
+                                         user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except ValueError as exc:
         raise HTTPException(422, "个人评估设置无效") from exc
 
 
 @router.put("/observations/preferences/emotion")
-def update_emotion_preference(body: dict, response: Response, student: CurrentStudent):
+def update_emotion_preference(body: dict, response: Response, student: CurrentUser):
     response.headers["Cache-Control"] = "no-store"
     model = release_status()
     if body.get("enabled") is True and model["status"] != "approved":
         raise HTTPException(409, "情绪观察模型仍在独立验证，暂不可开启")
     try:
-        return set_emotion_preference(int(student["id"]), body.get("enabled"))
+        return set_emotion_preference(student.get("id"), body.get("enabled"),
+                                      user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except ValueError as exc:
         raise HTTPException(422, "情绪观察设置无效") from exc
 
 
 @router.get("/observations/timeline")
-def timeline(response: Response, student: CurrentStudent, cursor: str | None = Query(default=None, max_length=1000)):
+def timeline(response: Response, student: CurrentUser, cursor: str | None = Query(default=None, max_length=1000)):
     response.headers["Cache-Control"] = "no-store"
     try:
         before = json.loads(cursor) if cursor else None
         if before is not None and (not isinstance(before, list) or len(before) != 3
                 or not isinstance(before[0], str) or not isinstance(before[1], int) or not isinstance(before[2], str)):
             raise ValueError()
-        return task_timeline(int(student["id"]), before)
+        return task_timeline(student.get("id"), before, user_id=student.get("userId"),
+                             user_generation=student.get("userGeneration"))
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, "时间线分页参数无效") from exc
 
 
 @router.get("/observations/activity")
-def activity(request: Request, response: Response, student: CurrentStudent,
+def activity(request: Request, response: Response, student: CurrentUser,
              month: str | None = Query(default=None, max_length=7)):
     response.headers["Cache-Control"] = "no-store"
     if "x-flow-preview-token" in request.headers:
-        raise HTTPException(403, "教师预览不提供个人活动", headers={"Cache-Control": "no-store"})
+        raise HTTPException(403, "流程预览不提供个人活动", headers={"Cache-Control": "no-store"})
     try:
-        return submission_activity(int(student["id"]), month, **{
+        return submission_activity(student.get("id"), month, **{
             "user_id": student.get("userId"), "user_generation": student.get("userGeneration")})
     except (ValueError, TypeError, OverflowError) as exc:
         raise HTTPException(422, "活动月份无效", headers={"Cache-Control": "no-store"}) from exc
 
 
 @router.get("/observations/insights-timeline")
-def business_timeline(request: Request, response: Response, student: CurrentStudent,
+def business_timeline(request: Request, response: Response, student: CurrentUser,
                       month: str | None = Query(default=None, max_length=7),
                       date: str | None = Query(default=None, max_length=10),
                       kind: str | None = Query(default=None, max_length=20),
                       cursor: str | None = Query(default=None, max_length=1000)):
     response.headers["Cache-Control"] = "no-store"
     if "x-flow-preview-token" in request.headers:
-        raise HTTPException(403, "教师预览不提供个人时间线", headers={"Cache-Control": "no-store"})
+        raise HTTPException(403, "流程预览不提供个人时间线", headers={"Cache-Control": "no-store"})
     try:
-        return insights_timeline(int(student["id"]), month=month, day=date, kind=kind,
+        return insights_timeline(student.get("id"), month=month, day=date, kind=kind,
                                  before=json.loads(cursor) if cursor else None,
                                  user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except (ValueError, TypeError, OverflowError) as exc:

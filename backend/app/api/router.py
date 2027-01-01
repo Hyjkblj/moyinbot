@@ -72,6 +72,7 @@ api_router.include_router(student_memory_graph.router, prefix="/student", tags=[
 api_router.include_router(student_memory_consistency.router, prefix="/student", tags=["student-memory-consistency"])
 api_router.include_router(content_templates.student_router, prefix="/student", tags=["student-content"])
 api_router.include_router(student_observations.router, prefix="/student", tags=["student-observations"])
+api_router.include_router(student_observations.router, prefix="/workspace", tags=["personal-observations"])
 # Register the shared list first so it wins over the compatibility router's list.
 runtime = APIRouter(dependencies=[Depends(student_flows.verify_runtime_credentials)])
 runtime.add_api_route("/flows", student_flows.workspace_flows, methods=["GET"])

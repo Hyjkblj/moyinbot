@@ -1,0 +1,158 @@
+{
+  "results": [
+    {
+      "scenario": "no-entity",
+      "exitCode": 0,
+      "passed": true,
+      "stage": null,
+      "errorType": null,
+      "memories": 2,
+      "graph": {
+        "status": "ready",
+        "coverage": {
+          "sources": [
+            "memory_owner",
+            "session_jsonl",
+            "sql_outbox"
+          ],
+          "status": "partial"
+        },
+        "stats": {
+          "candidateEntityCount": 0,
+          "candidateRelationCount": 0,
+          "contextReferenceCount": 0,
+          "entityCount": 0,
+          "relationCount": 0,
+          "sessionCount": 2
+        }
+      },
+      "runner": [
+        {
+          "status": "committed",
+          "metrics": {
+            "mode": "structured_form",
+            "totalMs": 3041,
+            "modelCalls": 1,
+            "modelMs": 626,
+            "readCalls": 2,
+            "readMs": 1247,
+            "validateCalls": 1,
+            "validateMs": 562,
+            "commitCalls": 1,
+            "commitMs": 594
+          }
+        }
+      ],
+      "revocation": true
+    },
+    {
+      "scenario": "unicode",
+      "exitCode": 0,
+      "passed": true,
+      "stage": null,
+      "errorType": null,
+      "memories": 3,
+      "graph": {
+        "status": "ready",
+        "coverage": {
+          "sources": [
+            "memory_owner",
+            "session_jsonl",
+            "sql_outbox"
+          ],
+          "status": "partial"
+        },
+        "stats": {
+          "candidateEntityCount": 1,
+          "candidateRelationCount": 0,
+          "contextReferenceCount": 0,
+          "entityCount": 0,
+          "relationCount": 0,
+          "sessionCount": 2
+        }
+      },
+      "runner": [
+        {
+          "status": "committed",
+          "metrics": {
+            "mode": "structured_form",
+            "totalMs": 3154,
+            "modelCalls": 1,
+            "modelMs": 763,
+            "readCalls": 2,
+            "readMs": 1157,
+            "validateCalls": 1,
+            "validateMs": 582,
+            "commitCalls": 1,
+            "commitMs": 638
+          }
+        }
+      ],
+      "revocation": true
+    },
+    {
+      "scenario": "repeated",
+      "exitCode": 0,
+      "passed": true,
+      "stage": null,
+      "errorType": null,
+      "memories": 2,
+      "graph": {
+        "status": "ready",
+        "coverage": {
+          "sources": [
+            "memory_owner",
+            "session_jsonl",
+            "sql_outbox"
+          ],
+          "status": "partial"
+        },
+        "stats": {
+          "candidateEntityCount": 0,
+          "candidateRelationCount": 0,
+          "contextReferenceCount": 0,
+          "entityCount": 0,
+          "relationCount": 0,
+          "sessionCount": 2
+        }
+      },
+      "runner": [
+        {
+          "status": "committed",
+          "metrics": {
+            "mode": "structured_form",
+            "totalMs": 2898,
+            "modelCalls": 1,
+            "modelMs": 549,
+            "readCalls": 2,
+            "readMs": 1108,
+            "validateCalls": 1,
+            "validateMs": 598,
+            "commitCalls": 1,
+            "commitMs": 630
+          }
+        }
+      ],
+      "revocation": true
+    }
+  ],
+  "sourceSha256": "0592a76dd5873ef6c5e8d91a2774629e3af7885bc074c2637d21de792f05496f",
+  "productionDataWritten": false,
+  "coverage": {
+    "actualModelCalls": 3,
+    "realAutomaticWorkers": true,
+    "syntheticBusinessData": true,
+    "receiptOrQueueInjected": false,
+    "sources": [
+      "no-entity",
+      "unicode",
+      "repeated"
+    ],
+    "semanticIndex": "not-deployed",
+    "notClaimed": [
+      "production-user-content",
+      "all-upload-prefill-review-business-combinations",
+      "classification-quality-benchmark"
+    ]
+  }
+}

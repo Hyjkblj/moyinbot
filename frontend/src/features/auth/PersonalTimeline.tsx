@@ -13,7 +13,7 @@ function moveMonth(month: string, change: number) {
 }
 
 export function PersonalTimeline({ active, accountId, onOpenFlow, opening }: {
-  active: boolean; accountId: number; onOpenFlow: (flowId: string) => void; opening: boolean;
+  active: boolean; accountId: string; onOpenFlow: (flowId: string) => void; opening: boolean;
 }) {
   const currentMonth = localDate(new Date().toISOString()).slice(0, 7);
   const [month, setMonth] = useState(currentMonth);
@@ -42,7 +42,7 @@ export function PersonalTimeline({ active, accountId, onOpenFlow, opening }: {
     if (!active) return;
     const controller = new AbortController();
     setActivity(null); setActivityError("");
-    loadObservation<Activity>(`/api/student/observations/activity?month=${month}`, controller.signal)
+    loadObservation<Activity>(`/api/workspace/observations/activity?month=${month}`, controller.signal, accountId)
       .then(setActivity).catch(reason => { if (!controller.signal.aborted) setActivityError(reason.message); });
     return () => controller.abort();
   }, [active, accountId, month, retry]);
@@ -54,10 +54,17 @@ export function PersonalTimeline({ active, accountId, onOpenFlow, opening }: {
     const query = new URLSearchParams({ month });
     if (day) query.set("date", day);
     if (kind !== "all") query.set("kind", kind);
-    loadObservation<TimelinePage>(`/api/student/observations/insights-timeline?${query}`, controller.signal)
+    loadObservation<TimelinePage>(`/api/workspace/observations/insights-timeline?${query}`, controller.signal, accountId)
       .then(setPage).catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => { controller.abort(); generation.current++; };
   }, [active, accountId, month, day, kind, retry]);
+  useEffect(() => {
+    if (!active) return;
+    const recheck = () => { setActivity(null); setPage(null); setRetry(value => value + 1); };
+    window.addEventListener("focus", recheck);
+    window.addEventListener("storage", recheck);
+    return () => { window.removeEventListener("focus", recheck); window.removeEventListener("storage", recheck); };
+  }, [active, accountId]);
   const more = async () => {
     if (!page?.nextCursor || busy) return;
     const expected = generation.current;
@@ -66,7 +73,7 @@ export function PersonalTimeline({ active, accountId, onOpenFlow, opening }: {
     if (kind !== "all") query.set("kind", kind);
     setBusy(true); setError("");
     try {
-      const next = await loadObservation<TimelinePage>(`/api/student/observations/insights-timeline?${query}`);
+      const next = await loadObservation<TimelinePage>(`/api/workspace/observations/insights-timeline?${query}`, undefined, accountId);
       if (expected !== generation.current) return;
       setPage(current => current ? { ...next, items: [...current.items, ...next.items.filter(item => !current.items.some(existing => existing.id === item.id))] } : next);
     } catch (reason) { if (expected === generation.current) setError(reason instanceof Error ? reason.message : "记录暂时无法读取。"); }

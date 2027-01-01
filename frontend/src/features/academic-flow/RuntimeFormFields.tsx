@@ -76,6 +76,7 @@ export function RuntimeFormFields({
             {field.type === "text" ? (
               <input
                 disabled={disabled}
+                aria-label={field.label}
                 aria-describedby={error ? errorId : undefined}
                 value={typeof rawValue === "string" ? rawValue : ""}
                 onBlur={() => onBlur(field.id)}
@@ -87,6 +88,7 @@ export function RuntimeFormFields({
               <>
                 <textarea
                   disabled={disabled}
+                  aria-label={field.label}
                   aria-describedby={error ? errorId : undefined}
                   value={typeof rawValue === "string" ? rawValue : ""}
                   onBlur={() => onBlur(field.id)}

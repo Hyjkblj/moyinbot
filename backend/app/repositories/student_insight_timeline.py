@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.core.database import get_connection
-from app.core.extension_state import command, current_state, subject_key
+from app.core.extension_state import command, current_state
 from app.domain.sequence_contract import digest, timestamp
 from app.repositories.cognitive_sequence import TASK_LABELS, _event, prefix
 from app.repositories.student_insight_facts import (
@@ -39,14 +39,8 @@ def _in_range(at, start, end, as_of):
 
 
 def _canonical_account(account_id=None, *, user_id=None, user_generation=None):
-    if user_id is not None or user_generation is not None:
-        if not user_id or not user_generation:
-            raise ValueError("用户主体无效")
-        from app.repositories.users import resolve_account_id_for_user
-        return resolve_account_id_for_user(user_id, user_generation)
-    if account_id is None:
-        raise ValueError("缺少学生账号")
-    return int(account_id)
+    from app.repositories.personal_observation_scope import subject
+    return int(subject(account_id, user_id=user_id, user_generation=user_generation).split(":", 2)[1])
 
 
 def submission_activity(account_id=None, month=None, *, user_id=None, user_generation=None):
@@ -57,7 +51,7 @@ def submission_activity(account_id=None, month=None, *, user_id=None, user_gener
     with get_connection() as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        for context in visible_contexts(connection, account_id, as_of):
+        for context in visible_contexts(connection, account_id, as_of, user_id=user_id, user_generation=user_generation):
             for item in valid_submissions(connection, context, start=start.isoformat(), end=end.isoformat()):
                 day = _parse(item["submitted_at"]).astimezone(SHANGHAI).date().isoformat()
                 counts[day] = counts.get(day, 0) + 1
@@ -137,12 +131,13 @@ def archived_operation_projection(account_id=None, start_at=None, end_at=None, a
                                   user_id=None, user_generation=None):
     """Allowlisted operations only; canonical SQL owns submits and reviews."""
     account_id = _canonical_account(account_id, user_id=user_id, user_generation=user_generation)
-    subject = subject_key("student", account_id)
+    from app.repositories.personal_observation_scope import subject as resolve_subject
+    subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
     start, end, as_of = _parse(start_at), _parse(end_at), _parse(as_of_at)
     with get_connection() as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        contexts = visible_contexts(connection, account_id, as_of)
+        contexts = visible_contexts(connection, account_id, as_of, user_id=user_id, user_generation=user_generation)
     by_node = {stored["id"]: (context, key) for context in contexts
                for key, stored in context["stored"].items() if key in required_keys(context)}
     by_instance = {context["row"]["instance_id"]: context for context in contexts if context["row"]["instance_id"]}
@@ -203,10 +198,12 @@ def archived_operation_projection(account_id=None, start_at=None, end_at=None, a
 
 
 def insights_timeline(account_id=None, *, month=None, day=None, kind=None, before=None, limit=30,
-                      user_id=None, user_generation=None):
+                      user_id=None, user_generation=None, all_retained=False):
     account_id = _canonical_account(account_id, user_id=user_id, user_generation=user_generation)
     as_of = _now()
     month, start, end = month_bounds(month, as_of)
+    if all_retained:
+        start, end = datetime.min.replace(tzinfo=UTC), as_of + timedelta(microseconds=1)
     if day is not None:
         if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or not day.startswith(month + "-"):
             raise ValueError("日期须在所选月份内")
@@ -223,9 +220,10 @@ def insights_timeline(account_id=None, *, month=None, day=None, kind=None, befor
     with get_connection() as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        contexts = visible_contexts(connection, account_id, as_of)
-        items = _sql_events(connection, contexts, account_id, start, end, as_of)
-    archived = archived_operation_projection(account_id, start.isoformat(), end.isoformat(), as_of.isoformat())
+        contexts = visible_contexts(connection, account_id, as_of, user_id=user_id, user_generation=user_generation)
+        items = _sql_events(connection, contexts, [user_id, user_generation] if user_id else account_id, start, end, as_of)
+    archived = archived_operation_projection(account_id, start.isoformat(), end.isoformat(), as_of.isoformat(),
+                                             user_id=user_id, user_generation=user_generation)
     items.extend(archived["items"])
     if kind:
         items = [item for item in items if item["kind"] == kind]

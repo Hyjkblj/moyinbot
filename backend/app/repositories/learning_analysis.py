@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from app.core.database import get_connection
-from app.core.extension_state import StateConflict, subject_key
+from app.core.extension_state import StateConflict
 from app.domain.sequence_contract import digest, now, timestamp
 from app.repositories.answer_sheet_grades import (
     answer_sheet_condition_form_values,
@@ -16,8 +16,9 @@ from app.repositories.answer_sheet_grades import (
 from app.repositories.answer_sheet_keys import get_version_answer_key
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
+from app.repositories.personal_observation_scope import subject as resolve_subject
+from app.repositories.personal_observation_scope import visible_query
 from app.repositories.student_insight_facts import SUBMISSION_KINDS
-from app.repositories.student_progress import _VISIBLE
 
 MAPPING_VERSION = "task-category-p1-v1"
 CATEGORIES = {"answer_sheet": "答题任务（仅总分）", "single_choice": "单选题",
@@ -40,7 +41,7 @@ def safe_categories(node, view):
     return list(buckets.values())
 
 
-def collect_learning_analysis(account_id, expected_subject=None):
+def collect_learning_analysis(account_id=None, expected_subject=None, *, user_id=None, user_generation=None):
     # This is a current SQL snapshot, not a reconstruction of what was known at
     # an earlier prediction cutoff. Recomputed outcomes become available now.
     as_of = now()
@@ -51,22 +52,22 @@ def collect_learning_analysis(account_id, expected_subject=None):
     with get_connection() as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
-        subject = subject_key("student", account_id, conn)
+        subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
         if expected_subject is not None and subject != expected_subject:
             raise StateConflict("学习分析期间账号代次发生变化")
-        rows = conn.execute("""SELECT s.id AS submission_id, s.attempt_no, s.status,
-                s.submitted_at, s.payload_snapshot, n.id AS node_instance_id, n.node_key,
-                n.attempt_no AS current_attempt, n.attempt_reset_no,
-                visible.flow_version_id, visible.instance_id,visible.flow_id,visible.flow_name
-            FROM (SELECT i.id AS instance_id, v.id AS flow_version_id,f.id AS flow_id,f.name AS flow_name
-            """ + _VISIBLE + """ AND a.id=? AND i.status NOT IN ('cancelled','invalidated')) visible
+        visible, scope_args = visible_query(conn, account_id, user_id=user_id, user_generation=user_generation)
+        rows = conn.execute("""SELECT s.id AS submission_id,s.attempt_no,s.status,
+                s.submitted_at,s.payload_snapshot,n.id AS node_instance_id,n.node_key,
+                n.attempt_no AS current_attempt,n.attempt_reset_no,
+                visible.flow_version_id,visible.instance_id,visible.flow_id,visible.flow_name
+            FROM (""" + visible + """) visible
             JOIN node_instances n ON n.flow_instance_id=visible.instance_id
             JOIN node_submissions s ON s.node_instance_id=n.id
             WHERE s.attempt_no>n.attempt_reset_no AND s.attempt_no<=n.attempt_no
-            AND s.status NOT IN ('cancelled','invalidated')
-            AND julianday(s.submitted_at)>=julianday(?) AND julianday(s.submitted_at)<=julianday(?)
-            ORDER BY julianday(s.submitted_at) DESC, s.id DESC LIMIT ?
-            """, (account_id, start, as_of, LIMIT + 1)).fetchall()
+              AND s.status NOT IN ('cancelled','invalidated')
+              AND julianday(s.submitted_at)>=julianday(?) AND julianday(s.submitted_at)<=julianday(?)
+            ORDER BY julianday(s.submitted_at) DESC,s.id DESC LIMIT ?""",
+            (*scope_args, start, as_of, LIMIT + 1)).fetchall()
         skipped_by_instance = {}
         for row in rows[:LIMIT]:
             version = row["flow_version_id"]
@@ -210,7 +211,7 @@ def collect_learning_analysis(account_id, expected_subject=None):
         "subsequentAttempts": {"comparedNodes": compared, "improvedNodes": improved,
             "unchangedNodes": unchanged, "decreasedNodes": decreased},
         "mastery": None, "masteryMessage": "尚无可靠的知识点映射、独立作答证据及验证参数，暂不判断知识掌握程度。",
-        "notes": ["题型合计得分率受任务难度影响，不用于跨学生能力比较。",
+        "notes": ["题型合计得分率受任务难度影响，不用于跨用户能力比较。",
             "辅助情况未知；后续作答得分变化不等于独立掌握改善。",
             "只统计观察窗内的有效提交，重置前作答和已跳过节点不计入。"],
         "partial": len(rows) > LIMIT or excluded > 0}

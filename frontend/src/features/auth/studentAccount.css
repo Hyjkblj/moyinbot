@@ -331,3 +331,8 @@
 @media (prefers-reduced-motion: reduce) {
   .student-flow-card { transition: none; }
 }
+
+.personal-observation-tabs { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 20px; }
+.personal-observation-tabs button { border:1px solid var(--ui-divider, #dce3ed); border-radius:8px; background:var(--ui-surface, #fff); color:var(--ui-text, #23334a); padding:9px 16px; font:inherit; cursor:pointer; }
+.personal-observation-tabs button[aria-selected="true"] { color:var(--ui-accent, #2563eb); border-color:currentColor; background:var(--ui-accent-soft, #edf3ff); }
+.personal-observation-tabs button:focus-visible { outline:3px solid var(--ui-accent, #2563eb); outline-offset:3px; }

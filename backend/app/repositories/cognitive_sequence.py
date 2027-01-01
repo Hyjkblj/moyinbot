@@ -391,6 +391,10 @@ TASK_LABELS = {"task.flow.snapshot": "流程状态更新", "task.node.snapshot":
 
 @command
 def task_timeline(account_id=None, before=None, limit=30, *, user_id=None, user_generation=None):
+    if user_id is not None or user_generation is not None:
+        from app.repositories.student_insight_timeline import insights_timeline
+        return insights_timeline(account_id, before=before, limit=limit, all_retained=True,
+                                 user_id=user_id, user_generation=user_generation)
     account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
     subject = subject_key("student", account_id)
     base = prefix(subject) + "timeline/"

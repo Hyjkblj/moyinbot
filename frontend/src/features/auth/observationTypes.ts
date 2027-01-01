@@ -64,8 +64,13 @@ export function dateText(value: string | null | undefined, withTime = false) {
 export const stateLabel = (state: string) => ({ approved: "已完成", completed: "已完成", pending_review: "待审核",
   submitted: "待审核", reviewing: "待审核", rejected: "待修改", open: "可填写", available: "可填写", in_progress: "填写中", draft: "草稿",
   scheduled: "未到开放时间", expired: "已截止", audit_error: "审核异常", locked: "未开放", not_started: "待开始", waiting: "未开放", skipped: "已跳过" }[state] ?? "待处理");
-export async function loadObservation<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { credentials: "include", cache: "no-store", signal });
+export function observationHeaders(subject?: string): Record<string, string> {
+  const generation = subject?.split(":")[1];
+  return generation?.startsWith("g_") ? { "X-Moyin-User-Generation": generation } : {};
+}
+export async function loadObservation<T>(path: string, signal?: AbortSignal, subject?: string): Promise<T> {
+  const response = await fetch(path, { credentials: "include", cache: "no-store", signal, headers: observationHeaders(subject) });
+  if (response.status === 409) throw new Error("当前账号已切换，请重新打开个人记录。");
   if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "登录状态已变化，请重新登录。" : "记录暂时无法读取，请重试。");
   return response.json() as Promise<T>;
 }

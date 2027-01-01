@@ -1,34 +1,44 @@
 """Replay committed OA events and maintain the local JSON state."""
 import asyncio
 import logging
+
 from app.core.extension_migration import maintenance
-from app.services.unified_memory_delivery import dispatch_unified_memory
-from app.repositories.bot_outbox import ingest_business_events
-from app.repositories.sequence_sources import reconcile_task_sources, ingest_task_audits, reconcile_private_state
-from app.repositories.memory_flow_sessions import drain_flow_session_outbox
-from app.repositories.memory_flow_event_outbox import dispatch_pending as dispatch_memory_flow_events
-from app.repositories.memory_document_sources import reconcile_source_memories
-from app.repositories.cognitive_sequence import maintain_archive
-from app.repositories.student_assessment import (
-    next_assessment_account, prepare_assessment, save_assessment, assessment_preference_projection,
-)
-from app.repositories.learning_analysis import collect_learning_analysis
-from app.services.local_semantic_model import release_status, published_model, ModelUnavailable
 from app.domain.assessment_signals import extract_emotion_signals
+from app.repositories.bot_outbox import ingest_business_events
+from app.repositories.cognitive_sequence import maintain_archive
+from app.repositories.learning_analysis import collect_learning_analysis
+from app.repositories.memory_document_sources import reconcile_source_memories
+from app.repositories.memory_flow_event_outbox import (
+    dispatch_pending as dispatch_memory_flow_events,
+)
+from app.repositories.memory_flow_sessions import drain_flow_session_outbox
+from app.repositories.sequence_sources import (
+    ingest_task_audits,
+    reconcile_private_state,
+    reconcile_task_sources,
+)
+from app.repositories.student_assessment import (
+    assessment_preference_projection,
+    next_assessment_account,
+    prepare_assessment,
+    save_assessment,
+)
+from app.services.local_semantic_model import ModelUnavailable, published_model, release_status
+from app.services.unified_memory_delivery import dispatch_unified_memory
 
 logger = logging.getLogger(__name__)
 
 
 def run_student_assessment():
     release = release_status()
-    account_id = next_assessment_account()
-    if account_id is None:
+    identity = next_assessment_account()
+    if identity is None:
         return
-    snapshot = prepare_assessment(account_id, release["fingerprint"])
+    snapshot = prepare_assessment(None, release["fingerprint"], **identity)
     if snapshot is None:
         return
-    learning = collect_learning_analysis(account_id, expected_subject=snapshot["subjectKey"])
-    preference = assessment_preference_projection(account_id)
+    learning = collect_learning_analysis(None, expected_subject=snapshot["subjectKey"], **identity)
+    preference = assessment_preference_projection(None, **identity)
     if release["status"] == "approved" and preference["emotionEnabled"]:
         try:
             emotion = extract_emotion_signals(snapshot, published_model())
@@ -37,7 +47,7 @@ def run_student_assessment():
                 "excluded": {"model_unavailable": 1}, "calibrated": False, "conflict": False}
     else:
         emotion = {"status": "not_available", "signals": [], "dimensions": [],
-            "excluded": {"model_not_released" if release["status"] != "approved" else "student_disabled": 1},
+            "excluded": {"model_not_released" if release["status"] != "approved" else "user_disabled": 1},
             "calibrated": False, "conflict": False}
     save_assessment(snapshot, emotion, release["fingerprint"], learning["objectiveSignals"])
 
@@ -48,20 +58,20 @@ def _discover_history_backfill():
 
 
 async def run_extension_worker(stop: asyncio.Event):
-    from app.services.memory_agent_worker import run_memory_agent_worker
-    from app.services.student_memory_graph_worker import run_student_memory_graph_worker
-    from app.services.memory_agent_fill_worker import run_memory_fill_worker
-    from app.services.memory_fill_application_worker import run_memory_fill_application_worker
-    from app.services.memory_prefill_worker import PREFILL_WORKERS, run_memory_prefill_worker
     from app.services.content_template_worker import run_content_template_worker
     from app.services.excel_memory_worker import run_excel_memory_worker
+    from app.services.memory_agent_fill_worker import run_memory_fill_worker
+    from app.services.memory_agent_worker import run_memory_agent_worker
+    from app.services.memory_fill_application_worker import run_memory_fill_application_worker
+    from app.services.memory_prefill_worker import PREFILL_WORKERS, run_memory_prefill_worker
+    from app.services.student_memory_graph_worker import run_student_memory_graph_worker
 
     async def assessment_loop():
         while not stop.is_set():
             try:
                 await asyncio.to_thread(run_student_assessment)
             except Exception:
-                logger.exception("Student assessment job deferred; other collectors continue")
+                logger.exception("Personal assessment job deferred; other collectors continue")
             try:
                 await asyncio.wait_for(stop.wait(), timeout=5)
             except TimeoutError:

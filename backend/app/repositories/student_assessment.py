@@ -1,14 +1,15 @@
 """Private JSON P1 inputs/results. Expensive inference runs outside the writer."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import hashlib
+from datetime import datetime, timedelta
 
 from app.core.database import get_connection
-from app.core.extension_state import StateConflict, command, current_state, subject_key
+from app.core.extension_state import StateConflict, command, current_state
 from app.domain.assessment_signals import EMOTIONS, POLICY
 from app.domain.sequence_contract import digest, now, timestamp
 from app.repositories.cognitive_sequence import _event, prefix
+from app.repositories.personal_observation_scope import subject as resolve_subject
 
 
 def assessment_prefix(subject):
@@ -27,17 +28,17 @@ def _preferences(subject):
 
 
 @command
-def assessment_preference_projection(account_id):
-    value = _preferences(subject_key("student", account_id))
+def assessment_preference_projection(account_id=None, *, user_id=None, user_generation=None):
+    value = _preferences(resolve_subject(account_id, user_id=user_id, user_generation=user_generation))
     return {"enabled": value["assessmentEnabled"], "emotionEnabled": value["emotionEnabled"],
         "trainingAllowed": False, "version": value["version"]}
 
 
 @command
-def set_assessment_preference(account_id, enabled):
+def set_assessment_preference(account_id, enabled, *, user_id=None, user_generation=None):
     if type(enabled) is not bool:
         raise ValueError("个人评估开关无效")
-    subject = subject_key("student", account_id)
+    subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
     previous = _preferences(subject)
     value = {**previous, "assessmentEnabled": enabled, "version": previous["version"] + 1,
         "updatedAt": now(), "scope": "private_task_and_learning_analysis", "trainingAllowed": False}
@@ -49,10 +50,10 @@ def set_assessment_preference(account_id, enabled):
 
 
 @command
-def set_emotion_preference(account_id, enabled):
+def set_emotion_preference(account_id, enabled, *, user_id=None, user_generation=None):
     if type(enabled) is not bool:
         raise ValueError("个人评估开关无效")
-    subject = subject_key("student", account_id)
+    subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
     previous = _preferences(subject)
     if enabled and not previous["assessmentEnabled"]:
         raise ValueError("请先开启个人学习评估")
@@ -85,25 +86,30 @@ def _plain_text(payload):
 
 @command
 def next_assessment_account():
+    """Select an enabled canonical user, regardless of credential namespace.
+
+    Numeric student callers remain supported by prepare/save as explicit
+    compatibility adapters. The actual worker always receives a canonical pair.
+    """
+    from app.repositories.users import ACTIVE_USER_DIRECTORY, resolve_user_subject
     tx = current_state()
-    cursor = int(tx.get("control/assessmentAccountCursor", 0))
+    cursor = tx.get("control/assessmentUserCursor", "")
     with get_connection() as conn:
-        rows = conn.execute("""SELECT id FROM student_accounts WHERE id>? AND status='active'
-            AND account_kind='normal' ORDER BY id LIMIT 100""", (cursor,)).fetchall()
+        rows = conn.execute("SELECT user_id,user_generation FROM (" + ACTIVE_USER_DIRECTORY
+                            + ") WHERE user_id>? ORDER BY user_id LIMIT 100", (cursor,)).fetchall()
     for row in rows:
-        subject = subject_key("student", row["id"])
-        preference = _preferences(subject)
-        if preference["assessmentEnabled"]:
-            tx.put("control/assessmentAccountCursor", row["id"])
-            return int(row["id"])
-    tx.put("control/assessmentAccountCursor", 0 if len(rows) < 100 else rows[-1]["id"])
+        identity = resolve_user_subject(row["user_id"], row["user_generation"])
+        if _preferences(identity["subjectKey"])["assessmentEnabled"]:
+            tx.put("control/assessmentUserCursor", row["user_id"])
+            return {"user_id": row["user_id"], "user_generation": row["user_generation"]}
+    tx.put("control/assessmentUserCursor", "" if len(rows) < 100 else rows[-1]["user_id"])
     return None
 
 
 @command
-def prepare_assessment(account_id, release_fingerprint):
+def prepare_assessment(account_id, release_fingerprint, *, user_id=None, user_generation=None):
     tx = current_state()
-    subject = subject_key("student", account_id)
+    subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
     preferences = _preferences(subject)
     if not preferences["assessmentEnabled"]:
         return None
@@ -145,7 +151,7 @@ def prepare_assessment(account_id, release_fingerprint):
         if not entry or entry["eventType"] != "chat.received" or entry["ingestedAt"] > cutoff:
             continue
         event = _event(subject, entry)
-        if event["actor"].get("role") != "student":
+        if event["actor"].get("role") not in {"user", "student", "teacher"}:
             continue
         context, payload = event["context"], event["payload"]
         group = digest([event["sourceMetadata"].get("platform"), event["sourceMetadata"].get("adapterId"),
@@ -172,7 +178,8 @@ def prepare_assessment(account_id, release_fingerprint):
     fence = {"archiveRevision": int(tx.get(base + "revision", 0)),
         "privateErasureAt": tx.get(base + "privateErasureAt"), "subjectKey": subject,
         "preferenceVersion": preferences["version"]}
-    return {**fence, "accountId": account_id, "windowStart": start, "windowEnd": cutoff,
+    return {**fence, "accountId": account_id, "userId": user_id, "userGeneration": user_generation,
+        "windowStart": start, "windowEnd": cutoff,
         "featureCutoffAt": cutoff, "messages": ordered, "inputSnapshotHash": digest([fence, refs, cutoff]),
         "sourceWatermark": int(tx.get("control/sequences/cognitiveEvents", 0)),
         "coverage": {"status": "partial", "inspectedEvents": inspected, "selectedMessages": len(ordered),
@@ -182,7 +189,8 @@ def prepare_assessment(account_id, release_fingerprint):
 @command
 def save_assessment(snapshot, result, release_fingerprint, objective_signals):
     tx = current_state()
-    subject = subject_key("student", snapshot["accountId"])
+    subject = resolve_subject(snapshot.get("accountId"), user_id=snapshot.get("userId"),
+                              user_generation=snapshot.get("userGeneration"))
     base = prefix(subject)
     if (subject != snapshot["subjectKey"] or int(tx.get(base + "revision", 0)) != snapshot["archiveRevision"]
             or tx.get(base + "privateErasureAt") != snapshot["privateErasureAt"]
@@ -234,8 +242,8 @@ def save_assessment(snapshot, result, release_fingerprint, objective_signals):
 
 
 @command
-def emotion_projection(account_id, release_fingerprint, model_approved):
-    subject = subject_key("student", account_id)
+def emotion_projection(account_id, release_fingerprint, model_approved, *, user_id=None, user_generation=None):
+    subject = resolve_subject(account_id, user_id=user_id, user_generation=user_generation)
     enabled = _preferences(subject)["emotionEnabled"]
     record = current_state().get(assessment_prefix(subject) + "latest")
     if not _preferences(subject)["assessmentEnabled"]:

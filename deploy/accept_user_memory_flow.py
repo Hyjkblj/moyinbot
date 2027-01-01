@@ -62,7 +62,7 @@ def owner_snapshot(root):
     return result
 
 
-async def run(root, report, with_worker=False):
+async def run(root, report, with_worker=False, *, answer="27软件工程3班", min_candidates=1, max_candidates=None):
     from contextlib import closing
 
     import httpx
@@ -153,13 +153,13 @@ async def run(root, report, with_worker=False):
                 from app.services.security import utc_now_iso
                 event = {"eventId": "qa-field-" + uuid.uuid4().hex, "eventType": "task.field.changed", "occurredAt": utc_now_iso(),
                          "context": {"nodeInstanceId": instance["nodeInstanceId"]},
-                         "payload": {"fieldId": "response", "before": "", "after": "27软件工程3班"}}
+                         "payload": {"fieldId": "response", "before": "", "after": answer}}
                 batch = {"subjectToken": capture["subjectToken"], "events": [event]}
                 assert (await req(receiver, "POST", "/workflow-runtime/sequence-events", batch))["accepted"] == [event["eventId"]]
                 assert (await req(receiver, "POST", "/workflow-runtime/sequence-events", batch))["duplicates"] == [event["eventId"]]
                 report["sequenceCaptureAndReplay"] = True
                 stage = "submit"
-                body = {"payload": {"response": "27软件工程3班"}, "expectedDraftRevision": 0, "expectedAssignmentRevision": instance["assignmentRevision"]}
+                body = {"payload": {"response": answer}, "expectedDraftRevision": 0, "expectedAssignmentRevision": instance["assignmentRevision"]}
                 saved = await req(receiver, "PUT", node + "/draft", body)
                 body["expectedDraftRevision"] = saved["draftRevision"]
                 await req(outsider, "POST", node + "/submit", body, 404)
@@ -207,7 +207,9 @@ async def run(root, report, with_worker=False):
                 stage = "graph"
                 graph = await req(receiver, "GET", "/workspace/memory/graph/bootstrap")
                 report["graph"] = {k: graph.get(k) for k in ("status", "coverage", "stats")}
-                assert graph["stats"]["candidateEntityCount"] > 0
+                assert graph["stats"]["candidateEntityCount"] >= min_candidates
+                if max_candidates is not None:
+                    assert graph["stats"]["candidateEntityCount"] <= max_candidates
                 assert sum(item["metrics"]["modelCalls"] for item in report["runnerResults"]) > 0
                 memory_url = "/workspace/memory/memories/" + receipt["memoryRefs"][-1] + "?snapshotId=" + graph["snapshotId"]
                 await req(receiver, "GET", memory_url)
@@ -250,12 +252,22 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--with-notification-worker", action="store_true")
+    parser.add_argument("--scenario", choices=("class", "no-entity", "unicode", "repeated"), default="class")
     args = parser.parse_args()
     os.umask(0o077)
     root = configure(args)
     report = {"schemaVersion": 1, "productionBusinessDataUsed": False, "productionDatabaseWritten": False, "phoneVerification": "synthetic verified phone fixture; SMS not exercised", "queueAndReceiptInjected": False}
     try:
-        asyncio.run(run(root, report, args.with_notification_worker))
+        cases = {
+            "class": ("27软件工程3班", 1, None),
+            "no-entity": ("暂无可补充的信息。", 0, 0),
+            "unicode": ("😀我日常使用Python完成练习。", 1, None),
+            "repeated": ("Python 和 Python", 0, None),
+        }
+        answer, minimum, maximum = cases[args.scenario]
+        report["scenario"] = args.scenario
+        asyncio.run(run(root, report, args.with_notification_worker, answer=answer,
+                        min_candidates=minimum, max_candidates=maximum))
         report["passed"] = True
     finally:
         from app.core.extension_state import shutdown_existing

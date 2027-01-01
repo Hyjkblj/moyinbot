@@ -3,14 +3,16 @@ from app.domain.flow_deadlines import resolve_deadlines
 from app.domain.workflow_runtime import incoming_nodes, pending_node_status
 from app.repositories.branch_state import resolve_routes
 from app.repositories.flow_runtime_state import version_config
-from app.repositories.student_progress import _parse, _visible_rows
+from app.repositories.personal_observation_scope import visible_query
+from app.repositories.student_progress import _parse
 
 SUBMISSION_KINDS = {"form", "file", "confirmation", "answer_sheet", "announcement"}
 
 
-def visible_contexts(connection, account_id, as_of):
+def visible_contexts(connection, account_id, as_of, *, user_id=None, user_generation=None):
     contexts = []
-    for row in _visible_rows(connection, account_id):
+    query, args = visible_query(connection, account_id, user_id=user_id, user_generation=user_generation)
+    for row in connection.execute(query, args):
         instance_id = row["instance_id"]
         if instance_id:
             instance = connection.execute("SELECT status FROM flow_instances WHERE id=?", (instance_id,)).fetchone()
