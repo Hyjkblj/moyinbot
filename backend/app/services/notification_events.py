@@ -105,7 +105,8 @@ def enqueue_published_events(
     """
     rows = connection.execute(
         f"""
-        SELECT DISTINCT a.id AS account_id, r.receiver_user_id, r.receiver_user_generation
+        SELECT DISTINCT a.id AS account_id, r.receiver_user_id, r.receiver_user_generation,
+               r.id AS assignment_id,r.assignment_revision,r.binding_state
         FROM flow_roster_entries r
         LEFT JOIN student_accounts a
           ON {student_roster_match_sql()}
@@ -125,6 +126,8 @@ def enqueue_published_events(
                 "flowVersionId": flow_version_id,
                 "flowName": flow_name,
             }
+        if row["binding_state"] == "bound":
+            payload.update(assignmentId=row["assignment_id"], assignmentRevision=row["assignment_revision"])
         if account_id is not None:
             account_id = int(account_id)
             event = enqueue_event("published", f"published:{flow_version_id}:{account_id}", "student", account_id, payload, connection=connection)

@@ -7,6 +7,7 @@ import { MEMORY_BYTES_PER_RESULT } from './types.js';
 import { createPatchPreparer } from './semantic-parts.js';
 import { tryStructuredForm } from './structured-form.js';
 import { buildSkillPrompt } from '../skills/loader.js';
+import { unifiedEntities } from './unified-entities.js';
 
 function record(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
@@ -53,6 +54,8 @@ async function tryUnifiedTaskForm(options, scope, tools) {
                 }, evidenceSpans: [span] },
         ],
     };
+    patch.memories.push(...await unifiedEntities(options, taxonomyResponse.data, answer,
+        { evidenceRefs: [event.eventId], sourceSessionRefs: [sessionRef] }, evidence.sourceEvidenceRef));
     const validated = await call('validate_memory_patch', patch);
     const handle = record(validated.data);
     if (validated.status !== 'ok' || typeof handle?.validatedPatchRef !== 'string'

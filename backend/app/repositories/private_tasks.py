@@ -479,6 +479,8 @@ def publish_task(user, task_id, key, command):
             )
             for row in recipients:
                 _assignment_event(connection, user, task, row, "task.received", operation, version_id, now)
+            from app.services.notification_events import enqueue_published_events
+            enqueue_published_events(connection, flow_id=task_id, flow_version_id=version_id, flow_name=task["name"])
             return {"taskId": task_id, "taskVersionId": version_id, "status": "published"}
 
         return mutation(connection, user, key, f"task.publish:{task_id}", command, publish)

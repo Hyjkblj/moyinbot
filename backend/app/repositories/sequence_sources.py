@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from app.core.database import get_connection
 from app.core.extension_state import StateConflict, command, current_state, subject_key
 from app.domain.sequence_contract import digest, encode, now
-from app.repositories.cognitive_sequence import _append, _fragment, prefix, subject_session
+from app.repositories.cognitive_sequence import _append, _fragment, prefix
 
 logger = logging.getLogger(__name__)
 
@@ -240,15 +240,9 @@ def reconcile_task_sources(batch_size=40):
 
 @command
 def ingest_client_events(account_id=None, subject_token=None, events=None, *, user_id=None, user_generation=None):
-    if user_id is not None or user_generation is not None:
-        if not user_id or not user_generation:
-            raise ValueError("用户主体无效")
-        from app.repositories.users import resolve_account_id_for_user
-        account_id = resolve_account_id_for_user(user_id, user_generation)
-    if account_id is None:
-        raise ValueError("缺少学生账号")
-    subject = subject_key("student", account_id)
-    if subject_session(account_id)["subjectToken"] != subject_token:
+    from app.repositories.sequence_authorization import capture_subject, formal_instance
+    subject = capture_subject(account_id, user_id=user_id, user_generation=user_generation)
+    if digest(subject) != subject_token:
         raise StateConflict("账号代次变化，客户端事件已隔离")
     if not isinstance(events, list) or not 1 <= len(events) <= 50 or len(encode(events)) > 1024 * 1024:
         raise ValueError("填写事件批次过大")
@@ -264,14 +258,11 @@ def ingest_client_events(account_id=None, subject_token=None, events=None, *, us
             node_id = raw.get("context", {}).get("nodeInstanceId")
             if not isinstance(node_id, str):
                 raise ValueError("节点编号格式无效")
+            formal_instance(conn, subject, node_id=node_id, user_id=user_id, user_generation=user_generation)
             row = conn.execute("""SELECT n.id,n.node_key,n.flow_instance_id,i.flow_version_id
-                FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id
-                WHERE n.id=? AND i.student_account_id=? AND NOT EXISTS
-                (SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""", (node_id, account_id)).fetchone()
-            if row is None:
-                raise ValueError("节点不属于当前学生的正式流程")
+                FROM node_instances n JOIN flow_instances i ON i.id=n.flow_instance_id WHERE n.id=?""", (node_id,)).fetchone()
             event = {**raw, "source": {"system": "moyin_client", "backfilled": False},
-                "actor": {"role": "student"}, "context": {**dict(row), "nodeInstanceId": node_id},
+                "actor": {"role": "user"}, "context": {**dict(row), "nodeInstanceId": node_id},
                 "quality": {"authority": "client_claim", "serverReceivedAt": now(), "historyComplete": False}}
             # Don't insert a varying server timestamp into idempotent event content.
             event["quality"].pop("serverReceivedAt")

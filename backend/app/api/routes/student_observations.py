@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
+from app.api.routes.student_flows import get_private_workflow_receiver
 from app.core.extension_state import StateConflict
 from app.repositories.cognitive_sequence import subject_session, task_timeline
 from app.repositories.learning_analysis import collect_learning_analysis
@@ -44,6 +45,7 @@ class PrivateObservationRoute(APIRoute):
 
 router = APIRouter(route_class=PrivateObservationRoute)
 CurrentStudent = Annotated[dict, Depends(get_current_student)]
+CaptureUser = Annotated[dict, Depends(get_private_workflow_receiver)]
 
 
 @router.get("/observations")
@@ -139,24 +141,24 @@ def business_timeline(request: Request, response: Response, student: CurrentStud
 
 
 @router.get("/sequence-session")
-def sequence_session(response: Response, student: CurrentStudent, instance_id: str = Query(min_length=1, max_length=100)):
+def sequence_session(response: Response, student: CaptureUser, instance_id: str = Query(min_length=1, max_length=100)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return subject_session(int(student["id"]), instance_id,
+        return subject_session(student.get("id"), instance_id,
                                user_id=student.get("userId"), user_generation=student.get("userGeneration"))
     except ValueError as exc:
-        raise HTTPException(403, "流程实例不属于当前学生") from exc
+        raise HTTPException(403, "无权采集该正式流程") from exc
 
 
 @router.post("/sequence-events")
-async def client_events(request: Request, response: Response, student: CurrentStudent):
+async def client_events(request: Request, response: Response, student: CaptureUser):
     response.headers["Cache-Control"] = "no-store"
     raw = await request.body()
     if len(raw) > 1024 * 1024:
         raise HTTPException(413, "填写事件批次过大")
     try:
         body = json.loads(raw)
-        return ingest_client_events(int(student["id"]), body["subjectToken"], body["events"],
+        return ingest_client_events(student.get("id"), body["subjectToken"], body["events"],
                                     user_id=student.get("userId"),
                                     user_generation=student.get("userGeneration"))
     except StateConflict as exc:

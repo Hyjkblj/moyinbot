@@ -276,15 +276,13 @@ def append_task_events(account_id=None, events=None, *, user_id=None, user_gener
 
 @command
 def subject_session(account_id=None, instance_id=None, *, user_id=None, user_generation=None):
-    account_id = _canonical_student_account(account_id, user_id=user_id, user_generation=user_generation)
-    subject = subject_key("student", account_id)
+    from app.repositories.sequence_authorization import capture_subject, formal_instance
+    subject = capture_subject(account_id, user_id=user_id, user_generation=user_generation)
     if instance_id is not None:
         from app.core.database import get_connection
         with get_connection() as conn:
-            if not conn.execute("""SELECT 1 FROM flow_instances i WHERE i.id=? AND i.student_account_id=?
-                AND NOT EXISTS(SELECT 1 FROM flow_preview_sessions p WHERE p.flow_instance_id=i.id)""",
-                (instance_id, account_id)).fetchone():
-                raise ValueError("流程实例不属于当前学生")
+            formal_instance(conn, subject, instance_id=instance_id,
+                            user_id=user_id, user_generation=user_generation)
     return {"subjectToken": digest(subject), "collectionVersion": 1}
 
 

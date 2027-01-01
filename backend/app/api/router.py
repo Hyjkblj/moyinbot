@@ -79,8 +79,10 @@ runtime.include_router(student_flows.router)
 runtime.include_router(student_memory_fill.router)
 runtime.include_router(student_memory_consistency.router)
 runtime.include_router(content_templates.student_router)
-runtime.add_api_route("/sequence-session", student_observations.sequence_session, methods=["GET"])
-runtime.add_api_route("/sequence-events", student_observations.client_events, methods=["POST"])
+runtime.add_api_route("/sequence-session", student_observations.sequence_session, methods=["GET"],
+                      route_class_override=student_observations.PrivateObservationRoute)
+runtime.add_api_route("/sequence-events", student_observations.client_events, methods=["POST"],
+                      route_class_override=student_observations.PrivateObservationRoute)
 api_router.include_router(runtime, prefix="/workflow-runtime", tags=["workflow-runtime"])
 
 api_router.add_api_route("/workspace/flows", student_flows.workspace_flows, methods=["GET"], tags=["workspace"])

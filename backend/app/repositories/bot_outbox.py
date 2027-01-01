@@ -280,8 +280,7 @@ def ingest_business_events(limit=300):
 def _reminder_current(value):
     if not _canonical_current(value):
         return False
-    role, _account_id = subject_identity(value["subjectKey"])
-    if role != "student" and value["eventType"] in {"published", "deadline_reminder", "deadline_overdue", "review_approved", "review_rejected"}:
+    if value.get("canonicalSubject") and value["eventType"] in {"published", "deadline_reminder", "deadline_overdue", "review_approved", "review_rejected"}:
         from app.repositories.assistant_scope import MEMBER_INSTANCE, MEMBERS
         with get_connection() as db:
             pair = _canonical_subject(value["subjectKey"], db)
@@ -298,6 +297,14 @@ def _reminder_current(value):
                 (payload.get("flowVersionId"), f"user:{pair['userId']}:{pair['userGeneration']}", payload.get("flowId"),
                  payload.get("flowInstanceId"), payload.get("flowInstanceId"))).fetchone()
             if authorized is None:
+                return False
+            if payload.get("assignmentId") is not None and db.execute(
+                """SELECT 1 FROM flow_roster_entries r WHERE r.id=? AND r.flow_id=?
+                   AND r.status='active' AND r.binding_state='bound'
+                   AND r.receiver_user_id=? AND r.receiver_user_generation=? AND r.assignment_revision=?""",
+                (payload["assignmentId"], payload.get("flowId"), pair["userId"], pair["userGeneration"],
+                 payload.get("assignmentRevision")),
+            ).fetchone() is None:
                 return False
     from app.repositories.personal_filling import FILLING_EVENT_TYPES, notification_target
     if value["eventType"] in FILLING_EVENT_TYPES:

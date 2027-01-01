@@ -11,6 +11,7 @@ from app.core.extension_state import shutdown_existing
 from app.repositories.bot_outbox import OutboxConflictError, enqueue_event, list_events
 from app.repositories.personal_filling import digest, put_filling_rules
 from app.services import personal_filling
+from app.services.security import get_current_flow_actor
 
 
 @pytest.fixture
@@ -280,13 +281,15 @@ def test_source_changed_between_snapshots_rejects_stale_numbers(client, monkeypa
 def test_rule_changed_during_projection_rejects_stale_numbers(client, monkeypatch):
     _seed(client)
     event = _claim(client)
+    owner = get_current_flow_actor(None, client.cookies.get("teacher_session"), None)
     original = personal_filling.build_filling_preview
     calls = []
     def changed(context):
         result = original(context)
         calls.append(True)
         if len(calls) == 1:
-            put_filling_rules("target", "target-v1", 1, {"expectedGeneration": 1, "rules": []})
+            changed_rules = put_filling_rules("target", "target-v1", owner, {"expectedGeneration": 1, "rules": []})
+            assert changed_rules["generation"] == 2
         return result
     monkeypatch.setattr(personal_filling, "build_filling_preview", changed)
     assert _validate(client, event).status_code == 409
@@ -408,7 +411,7 @@ def test_rules_can_be_prepared_before_publish_but_only_for_the_next_version(clie
     publish_version(2)
     event = _claim(client, version="target-v2", business_key="version2")
     assert _items(_validate(client, event))["count"]["suggestedValue"] == "7"
-    assert event["payload"]["h5Url"] == "https://moyin.test/student"
+    assert event["payload"]["h5Url"] == "https://moyin.test/workspace?section=flows&view=received"
     publish_version(3)
     item = _items(_validate(client, _claim(client, version="target-v3", business_key="version3")))["count"]
     assert item["status"] == "unmapped" and item["suggestedValue"] is None

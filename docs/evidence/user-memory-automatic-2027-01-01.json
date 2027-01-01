@@ -1,0 +1,367 @@
+{
+  "schemaVersion": 1,
+  "productionBusinessDataUsed": false,
+  "productionDatabaseWritten": false,
+  "phoneVerification": "synthetic verified phone fixture; SMS not exercised",
+  "queueAndReceiptInjected": false,
+  "lifespanStarted": true,
+  "http": [
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 201
+    },
+    {
+      "method": "DELETE",
+      "route": "auth",
+      "status": 204
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 201
+    },
+    {
+      "method": "DELETE",
+      "route": "auth",
+      "status": 204
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 201
+    },
+    {
+      "method": "DELETE",
+      "route": "auth",
+      "status": 204
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "auth",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "tasks",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "tasks",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "route": "tasks",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "route": "tasks",
+      "status": 404
+    },
+    {
+      "method": "POST",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "task-instances",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workflow-runtime",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workflow-runtime",
+      "status": 403
+    },
+    {
+      "method": "POST",
+      "route": "workflow-runtime",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "workflow-runtime",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "route": "task-nodes",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "route": "task-nodes",
+      "status": 404
+    },
+    {
+      "method": "POST",
+      "route": "task-nodes",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "route": "task-nodes",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "route": "task-instances",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workspace",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workspace",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workspace",
+      "status": 409
+    },
+    {
+      "method": "GET",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "route": "tasks",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "route": "workflow-runtime",
+      "status": 403
+    },
+    {
+      "method": "POST",
+      "route": "workflow-runtime",
+      "status": 422
+    },
+    {
+      "method": "GET",
+      "route": "workspace",
+      "status": 409
+    }
+  ],
+  "ordinaryRegisteredUsers": 3,
+  "sequenceCaptureAndReplay": true,
+  "taskCompleted": true,
+  "publishReplayIdentical": true,
+  "submitReplayIdentical": true,
+  "outsiderTaskDenied": true,
+  "runnerResults": [
+    {
+      "status": "committed",
+      "metrics": {
+        "mode": "structured_form",
+        "totalMs": 3142,
+        "modelCalls": 1,
+        "modelMs": 777,
+        "readCalls": 2,
+        "readMs": 1139,
+        "validateCalls": 1,
+        "validateMs": 580,
+        "commitCalls": 1,
+        "commitMs": 632
+      }
+    }
+  ],
+  "automaticJobs": [
+    {
+      "status": "completed",
+      "attempts": 1,
+      "lastError": null,
+      "result": null
+    }
+  ],
+  "completedJobReplayStatus": "stale_reference",
+  "automaticReceiptPersisted": true,
+  "extractedMemoryCount": 3,
+  "evidenceVerified": true,
+  "staleGenerationDenied": true,
+  "completedJobWriteDenied": true,
+  "graph": {
+    "status": "ready",
+    "coverage": {
+      "sources": [
+        "memory_owner",
+        "session_jsonl",
+        "sql_outbox"
+      ],
+      "status": "partial"
+    },
+    "stats": {
+      "candidateEntityCount": 1,
+      "candidateRelationCount": 0,
+      "contextReferenceCount": 0,
+      "entityCount": 0,
+      "relationCount": 0,
+      "sessionCount": 2
+    }
+  },
+  "publicMemoryDetailAndIsolation": true,
+  "notification": {
+    "passed": true,
+    "externalDelivery": false,
+    "businessEvent": "published",
+    "signedClaimValidateAck": true,
+    "deliveryCount": 1,
+    "realPluginWorker": true,
+    "transport": "captured synthetic recipient; no external send",
+    "requests": [
+      {
+        "action": "claim",
+        "status": 200
+      },
+      {
+        "action": "claim",
+        "status": 200
+      },
+      {
+        "action": "claim",
+        "status": 200
+      },
+      {
+        "action": "claim",
+        "status": 200
+      },
+      {
+        "action": "validate",
+        "status": 200
+      },
+      {
+        "action": "ack",
+        "status": 200
+      },
+      {
+        "action": "claim",
+        "status": 200
+      }
+    ]
+  },
+  "revokedSourceDenied": true,
+  "revokedCaptureAndSnapshotDenied": true,
+  "passed": true,
+  "codeEvidence": {
+    "baseCommit": "14d5c20ccd52ac74d30a73255a9d5a96555c9101",
+    "baselineBusinessCommit": "e761ed8631ea5fcccfea97afb08125895fc63dee",
+    "candidateKind": "isolated-source-overlay-not-a-deployment",
+    "patchedFileSha256": {
+      "backend/app/api/router.py": "0bedfa1fa7678c7e208e182bef19340a983c4f97f1a9325c5597e33d1f867131",
+      "backend/app/api/routes/student_observations.py": "3f36daa85613453ffd77e21bc50d7850f715280cde4215595b7b5669fce77db8",
+      "backend/app/repositories/sequence_authorization.py": "5cf87be22688993df44abf6cb9aee8616ad7b5cbd3901287481e89f648087aaa",
+      "backend/app/repositories/cognitive_sequence.py": "57640532fe125d02acd6708991667fc021bf0cecfb5a84e1ace6c2e5fe6d435d",
+      "backend/app/repositories/sequence_sources.py": "9b175d32aac0b9e3c2eb7dcdf82726f77a1cd6447969becd06e61ecf01031ae3",
+      "backend/app/repositories/private_tasks.py": "8d62927caf13f868f8851eac255acf208fbb4ee45bbed1842c007af7af9645a0",
+      "backend/app/repositories/bot_outbox.py": "bcdacb78c25a594041354bdbc810aa99cb5a30ef6892e04f9c3b16f0ddc51731",
+      "backend/app/services/notification_events.py": "8491411fb7034154392144e4b51f5b7b121a1c7fbdaae5eabc79517cfeaecd1f",
+      "backend/runtime/memory-agent/core/plugins/memory/run-memory-job.js": "b4582d84cd8cd7ce55a6dfe0b5685784fbe1c4b13ea293810632155bd93f17c0",
+      "backend/runtime/memory-agent/core/plugins/memory/unified-entities.js": "da7b3918c18b0b35d8eaad024bd0a2092c0cdfb77a41c7f89e34572280ff1969"
+    },
+    "patchedGitBlobIds": {
+      "backend/app/api/router.py": "1d25f9b53aa74767356dd361c943ef57b2fd2962",
+      "backend/app/api/routes/student_observations.py": "8cfe5f6aad57bf7bec22acb8584330830a68c128",
+      "backend/app/repositories/sequence_authorization.py": "1db82df3e7b428f5621d94a311d1e0b9f96a6539",
+      "backend/app/repositories/cognitive_sequence.py": "7d0d1f402314dc4b1a89e7345c3de26569d1301f",
+      "backend/app/repositories/sequence_sources.py": "f089a6bd192a07ff2c7dd27c5bd8c8a396bddbbf",
+      "backend/app/repositories/private_tasks.py": "355076dc8506e81bd5c64d35c46516aee46cf344",
+      "backend/app/repositories/bot_outbox.py": "b8976ae2aad0ab5787be92f637107080d8efb7e6",
+      "backend/app/services/notification_events.py": "da26390a777c9719f25172dea6aceb1c9dbe9a68",
+      "backend/runtime/memory-agent/core/plugins/memory/run-memory-job.js": "f22164aaab53045a068f645c8e51d3ace3dd316f",
+      "backend/runtime/memory-agent/core/plugins/memory/unified-entities.js": "2276a36383e3892bf1af7c8b93c7b2dd08869b8c"
+    }
+  },
+  "acceptanceEnvironment": {
+    "root": "/ai/users/huangwy/qa-u0101-f",
+    "backendInterpreter": "r9 locked venv (no dependencies installed)",
+    "node": "24.18.0",
+    "botInterpreter": "existing independent AstrBot environment",
+    "backendHttp": "ASGI + UDS signed plugin requests; no browser",
+    "storageLayout": "source/runtime data separate",
+    "model": "existing configured DeepSeek-compatible provider; no mocked response",
+    "limitations": [
+      "synthetic verified phone; no SMS",
+      "notification final transport captured; no external send",
+      "graph coverage partial; no semantic index",
+      "synthetic business data; no production business rows copied"
+    ]
+  },
+  "earlierSample": {
+    "root": "/ai/users/huangwy/qa-u0101-e",
+    "extractedMemoryCount": 4,
+    "candidateEntityCount": 2,
+    "metrics": {
+      "mode": "structured_form",
+      "totalMs": 3166,
+      "modelCalls": 1,
+      "modelMs": 490,
+      "readCalls": 2,
+      "readMs": 1147,
+      "validateCalls": 1,
+      "validateMs": 866,
+      "commitCalls": 1,
+      "commitMs": 651
+    },
+    "passed": true,
+    "note": "Same response, prior resource query implementation; classification yield is not deterministic."
+  }
+}
