@@ -7,7 +7,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from astrbot.api.platform import MessageType
 from astrbot.core.message.message_event_result import MessageChain
@@ -72,7 +72,15 @@ def render_notification(
                 if ":" in host:
                     host = f"[{host}]"
                 authority = host + (f":{port}" if port is not None else "")
-                link = f"{parsed_link.scheme}://{authority}{entry_path}"
+                query = parse_qs(parsed_link.query, keep_blank_values=False)
+                instance_id = (query.get("instanceId") or [""])[0]
+                flow_id = (query.get("openFlow") or [""])[0]
+                target = ""
+                if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", instance_id):
+                    target = "&" + urlencode({"instanceId": instance_id})
+                elif re.fullmatch(r"[A-Za-z0-9_-]{1,128}", flow_id):
+                    target = "&" + urlencode({"openFlow": flow_id})
+                link = f"{parsed_link.scheme}://{authority}{entry_path}{target}"
             else:
                 link = entry_path
     elif open_command:

@@ -270,6 +270,8 @@ export function App() {
   const [driveSession, setDriveSession] = useState<{ generation: string; enabled: boolean; error: string } | null>(null);
   const [routeSearch, setRouteSearch] = useState(window.location.search);
   const flowView: FlowView = new URLSearchParams(routeSearch).get("view") === "created" ? "created" : "received";
+  const directFlowAttempt = useRef<{ key: string; request: Promise<RuntimeFlowInstance> } | null>(null);
+  const [directFlowError, setDirectFlowError] = useState<{ flowId: string; message: string } | null>(null);
   const [cloudRefresh, setCloudRefresh] = useState(0);
   useStudentPresence((isUnifiedWorkspace ? !!accountSession : authReady) && authRole === "student" ? studentIdentity?.id ?? null : null);
   const [tab, setTab] = useState<Tab>("edit");
@@ -359,6 +361,36 @@ export function App() {
   }, [authReady, screen, studentIdentity]);
 
   const workspaceRestricted = isUnifiedWorkspace && Boolean(accountSession?.restrictedActions.length);
+  const directFlowId = isUnifiedWorkspace
+    ? new URLSearchParams(routeSearch).get("openFlow") : null;
+  useEffect(() => {
+    if (!isUnifiedWorkspace || !accountSession || workspaceRestricted || !directFlowId
+        || !/^[A-Za-z0-9_-]{1,128}$/.test(directFlowId)) return;
+    const requestKey = `${accountSession.userId ?? `${accountSession.accountType}:${accountSession.id}`}:${accountSession.userGeneration ?? "legacy"}:${directFlowId}`;
+    let request = directFlowAttempt.current?.key === requestKey
+      ? directFlowAttempt.current.request : null;
+    if (!request) {
+      request = workflowApi.enterFlow(directFlowId);
+      directFlowAttempt.current = { key: requestKey, request };
+    }
+    setDirectFlowError(null);
+    let active = true;
+    void request.then(instance => {
+      if (!active) return;
+      if (directFlowAttempt.current?.key === requestKey) directFlowAttempt.current = null;
+      setRuntimeInstance(instance);
+      pushAppPath(`/workspace?section=flows&view=received&instanceId=${encodeURIComponent(instance.id)}`);
+      applyRoute(getRouteFromPathname());
+    }).catch(reason => {
+      if (!active) return;
+      if (directFlowAttempt.current?.key === requestKey) directFlowAttempt.current = null;
+      setDirectFlowError({
+        flowId: directFlowId,
+        message: reason instanceof Error ? reason.message : "当前账号无法打开这项任务。",
+      });
+    });
+    return () => { active = false; };
+  }, [accountSession, applyRoute, directFlowId, isUnifiedWorkspace, workspaceRestricted]);
   const flowActor = isUnifiedWorkspace ? accountSession : teacherIdentity;
   const flowActorKey = flowActor && !workspaceRestricted && (isUnifiedWorkspace || !flowActor.mustChangePassword)
     ? (isUnifiedWorkspace && accountSession
@@ -750,6 +782,16 @@ export function App() {
   };
 
   const renderScreen = () => {
+  if (isUnifiedWorkspace && accountSession && directFlowId && !workspaceRestricted) {
+    if (directFlowError?.flowId === directFlowId) {
+      return <main className="auth-loading-page" role="alert">
+        <strong>暂时无法打开这项任务</strong>
+        <p>{directFlowError.message}</p>
+        <button type="button" onClick={() => navigateFlowView("received")}>查看我办理的任务</button>
+      </main>;
+    }
+    return <main className="auth-loading-page" aria-live="polite"><strong>正在打开任务…</strong></main>;
+  }
   if (screen === "authLogin") {
     // Avoid racing an initial session response with a new login.
     if (!authReady) return <main className="auth-loading-page"><strong>正在准备登录…</strong></main>;

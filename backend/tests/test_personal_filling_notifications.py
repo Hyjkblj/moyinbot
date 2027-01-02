@@ -411,7 +411,7 @@ def test_rules_can_be_prepared_before_publish_but_only_for_the_next_version(clie
     publish_version(2)
     event = _claim(client, version="target-v2", business_key="version2")
     assert _items(_validate(client, event))["count"]["suggestedValue"] == "7"
-    assert event["payload"]["h5Url"] == "https://moyin.test/workspace?section=flows&view=received"
+    assert event["payload"]["h5Url"] == "https://moyin.test/workspace?section=flows&view=received&openFlow=target"
     publish_version(3)
     item = _items(_validate(client, _claim(client, version="target-v3", business_key="version3")))["count"]
     assert item["status"] == "unmapped" and item["suggestedValue"] is None

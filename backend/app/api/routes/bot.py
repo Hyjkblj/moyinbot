@@ -1109,11 +1109,17 @@ def _notification_response(item: dict[str, object]) -> dict[str, object]:
     if (isinstance(flow_id, str) and flow_id
             and not any(payload.get(key) for key in ("url", "h5Url", "loginUrl", "openCommand"))):
         try:
-            # Ordinary authenticated H5 navigation; never store a personal SSO
-            # token in the durable event or assume an unimplemented bot command.
-            # One authenticated receiver workspace for all credential sources;
-            # do not confuse a flow ID with a runtime instance ID.
-            payload["h5Url"] = f"{_public_origin()}/workspace?section=flows&view=received"
+            # The durable notification contains only a task target, never a
+            # personal SSO token. Existing instances open directly; a newly
+            # published task is entered after the receiver authenticates.
+            instance_id = payload.get("flowInstanceId")
+            if isinstance(instance_id, str) and instance_id:
+                target = f"instanceId={quote(instance_id, safe='')}"
+            else:
+                target = f"openFlow={quote(flow_id, safe='')}"
+            payload["h5Url"] = (
+                f"{_public_origin()}/workspace?section=flows&view=received&{target}"
+            )
         except HTTPException:
             payload["openCommand"] = "/moyin flows"
     return {

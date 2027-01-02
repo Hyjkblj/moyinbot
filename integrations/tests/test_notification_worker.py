@@ -53,6 +53,30 @@ def test_render_notification_uses_backend_facts_without_llm():
     assert "/flows/abc" not in text
 
 
+def test_render_notification_keeps_only_a_valid_direct_task_target():
+    text = render_notification({
+        "eventType": "published",
+        "payload": {
+            "flowName": "资料登记",
+            "h5Url": "https://moyin.example/workspace?section=flows&view=received&openFlow=flow-12&next=https%3A%2F%2Fevil.example",
+        },
+    })
+    assert "https://moyin.example/workspace?section=flows&view=received&openFlow=flow-12" in text
+    assert "evil.example" not in text
+
+
+def test_render_notification_prefers_instance_target_when_present():
+    text = render_notification({
+        "eventType": "deadline_reminder",
+        "payload": {
+            "flowName": "资料登记",
+            "h5Url": "https://moyin.example/workspace?section=flows&view=received&instanceId=instance-9&openFlow=ignored",
+        },
+    })
+    assert "https://moyin.example/workspace?section=flows&view=received&instanceId=instance-9" in text
+    assert "openFlow=" not in text
+
+
 def test_render_notification_matches_backend_deadline_event_names():
     text = render_notification(
         {
