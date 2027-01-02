@@ -186,6 +186,12 @@ def audit_flows(tmp_path, monkeypatch):
         migrate_assignment_compatibility()
         from app.core.task_visibility_migration import migrate_task_visibility
         migrate_task_visibility()
+        # Keep this fixture aligned with production startup migrations. The
+        # audit view reads the confirmation receipt table even when a scenario
+        # has not created a receipt yet.
+        from app.core.memory_consistency_migration import ensure_confirmations
+        db.commit()
+        ensure_confirmations()
         original_schema = _schema(db)
         for node in (history, target):
             key = node["id"]
