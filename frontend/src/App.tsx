@@ -381,12 +381,12 @@ export function App() {
       setRuntimeInstance(instance);
       pushAppPath(`/workspace?section=flows&view=received&instanceId=${encodeURIComponent(instance.id)}`);
       applyRoute(getRouteFromPathname());
-    }).catch(reason => {
+    }).catch(() => {
       if (!active) return;
       if (directFlowAttempt.current?.key === requestKey) directFlowAttempt.current = null;
       setDirectFlowError({
         flowId: directFlowId,
-        message: reason instanceof Error ? reason.message : "当前账号无法打开这项任务。",
+        message: "这项任务已撤回，或当前账号没有有效办理权限。",
       });
     });
     return () => { active = false; };
@@ -783,6 +783,12 @@ export function App() {
 
   const renderScreen = () => {
   if (isUnifiedWorkspace && accountSession && directFlowId && !workspaceRestricted) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(directFlowId)) {
+      return <main className="auth-loading-page" role="alert">
+        <strong>任务链接无效</strong>
+        <button type="button" onClick={() => navigateFlowView("received")}>查看我办理的任务</button>
+      </main>;
+    }
     if (directFlowError?.flowId === directFlowId) {
       return <main className="auth-loading-page" role="alert">
         <strong>暂时无法打开这项任务</strong>
